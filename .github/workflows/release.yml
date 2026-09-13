@@ -38,7 +38,6 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@b66acf5e9fe20f8aba065be86778a8a4c846f902 # v2
 
   artifacts:
-    needs: verify
     permissions:
       contents: read
       id-token: write
@@ -68,6 +67,9 @@ jobs:
             target: aarch64-unknown-linux-musl
             suffix: ""
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup target add ${{ matrix.target }}
@@ -126,7 +128,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: artifacts
+    needs: [verify, artifacts]
     permissions:
       contents: write
       attestations: read

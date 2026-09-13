@@ -7,6 +7,31 @@ Wasmd 是一个使用 Rust 开发的 WebAssembly 原生运行时，完整实现�
 - 规范基线：`WebAssembly/spec@fc209c5ed8afc4dfeb9252024d217da3376c7a6f`
 - 合规结果：258 个 Core WAST 文件、65,294 条 directives，0 失败、0 跳过
 
+## Linux 一行安装
+
+```bash
+curl -fsSL https://wasmd.com/install | bash
+```
+
+安装器从公开仓库 `liusha-com/wasmd` 的 GitHub Release 下载静态 musl CLI，
+自动识别 Linux x86_64 / ARM64，核对 `SHA256SUMS` 后安装到 `~/.wasmd/bin/wasmd`。
+无需 sudo 或 Rust；依赖 Bash、curl、tar、gzip 和 sha256sum。支持常见 glibc 与 musl
+发行版。Bash / Zsh 的 PATH 配置会自动追加且不会重复；安装结束后按提示刷新当前终端，
+或重新打开终端执行 `wasmd --version`。其他 shell 请按提示手动加入 PATH。
+
+```bash
+# 固定版本；重复运行即可重新安装或升级
+curl -fsSL https://wasmd.com/install | bash -s -- v1.0.0
+# 自定义安装目录，不修改 shell 配置
+curl -fsSL https://wasmd.com/install | WASMD_INSTALL="$HOME/.local/wasmd" WASMD_NO_MODIFY_PATH=1 bash
+```
+
+安装前可查看 [脚本](https://wasmd.com/install) 或下载到文件后审阅。
+SHA-256 校验防止损坏，不独立证明发布者身份；高保证环境还应按
+`scripts/verify-release.sh` 验证 GitHub 构建证明、来源 tag 与 commit。
+只删除 `~/.wasmd/bin/wasmd` 并移除相应 PATH 行即可卸载 CLI，
+不要误删同目录下的 Registry 配置、镜像缓存和持久卷。
+
 ## 已实现能力
 
 WASI 0.3.0 / 0.3.1 host 已并存，M28.1–M28.7 的本地有界验收已完成。
