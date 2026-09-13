@@ -1,23 +1,23 @@
-# M5 SIMD 与 Relaxed SIMD 设计
+# M5 SIMD and Relaxed SIMD Design
 
-M5 将 Core 3.0 的 `v128`、SIMD 和 Relaxed SIMD 接入 Wasmd 的类型、二进制、验证、实例化与执行全链路。当前实现是安全 Rust 的可移植标量真值后端，不依赖宿主 SIMD 指令集，也不使用 `unsafe`。
+M5 integrates Core 3.0 `v128`, SIMD, and Relaxed SIMD across Wasmd types, binary decoding, validation, instantiation, and execution. The implementation is a portable scalar reference backend in safe Rust, with no dependency on host SIMD instruction sets and no `unsafe`.
 
-## 指令与立即数
+## Instructions and immediates
 
-- `Instruction::Vector` 保存 `0xfd` 后的无符号操作码和强类型 `VectorImmediate`。
-- 立即数分为无立即数、16 字节常量、16-lane shuffle、lane、memory argument 和 memory+lane 六类。
-- 解码器接受规范基线定义的 `0x00..0x113` 合法集合，拒绝其中全部保留洞；内存索引当前仍为 Core 单内存的零索引。
-- 验证器检查操作数/结果栈、lane 上界、shuffle lane `< 32`、自然对齐、内存存在性及 32 位内存 offset。
-- `v128.const` 可用于全局、元素/数据 offset 之外所有类型适用的常量表达式位置，并保持精确 128 位 bit pattern。
+- `Instruction::Vector` stores the unsigned opcode following `0xfd` and a strongly typed `VectorImmediate`.
+- Immediates have six categories: none, 16-byte constants, 16-lane shuffle, lane, memory argument, and memory+lane.
+- The decoder accepts the valid baseline opcode set within `0x00..0x113` and rejects all reserved holes; memory indices at this stage remain the Core single-memory index zero.
+- The validator checks operand/result stacks, lane bounds, shuffle lanes `< 32`, natural alignment, memory presence, and 32-bit memory offsets.
+- `v128.const` is supported in globals and other type-compatible constant-expression positions, excluding element/data offsets, and preserves the exact 128-bit pattern.
 
-## 标量真值后端
+## Scalar reference backend
 
-- `Value::V128([u8; 16])` 以规范内存顺序保存精确位模式；所有 16/32/64 位 lane 都显式按 little-endian 装拆，因此宿主端序不改变语义。
-- 覆盖向量 load/store、扩展/复制/zero load、lane load/store、shuffle/swizzle、splat、extract/replace、比较、bitselect、整数饱和与扩展运算、浮点运算及转换。
-- 浮点 `abs`/`neg` 直接修改符号位；min/max 保留 WebAssembly 的 NaN 与 signed-zero 规则；其他浮点结果按规范允许的 NaN 集合验收。
-- Relaxed SIMD 当前选择确定性且规范允许的结果：swizzle 使用普通 swizzle，madd/nmadd 使用非融合计算，lane select 使用逐位选择，relaxed min/max 使用 WebAssembly min/max，relaxed trunc 使用饱和结果。
-- M11 profile 后决定 1.0 不引入架构专用后端；标量后端永久保留为跨平台真值实现和未来优化后端的差分测试基线。
+- `Value::V128([u8; 16])` stores exact bits in specification memory order. All 16/32/64-bit lanes are explicitly assembled and disassembled as little-endian, so host endianness does not affect semantics.
+- Coverage includes vector load/store, extending/splat/zero loads, lane load/store, shuffle/swizzle, splat, extract/replace, comparisons, bitselect, saturating and widening integer operations, floating-point operations, and conversions.
+- Floating-point `abs`/`neg` directly modify the sign bit; min/max preserve WebAssembly NaN and signed-zero rules. Other floating-point results are checked against the specification's allowed NaN sets.
+- Relaxed SIMD currently selects deterministic, specification-permitted results: ordinary swizzle, unfused madd/nmadd, bitwise lane select, WebAssembly min/max for relaxed min/max, and saturating results for relaxed truncation.
+- Profiling in M11 led to the decision to omit architecture-specific backends from 1.0. The scalar backend remains permanently available as a cross-platform reference implementation and differential-test baseline for future optimized backends.
 
-## 测试边界
+## Test boundaries
 
-M5 测试逐一覆盖全部合法操作码的解码和执行，逐一拒绝保留编码，并覆盖错误立即数、lane、对齐、`v128.const`、内存、shuffle、整数、浮点与 Relaxed SIMD 代表性结果。完整官方 `.wast` 运行依赖 M8 文本格式与 WAST harness，届时对锁定的 Core 3.0 基线执行无跳过回归。
+M5 tests decode and execute every valid opcode, reject every reserved encoding, and cover invalid immediates, lanes, alignment, `v128.const`, memory, shuffle, integer, floating-point, and representative Relaxed SIMD results. Running the full official `.wast` suite depends on the M8 text frontend and WAST harness, which will run the locked Core 3.0 baseline with no skipped tests.

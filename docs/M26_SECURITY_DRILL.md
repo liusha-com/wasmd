@@ -1,31 +1,32 @@
-# M26 安全响应演练
+# M26 Security Response Drill
 
-2026-09-07 的本地演练使用合成归档和 mock 签名验证服务。没有报告真实漏洞，
-没有发送邮件、公开 advisory、撤回发行或联系维护者。
+The local drill on 2026-09-07 used synthetic archives and a mock signature verification service. No real
+vulnerability was reported, and no emails, public advisories, release withdrawals, or maintainer contacts occurred.
 
-## 场景与执行
+## Scenario and execution
 
-情景：用户报告下载归档的字节被修改，或签名来源不是预期 release workflow。
-运行 `bash scripts/test-release-verifier.sh`：
+Scenario: a user reports modified download bytes or a signature originating outside the expected release workflow.
+Run `bash scripts/test-release-verifier.sh`:
 
-1. 合成归档的完整 hash 验证通过，provenance/SBOM 两次验证都收到预期仓库、
-   workflow、tag 和完整 commit 参数。
-2. 模拟签名验证服务拒绝时，整个验证器非零退出。
-3. 追加字节后 checksum 失败，且不再进入签名服务调用。
-4. 非规范 manifest 被拒绝，不执行其内容或按其中任意路径读取文件。
+1. The synthetic archive passes full hash verification; provenance and SBOM verification both receive the expected
+   repository, workflow, tag, and full commit arguments.
+2. A simulated signature-service rejection makes the verifier exit nonzero.
+3. Appended bytes fail checksum verification before any signature-service call.
+4. Noncanonical manifests are rejected without executing their contents or reading arbitrary paths they contain.
 
-这些结果仅证明本地拒绝与参数传递；真实签名服务、下载渠道与身份信任未参与。
+These results demonstrate only local rejection and parameter forwarding; real signature services, download channels, and identity trust were not involved.
 
-## 维护者演练运行单（待执行）
+## Maintainer drill runbook (pending execution)
 
-- 接收人验证 SECURITY.md 的私密联络渠道可用，给出不含 exploit 的确认，记录实际
-  时间与 3 工作日响应目标；不得把这个本地文档当作已联络维护者。
-- 分诊负责人收集版本、平台、归档 digest、签名 bundle、预期 commit 和最小复现；
-  在 7 工作日目标内判断构建、分发或消费验证问题，先限制有风险发行的推荐入口。
-- 修复负责人在隔离环境复现，归约为测试；修复后运行受影响架构、资源门禁和 fuzz。
-- 发布负责人生成新候选 artifact 与 attestation；由另一维护者独立验证身份和摘要。
-  如需撤回发行，保留旧 digest 和审计证据，完成明确的发布授权后再操作。
-- 披露负责人协调时间、影响版本、缓解与迁移说明；归档响应实际时长和改进项。
+- The recipient verifies the private contact channel in SECURITY.md, acknowledges without exploit details, and
+  records actual timing against the three-business-day response target. This local document is not evidence of maintainer contact.
+- The triage owner collects version, platform, archive digest, signature bundle, expected commit, and minimal
+  reproduction. Within the seven-business-day target, classify build, distribution, or consumer-verification issues
+  and first restrict recommended entry points for risky releases.
+- The remediation owner reproduces in isolation and reduces the issue to a test, then runs affected architectures, resource gates, and fuzzing.
+- The release owner generates new candidate artifacts and attestations; another maintainer independently verifies
+  identity and digests. If withdrawal is necessary, preserve old digests and audit evidence and obtain explicit release authorization before acting.
+- The disclosure owner coordinates timing, affected versions, mitigations, and migration notes, then archives actual response times and improvements.
 
-最终记录必须包括参与者、时间线、实际命令/运行链接、修复 PR、独立验证结果及签署。
-目前参与者演练、响应 SLA 实测和发行撤回均未完成。
+Final records must include participants, timelines, actual commands/run links, remediation PRs, independent
+verification results, and sign-off. Participant drills, measured response SLAs, and release withdrawal remain incomplete.

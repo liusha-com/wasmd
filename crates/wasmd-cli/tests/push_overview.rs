@@ -42,7 +42,7 @@ fn push_sends_repository_readme_and_respects_overrides_and_absence() {
     let fixture = Fixture::new("transport");
     fs::write(
         fixture.0.join("repo/readme.md"),
-        "# Repository\n\n中文 **Wasm**.",
+        "# Repository\n\n\u{4e2d}\u{6587} **Wasm**.",
     )
     .unwrap();
     fs::write(
@@ -52,7 +52,7 @@ fn push_sends_repository_readme_and_respects_overrides_and_absence() {
     .unwrap();
     fs::write(fixture.0.join("cwd/custom.md"), "# Custom").unwrap();
     for (args, expected) in [
-        (vec![], Some("# Repository\n\n中文 **Wasm**.")),
+        (vec![], Some("# Repository\n\n\u{4e2d}\u{6587} **Wasm**.")),
         (vec!["--readme", "custom.md"], Some("# Custom")),
         (vec!["--no-readme"], None),
         (vec![], None),

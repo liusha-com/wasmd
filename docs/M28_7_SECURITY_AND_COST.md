@@ -1,37 +1,37 @@
-# M28.7：安全回归与组件成本
+# M28.7: Security Regressions and Component Costs
 
-2026-09-11，本地有界验收完成。没有修改运行时生产逻辑、默认权限、MSRV 或主工作区依赖；
-本阶段增加结构化 fuzz、执行属性测试、成本基准与证据检查器。
-这不是完整 WASI 0.3.1 支持声明，也不关闭 M26 的长周期或跨平台待办。
+2026-09-11: local bounded acceptance complete. Runtime production logic, default permissions, MSRV, and root
+workspace dependencies are unchanged. This phase adds structured fuzzing, execution property tests, cost
+benchmarks, and evidence checkers. It is not a full WASI 0.3.1 support claim and does not close M26 extended-run/platform work.
 
-## 安全测试
+## Security tests
 
-`crates/wasmd/tests/support/component_hardening.rs` 为两个 libFuzzer target 和确定性测试
-提供相同执行断言：
+`crates/wasmd/tests/support/component_hardening.rs` supplies identical execution assertions for two libFuzzer
+targets and deterministic tests:
 
-- map：真实 Core memory 上的 lift/lower 往返，Unicode、重复键、列表 payload 和顺序保真；
-  连续调用及 post-return 后复用；33 个元素越过配置的 32 元素预算后拒绝，并检查后续空 map
-  调用仍可用；另外对有效二进制进行最多 64 处变异并重新编译。
-- 标注：输入派生的 opaque external-id、缓存序列化保真、显式选择、同接口不同命名实例的
-  独立结果、缺少 host 绑定时拒绝、重复 external-id 歧义拒绝，以及有效二进制变异。
-  未授权 URL 仅作标识符，不会被解析成网络访问。
-- Windows 确定性测试：64 个 seed，在 interpreter 和 Cranelift 分别执行两类属性。
-  原有 map ABI 10 项测试继续覆盖 memory32/64、预算、资源搬移、异步取消和端点回收。
-- 完整回归还执行既有 resource/future/stream 生命周期、callback epoch 超时、取消、背压、
-  ready-event 交付前缓冲区占用和过期 handle generation 检查；未以短程 fuzz 替代这些断言。
+- Maps: real Core-memory lift/lower round trips preserve Unicode, duplicate keys, list payloads, and order;
+  repeated calls and reuse after post-return; rejection of 33 elements against a 32-element budget followed by
+  a successful empty-map call; up to 64 mutations of valid binaries followed by recompilation.
+- Annotations: input-derived opaque external-ids, cache fidelity, explicit selection, independent results from
+  differently named instances of one interface, missing-host rejection, duplicate-ID ambiguity rejection, and
+  valid-binary mutation. Unauthorized URLs remain identifiers and are not resolved into network access.
+- Windows deterministic tests: 64 seeds execute both property families under interpreter and Cranelift. Existing
+  10 Map ABI tests retain memory32/64, budgets, resource transfer, async cancellation, and endpoint cleanup coverage.
+- Full regressions also run existing resource/future/stream lifetimes, callback epoch timeouts, cancellation,
+  backpressure, buffer occupancy before ready-event delivery, and stale handle generations; short fuzzing does not replace these assertions.
 
-### Linux ASan 有界 campaign
+### Bounded Linux ASan campaigns
 
-使用 Docker Desktop Linux x86_64 隔离源码快照，镜像身份：
-`sha256:7f8e09425b54b30bb72b07ac58624a133865088b7f6bd2833efa4b7f02a2938b`。
-Rust nightly 完整提交 `e7769602aca3770e8d8ea55716becb22e839a579`，
-rustc `1.100.0-nightly`，cargo-fuzz `0.13.2`，`--sanitizer address --codegen-units 16`，串行构建。
-独立 fuzz lock 与 Rust 1.85.1 主工作区 lock 均保存；nightly ASan 不是 MSRV 验证。
+Uses an isolated Docker Desktop Linux x86_64 source snapshot, image identity:
+`sha256:7f8e09425b54b30bb72b07ac58624a133865088b7f6bd2833efa4b7f02a2938b`.
+Rust nightly full commit `e7769602aca3770e8d8ea55716becb22e839a579`, rustc `1.100.0-nightly`,
+cargo-fuzz `0.13.2`, `--sanitizer address --codegen-units 16`, serial builds. Both independent fuzz and
+Rust 1.85.1 root lockfiles are retained; nightly ASan is not MSRV validation.
 
-每个 target/seed 从独立小 corpus 开始，预算 60 秒，`max_len=256`、单输入 timeout 10 秒、
-RSS 上限 2048 MiB。实际各执行 61 秒，所有 exit-code 均为 0，artifact 目录均为空。
+Each target/seed starts from a separate small corpus with a 60-second budget, `max_len=256`, 10-second
+per-input timeout, and 2048 MiB RSS limit. Each actually ran 61 seconds; all exits were 0 and artifact directories empty.
 
-| Target | Seed | 执行次数 | 实际秒数 | 峰值 RSS MiB |
+| Target | Seed | Executions | Actual seconds | Peak RSS MiB |
 |---|---:|---:|---:|---:|
 | component_map | 2871 | 12784 | 61 | 475 |
 | component_map | 2872 | 16418 | 61 | 478 |
@@ -40,69 +40,71 @@ RSS 上限 2048 MiB。实际各执行 61 秒，所有 exit-code 均为 0，artif
 | component_annotations | 2872 | 37520 | 61 | 476 |
 | component_annotations | 2873 | 38171 | 61 | 476 |
 
-合计 **153450 次执行 / 366 秒进程运行时间**，无 sanitizer 故障报告。
-这不是覆盖率完备证明：最大输入限制不意味着 corpus 已覆盖所有长度，最终 corpus 最大文件
-为 98 字节；更大结构由确定性用例覆盖。没有把总执行次数写成独立语义用例数。
+Total: **153450 executions / 366 seconds of process runtime**, with no sanitizer failure reports.
+This does not prove complete coverage: maximum input limits do not mean all lengths occurred in the corpus;
+the largest final corpus file was 98 bytes. Deterministic cases cover larger structures. Total executions are
+not described as independent semantic cases.
 
-`scripts/check_component_fuzz_031.py` 校验驱动源码 hash、成功构建、退出码、完整时间、
-sanitizer 错误和 artifact；短跑、缺失结果或 crash 不会被当成通过。
-工作流 `.github/workflows/fuzz-long.yml` 已加入两个新 target，仍是每 seed 两小时的独立长期任务。
-actionlint、bash 语法、ShellCheck 通过；**本次未触发 Actions，两小时 campaign 尚未执行**。
+`scripts/check_component_fuzz_031.py` checks driver source hashes, successful builds, exits, full duration,
+sanitizer errors, and artifacts. Short runs, missing results, or crashes cannot pass.
+`.github/workflows/fuzz-long.yml` adds both new targets as independent two-hour-per-seed campaigns.
+actionlint, Bash syntax, and ShellCheck passed; **Actions were not triggered and two-hour campaigns remain unexecuted**.
 
-## 同机成本数据
+## Same-machine cost data
 
-Windows x86_64，Intel Core i5-13500H，12 核/16 线程；Rust 1.85.1 release 构建，
-`wasmd-component-cost` 启用 Cranelift。采样开始前确认本任务无并行构建或 fuzz 进程。
-未固定 CPU affinity、频率或隔离操作系统其他活动，因此不承诺跨机器复现绝对耗时。
+Windows x86_64, Intel Core i5-13500H, 12 cores/16 threads, Rust 1.85.1 release builds, with Cranelift enabled
+for `wasmd-component-cost`. No task-related concurrent builds/fuzzers were running before sampling. CPU affinity,
+frequency, and other OS activity were not isolated; absolute timing reproducibility across machines is not promised.
 
-固定 4 批预热，31 批正式采样，交替反转 control/treatment 顺序。两种后端、6 个 case、
-compile/instantiate/invoke 三阶段，共 **1116 条原始批次记录**。
-每批 compile 5 次、instantiate 25 次、invoke 100 次；报告 ns/op 的中位数、p95、min/max，
-以及 31 个配对比值的中位数与固定 seed 的 2000 次 bootstrap 95% 区间。
+Fixed 4 warmup batches and 31 measured batches alternate control/treatment order. Two backends, 6 cases, and
+compile/instantiate/invoke stages produce **1116 raw batch records**. Each batch performs 5 compilations,
+25 instantiations, and 100 invocations. Reports include ns/op median, p95, min/max, median of 31 paired ratios,
+and fixed-seed 2000-resample bootstrap 95% intervals.
 
-- map 对照为相同 Canonical ABI 布局的 `list<tuple<string,list<u8>>>`，分别测空和 32 对数据。
-  两种值表示有不同的宿主对象开销；调用计时包含结果比较和预期值 clone，不能据此单独归因
-  某条 ABI 指令。编译/实例化阶段 0 与 32 case 使用相同二进制，代表独立配对采样位置。
-- 标注对照仅去掉 `implements`/`external-id`，保留接口与 host callback。
-  该 case 没有 Core guest 计算，Cranelift 行不能解释成该调用走了 native 编译代码。
-- 这是**同一 revision 的结构对照**，不是之前版本的历史回归曲线，不设置没有校准过的速度门槛。
+- Map controls use `list<tuple<string,list<u8>>>` with identical Canonical ABI layouts, testing empty and 32-pair
+  values. Host-object costs differ; call timing includes result comparison and expected-value cloning, so costs
+  cannot be attributed solely to an ABI instruction. Compile/instantiate cases for 0 and 32 use identical binaries
+  at independent paired sampling positions.
+- Annotation controls remove only `implements`/`external-id`, retaining interfaces/host callbacks. This case has
+  no Core guest computation; Cranelift rows do not imply calls execute native compiled code.
+- These are **structural controls at one revision**, not historical regressions against older versions; no uncalibrated speed thresholds are imposed.
 
-下表为 treatment/control 比值，括号内为配对中位数 bootstrap 95% 区间；小于 1 表示本机
-该批次结构对照更低，不能外推为引擎排名。
+Treatment/control ratios below include paired-median bootstrap 95% intervals. Values below 1 mean lower costs
+for this local batch's structural comparison, not an engine ranking.
 
-| 对照 | 阶段 | Interpreter | Cranelift |
+| Comparison | Stage | Interpreter | Cranelift |
 |---|---|---|---|
-| 空 map/list | compile | 0.945 (0.870–0.961) | 0.888 (0.850–0.948) |
-| 空 map/list | instantiate | 0.983 (0.932–1.023) | 0.904 (0.867–0.964) |
-| 空 map/list | invoke | 0.991 (0.972–1.007) | 0.995 (0.982–1.007) |
-| 32 对 map/list | compile | 0.906 (0.836–0.966) | 0.884 (0.815–0.955) |
-| 32 对 map/list | instantiate | 0.956 (0.921–1.031) | 0.926 (0.903–0.958) |
-| 32 对 map/list | invoke | 0.879 (0.859–0.964) | 0.916 (0.873–0.922) |
-| 标注/无标注 | compile | 1.483 (1.087–1.630) | 1.170 (1.100–1.564) |
-| 标注/无标注 | instantiate | 1.203 (1.042–1.355) | 1.082 (1.022–1.203) |
-| 标注/无标注 | invoke | 1.000 (0.996–1.004) | 0.998 (0.994–1.000) |
+| Empty map/list | compile | 0.945 (0.870–0.961) | 0.888 (0.850–0.948) |
+| Empty map/list | instantiate | 0.983 (0.932–1.023) | 0.904 (0.867–0.964) |
+| Empty map/list | invoke | 0.991 (0.972–1.007) | 0.995 (0.982–1.007) |
+| 32-pair map/list | compile | 0.906 (0.836–0.966) | 0.884 (0.815–0.955) |
+| 32-pair map/list | instantiate | 0.956 (0.921–1.031) | 0.926 (0.903–0.958) |
+| 32-pair map/list | invoke | 0.879 (0.859–0.964) | 0.916 (0.873–0.922) |
+| Annotated/unannotated | compile | 1.483 (1.087–1.630) | 1.170 (1.100–1.564) |
+| Annotated/unannotated | instantiate | 1.203 (1.042–1.355) | 1.082 (1.022–1.203) |
+| Annotated/unannotated | invoke | 1.000 (0.996–1.004) | 0.998 (0.994–1.000) |
 
-标注的额外元数据处理在编译/实例化阶段可见，调用成本在这个固定负载下接近无标注对照。
-完整原始样本、所有绝对耗时分位数、fixture 内容/hash、probe hash 与实际命令均在
-`cost/samples.jsonl` 和 `cost/report.json`，不只保留上表中的比值。
+Extra annotation metadata processing is visible during compilation/instantiation; invocation costs are close
+to unannotated controls for this fixed workload. Complete raw samples, absolute timing percentiles, fixture
+contents/hashes, probe hashes, and commands are in `cost/samples.jsonl` and `cost/report.json`, not only the ratios above.
 
-## 回归与复现
+## Regression and reproduction
 
-证据根目录：`target/m28-7-ee16b7f4e8744810b564b75a7617d002`。
+Evidence root: `target/m28-7-ee16b7f4e8744810b564b75a7617d002`.
 
-归档：[m28-7-windows-linux-x86_64.zip](acceptance/m28-7-windows-linux-x86_64.zip)，
-2310299 字节，SHA-256：`abf2557ec3bf8cb9ec1501db692389737f104e4967a25024889b66cdebda67f8`。
-包含实际 Linux fuzz 源码快照、构建清单/锁、日志/corpus、Windows 回归与成本原始数据、
-最终新增源码和脚本。已校验 241 个 fuzz 源文件、2523 个 corpus 文件及 ZIP 完整性；
-归档保留空 artifact 目录，解压后可重新运行证据检查器。
+Archive: [m28-7-windows-linux-x86_64.zip](acceptance/m28-7-windows-linux-x86_64.zip),
+2310299 bytes, SHA-256: `abf2557ec3bf8cb9ec1501db692389737f104e4967a25024889b66cdebda67f8`.
+Includes the actual Linux fuzz source snapshot, build manifests/locks, logs/corpora, Windows regressions/raw
+cost data, and final added sources/scripts. Verified 241 fuzz sources, 2523 corpus files, and ZIP integrity.
+Empty artifact directories are preserved so evidence checkers can rerun after extraction.
 
-- 相关 11 crate：**571 passed / 0 failed / 2 existing ignored**，60 个测试目标。
-- interpreter-only 标注 8 项、稳定 WIT/版本化 host/CLI/serve、M28.6 真实应用互操作再次通过。
-- 固定 CM 同步：29 文件，1118 passed / 0 failed；异步：35 文件，259 passed /
-  55 原有精确争议 / 0 failed，无 skipped/deferred；没有扩展争议集合。
-- 新增成本检查器 2 项和 fuzz 证据检查器 1 项负例测试通过；Clippy、fmt、diff-check 通过。
+- 11 related crates: **571 passed / 0 failed / 2 existing ignored**, 60 test targets.
+- 8 interpreter-only annotation tests, stable WIT/versioned host/CLI/serve, and M28.6 real application interop passed again.
+- Pinned CM sync: 29 files, 1118 passed / 0 failed. Async: 35 files, 259 passed /
+  55 existing exact disputes / 0 failed, no skipped/deferred cases or expanded disputes.
+- Passed 2 new cost-checker tests, 1 fuzz-evidence checker negative test, Clippy, fmt, and diff-check.
 
-Windows 常规回归门禁（参数与 M28.6 相同）：
+Regular Windows regression gate (same arguments as M28.6):
 
 ```powershell
 ./scripts/check-m28-7.ps1 -PythonExecutable C:/path/python.exe `
@@ -114,16 +116,16 @@ python scripts/component_cost_031.py --probe target/release/wasmd-component-cost
 python scripts/check_component_fuzz_031.py target/copied-asan-evidence
 ```
 
-Linux 隔离快照，使用上述 nightly/cargo-fuzz 版本：
+Isolated Linux snapshot, using the nightly/cargo-fuzz versions above:
 
 ```sh
 bash scripts/fuzz-component-031.sh /absolute/new-asan-evidence 60
 ```
 
-基准在测试/构建/fuzz 均结束后独立执行。常规回归门禁不会伪造 ASan 或性能报告，完成本阶段
-必须分别收齐三组证据。本地工作树含此前阶段修改，源码身份以归档快照和 hash 为准，
-不把仓库 HEAD 单独当成当前执行的版本。
+Benchmarks run independently after all tests/builds/fuzzing finish. Regular regression gates do not fabricate
+ASan or performance reports; all three evidence groups are required separately. The local tree includes prior
+phase changes, so source identity follows archived snapshots/hashes, not repository HEAD alone.
 
-本阶段未发现需要修复的运行时安全回归；有界观察不能证明没有潜在缺陷。
-Linux/macOS 全矩阵、原生 ARM64、长周期 ASan 与最终兼容声明仍由对应阶段单独验收。
-未提交、未推送、未运行 Actions；下一阶段为 M28.8。
+No runtime security regressions requiring fixes were found in this phase; bounded observations do not prove
+the absence of latent defects. Full Linux/macOS matrices, native ARM64, extended ASan, and final compatibility
+claims retain separate acceptance requirements. No commits, pushes, or Actions runs occurred. Next: M28.8.

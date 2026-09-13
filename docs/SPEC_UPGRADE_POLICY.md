@@ -1,16 +1,16 @@
-# WebAssembly 规范升级策略
+# WebAssembly Specification Upgrade Policy
 
-Wasmd 的合规声明始终绑定一个精确的 WebAssembly/spec commit，而不是浮动分支或仅版本标签。
+Wasmd's conformance claims are always tied to an exact WebAssembly/spec commit, rather than a floating branch or version tag alone.
 
-## 节奏与流程
+## Cadence and process
 
-- 每季度检查一次上游变化；安全或勘误修复可提前评估。
-- 在独立变更中更新 `spec/baseline.json`：commit、Core WAST 数量、路径摘要和内容摘要必须同时更新。
-- 先生成语法、二进制、验证与执行差异清单，再决定 feature gate、缓存 feature-set 和公开 API 影响。
-- 新增/变化的 WAST 必须先出现可解释的失败，随后实现并达到完整 suite 0 失败、0 跳过。
-- 对结果存在规范允许集合的 NaN/Relaxed SIMD 测试，保留跨平台允许结果判定；不得硬编码单一偶然结果。
-- 完整规范测试、Fuzz、Miri、ASan、差分、性能和供应链门禁全部通过后才能改变合规声明。
+- Review upstream changes quarterly; security fixes and errata may be evaluated sooner.
+- Update `spec/baseline.json` in a separate change: commit, Core WAST count, path digest, and content digest must be updated together.
+- First list syntax, binary, validation, and execution differences, then assess feature gates, cache feature sets, and public API impact.
+- New or changed WAST tests must first produce explainable failures, followed by implementation and a complete suite with zero failures and zero skips.
+- For NaN/Relaxed SIMD tests with specification-permitted result sets, retain cross-platform allowed-result checks; never hardcode a single incidental result.
+- Change conformance claims only after the complete specification, fuzzing, Miri, ASan, differential, performance, and supply-chain gates pass.
 
-## 兼容性
+## Compatibility
 
-新增默认启用的 Core 行为若不破坏稳定 API，可在兼容版本中发布；缓存 feature-set 随语义变化。删除功能、改变稳定 API/CLI 机器接口或接受集合发生破坏性变化时提升主版本，并提供迁移说明。旧规范基线至少保留一份发布报告以便审计。
+New Core behavior enabled by default may ship in a compatible release if it preserves stable APIs; cache feature sets change with semantics. Removing features, changing stable API/CLI machine interfaces, or making breaking changes to the accepted input set requires a major version and migration notes. Retain at least one release report for a historical specification baseline for auditing.

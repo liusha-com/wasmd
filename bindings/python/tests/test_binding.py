@@ -264,7 +264,7 @@ class BindingTests(unittest.TestCase):
             with self.assertRaises((TypeError, ValueError)):
                 Store(self.engine, **kwargs)
         instance = self.instance(module(memory=True))
-        for function, args in ((instance.memory_read, ("m", -1, 1)), (instance.memory_read, ("m", 0, 16 * 1024 * 1024 + 1)), (instance.memory_grow, ("m", -1)), (instance.memory_write, ("m", 0, "text")), (instance.signature, ("界" * 4096,))):
+        for function, args in ((instance.memory_read, ("m", -1, 1)), (instance.memory_read, ("m", 0, 16 * 1024 * 1024 + 1)), (instance.memory_grow, ("m", -1)), (instance.memory_write, ("m", 0, "text")), (instance.signature, ("\u754c" * 4096,))):
             with self.assertRaises((ValueError, TypeError)):
                 function(*args)
 
@@ -280,7 +280,7 @@ class BindingTests(unittest.TestCase):
         self.assert_status(Status.UNSUPPORTED, refs.signature, "run")
 
     def test_unicode_export_name(self):
-        self.assertEqual(self.instance(module(name="回答")).call("回答"), (42,))
+        self.assertEqual(self.instance(module(name="\u56de\u7b54")).call("\u56de\u7b54"), (42,))
 
     def test_deterministic_cleanup_under_repetition(self):
         with self.assertRaisesRegex(RuntimeError, "application failure"):

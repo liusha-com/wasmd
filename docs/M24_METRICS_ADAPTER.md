@@ -1,139 +1,86 @@
-# M24.4：有界指标适配器
+# M24.4: Bounded Metrics Adapter
 
-`wasmd-observability` 是独立、显式启用的适配 crate。`wasmd-runtime` / `wasmd` 不反向依赖
-它，既有默认配置不变。默认 features 为空，正常依赖仅为 `wasmd-runtime`；可选导出依赖
-不进入默认 normal dependency graph。
+`wasmd-observability` is a separate opt-in adapter. `wasmd-runtime` / `wasmd` do not depend back on it; defaults remain unchanged. Default features are empty and the only normal dependency is `wasmd-runtime`; optional exporter dependencies stay outside the default graph.
 
-## 使用
+## Usage
 
-仓库内可运行的示例：
+Runnable repository example:
 
 ```powershell
 cargo run -p wasmd-observability --example metrics --locked -j 1
 cargo run -p wasmd-observability --example metrics --all-features --locked -j 1
 ```
 
-预期业务结果 `[I32(42)]`、观测结果 `calls=1 samples=1 suppressed=0 dropped=0`。
-这里的业务结果是应用主动打印，并非指标采集参数或 guest 返回值。
+Expected application result: `[I32(42)]`; observation: `calls=1 samples=1 suppressed=0 dropped=0`. The application prints the result explicitly; metrics do not collect arguments or guest return values.
 
 ```rust
 use wasmd::{Config, Engine};
 use wasmd_observability::Metrics;
 
-let metrics = Metrics::new(100_000); // 整个生命周期的 callback 预算，不是每秒额度
+let metrics = Metrics::new(100_000); // Lifetime callback budget, not a per-second quota
 let engine = Engine::new(&Config::new().with_observer(Some(metrics.observer())));
 engine.compile_text("(module)")?;
-let snapshot = metrics.snapshot(); // 应用控制/导出路径，不在 guest/host callback 中调用
-snapshot.visit(|point| { /* 将固定标签与数值交给应用自有的输出目标 */ });
+let snapshot = metrics.snapshot(); // Application control/export path, not a guest/host callback
+snapshot.visit(|point| { /* Send fixed labels and values to an application-owned destination */ });
 ```
 
-已有 Store 可以 `store.set_observer(Some(metrics.observer()))`。持有 `Metrics` 以便取快照；
-`Metrics` / handle 的 clone 共享数据和预算。新建 `Metrics` 才有新生命周期，没有隐式清零、
-无限事件队列或自动轮换。停止采集后可读最后快照；已发出的 handle 可继续存活，但不保留
-Engine、Store、Module、Instance、guest 引用或导出器。
+Existing Stores can use `store.set_observer(Some(metrics.observer()))`. Retain Metrics for snapshots; Metrics/handle clones share data/budgets. Only new Metrics starts a new lifetime; no implicit reset, unlimited queues, or automatic rotation. Final snapshots remain readable after stopping collection. Issued handles may outlive it but retain no Engine, Store, Module, Instance, guest references, or exporters.
 
-## 聚合与内存边界
+## Aggregation and memory boundaries
 
-- 11 operation × 3 artifact × 2 outcome = **66 个固定行**，包括未使用的零行。
-  没有用户标签、hash map、路径、模块名、WIT 名、参数、环境或错误正文。
-- 每行有饱和事件计数和 10 桶延迟分布。桶上界依次为 **1µs、10µs、100µs、1ms、10ms、
-  100ms、1s、10s、60s、+∞**。边界闭区间，0 属于首桶；内存中是互斥桶。
-- `count`、`sum_ns` 和桶独立饱和；任何聚合溢出都会设置相应及全局 `saturated`。
-  不能再据此声称精确的平均值、百分位或完整总量。丢失计数各自饱和，达到 MAX 也应告警。
-- `Trap` / `Fuel` / `PoolState` 是瞬时事件/采样，不录入延迟直方图；不能当作零耗时调用。
-  其余是 inclusive wall-clock duration，包括 Pending 等待和嵌套工作，不是 CPU 时间，
-  不应将 Call、HostCall、Instantiate 等直接相加当作互斥耗时。
-- `Snapshot` 只有固定数组及有界 Copy 数值报告；当前 x86_64 测试断言小于 16 KiB。
-  callback 不分配事件/标签存储、不调用导出器，不执行外部 I/O。
-- callback 只尝试 `try_lock`：读取快照造成竞争或锁已 poison 时丢弃，并递增 `dropped`；
-  不等待导出线程。`snapshot()` 可在应用线程上等待短锁，复制完成后立即释放，再做导出。
-  这不是硬实时耗时保证；OS 调度和原子操作仍有成本。成本测量属于 M24.5。
+- 11 operations × 3 artifacts × 2 outcomes = **66 fixed rows**, including unused zero rows. No user labels, hash maps, paths, module/WIT names, arguments, environment, or error prose.
+- Each row has saturating counts and 10 latency buckets with inclusive upper bounds **1µs, 10µs, 100µs, 1ms, 10ms, 100ms, 1s, 10s, 60s, +∞**. Zero enters the first; stored buckets are mutually exclusive.
+- `count`, `sum_ns`, and buckets saturate independently. Overflow sets local/global `saturated`, invalidating exact averages, percentiles, and totals. Loss counters saturate separately; MAX also warrants alerts.
+- `Trap` / `Fuel` / `PoolState` are instantaneous events/samples, excluded from histograms rather than treated as zero-duration calls. Others use inclusive wall time including Pending/nested work, not CPU time; Call/HostCall/Instantiate durations cannot sum as disjoint costs.
+- Snapshot holds fixed arrays/bounded Copy reports; x86_64 tests assert less than 16 KiB. Callbacks allocate no event/label storage, invoke no exporters, and perform no external I/O.
+- Callbacks only `try_lock`; snapshot contention or poisoned locks drop events and increment `dropped`, never waiting for exporters. Application `snapshot()` may wait briefly to copy, then unlock before export. This is not hard-real-time; scheduling/atomics cost time. Measurements belong to M24.5.
 
-## 有损与资源语义
+## Loss and resource semantics
 
-必须一起展示 `delivery.attempted/suppressed/panicked`、`dropped`、`rejected` 和 `saturated`。
-`suppressed` 来自内核预算/并发/重入门闩，`dropped` 来自适配锁竞争/poison，`rejected` 表示
-无法映射的标签或不一致的 fuel/resource 载荷；丢弃整条事件，不部分更新。这是轻量遥测，
-不是精确审计或计费来源。未知未来 operation/artifact/trap/resource 类型不会扩展数组。
-任意第三方构造的语义矛盾事件不保证被全面验证；标准 runtime 事件契约才是输入基准。
+Display `delivery.attempted/suppressed/panicked`, `dropped`, `rejected`, and `saturated` together. `suppressed` reflects core budgets/concurrency/reentry latches; `dropped` adapter contention/poison; `rejected` unmappable labels or inconsistent fuel/resource payloads. Entire events reject without partial updates. This is lightweight telemetry, not exact billing/auditing. Unknown future operation/artifact/trap/resource types cannot expand arrays. Arbitrary contradictory third-party events are not exhaustively validated; standard runtime contracts define inputs.
 
-行和资源字段在一个锁下更新，因此快照内的行/资源一致；投递与丢失原子计数另行读取，
-并发时不能要求多个统计字段的瞬时等式。快照之间可能有样本丢失，预算耗尽后会停止更新。
+Rows/resources update under one lock and are snapshot-consistent. Delivery/loss atomics are read separately, so concurrent fields need not satisfy instantaneous equalities. Samples may be lost between snapshots; budget exhaustion stops updates.
 
-- `traps(reason)` 仅计独立的逃逸 `Trap` 事件，不再次累计 Call/HostCall 上的相同错误字段。
-  原事件按逃逸 continuation 计数，不等于不同底层故障的去重数量。
-- `fuel_remaining` 是最近收到的终结 fuel 值，非 consumed delta。允许补充后增加；没有新
-  Fuel 事件不清零，因此停用 fuel、预算耗尽或事件丢失后，快照可能保留旧值。
-- `gc` 保存最近一次 GC 报告，包含完整 `GcStepReport` / status；不是 live 值的累加。
-  `InvalidBudget` / `Deferred` 等 `Ok(report)` 保持成功事件语义，不意味着回收成功。
-- `pool` 保存最近一次 admission/state 的完整 `PoolObservation`，累计 `released`、
-  `reuse_hits` 等 **赋值而不相加**；重复 observe/export 不放大数字。没有 Drop 回调。
-- **一个 Metrics 是一个应用指定的采集范围，不自动区分 pool/GC allocation domain。**
-  多个来源共享它时，事件计数汇总，资源/fuel 仅为最后到达的值，不是跨来源总和。
-  如需逐池/逐域数据，应用创建独立实例并管理有限数量；新池的累计值可小于旧池。
+- `traps(reason)` counts only separate escaping Trap events, not duplicated error fields on Call/HostCall. Original events count escaping continuations, not deduplicated underlying failures.
+- `fuel_remaining` is latest terminal remaining fuel, not consumed delta. Refills may increase it; no new Fuel event does not clear it. Disabled fuel, exhausted budgets, or event loss can leave stale values.
+- `gc` holds the latest full GC report/status, not summed live values. `InvalidBudget` / `Deferred` in `Ok(report)` remain successful events without implying successful reclamation.
+- `pool` holds the latest full admission/state `PoolObservation`; cumulative `released`, `reuse_hits`, etc. are **assigned, not added**. Repeated observation/export does not inflate counts. No Drop callbacks.
+- **Each Metrics is an application-defined scope, without automatic pool/GC-domain separation.** Shared sources aggregate events but keep only latest resource/fuel values, not sums. Applications create/manage bounded separate instances for per-domain data; new-pool cumulative values may be lower.
 
-## 可选导出
+## Optional export
 
-两个 feature 独立启用，不装 SDK、collector、后台线程、全局 subscriber/provider 或网络
-传输。导出在应用线程同步执行；应用负责调度、并发顺序、异常隔离、传输和 flush。
-subscriber/provider 可以分配、阻塞或 panic，内核 observer 的 panic 隔离不覆盖显式导出。
-导出函数不能从 guest 的 host callback 调用来冒充隔离的后台遥测。
+Features enable independently without SDKs, collectors, background threads, global subscribers/providers, or transport. Export is synchronous on application threads; applications handle scheduling, ordering, exception isolation, transport, and flush. Subscribers/providers may allocate, block, or panic; core observer isolation does not cover explicit export. Calling exporters in guest host callbacks does not create isolated background telemetry.
 
 ### tracing
 
-启用 `features = ["tracing"]` 后调用 `snapshot.emit_tracing()`。向应用已有 subscriber
-发出 INFO 级别、target=`wasmd_observability` 的固定字段快照事件，不伪造开始/结束 span，
-不设置全局 subscriber。一次最多 683 条记录，应用应限制导出频率。
+Enable `features = ["tracing"]` and call `snapshot.emit_tracing()`. Fixed-field snapshot events go to the application's existing subscriber at INFO, target=`wasmd_observability`, without fabricated spans or global subscriber installation. Maximum 683 records per export; applications limit frequency.
 
 ### OpenTelemetry
 
-启用 `features = ["opentelemetry"]` 后使用：
+With `features = ["opentelemetry"]`, use:
 
 ```rust
-// meter 由应用配置的 provider 提供，不在库中初始化 provider。
+// The application-configured provider supplies meter; this library does not initialize a provider.
 let exporter = wasmd_observability::OpenTelemetryExporter::new(&meter);
 exporter.publish(&metrics.snapshot());
 ```
 
-这是 **预聚合快照的 u64 Gauge bridge**，不是原生 OTel Histogram，也不是 Counter.add
-增量流。指标为 `wasmd.snapshot.*`，完整的 **36 个静态 name/unit** 见
-`METRIC_DEFINITIONS`，包括事件量、延迟 count/sum/bucket、trap 原因、fuel、投递健康、GC
-数值和池计数。导出时将互斥桶转换为累计 `le` 桶，并对加法饱和处理；+Inf 对应全部样本。
-若应用想转换为原生 Histogram/OTLP 数据点，需要另外明确转换协议和 SDK 管线，不能
-直接当作本库已经提供的功能。
+This is a **u64 Gauge bridge for preaggregated snapshots**, not native OTel Histograms or Counter.add increments. Metrics use `wasmd.snapshot.*`; `METRIC_DEFINITIONS` lists **36 static names/units**, covering events, latency count/sum/buckets, trap reasons, fuel, delivery health, GC, and pool counts. Export converts exclusive buckets to cumulative `le` with saturating addition; +Inf includes all samples. Native Histogram/OTLP conversion requires a separate protocol/SDK pipeline, not functionality already provided here.
 
-标签仅为固定的 `operation/artifact/outcome/le/reason`；不存在的标签使用空字符串。
-658 个基础数据点 + 可选 fuel 1 + GC 8 + pool 16 = **最多 683 个点/快照**。
-重发相同快照只是 record 相同 gauge，不累加旧计数。按采样顺序串行发布，旧快照后发会
-覆盖新值。Gauge 的 SDK 聚合/保留规则由应用的 provider 决定，未配置 provider 时不输出。
+Labels are fixed `operation/artifact/outcome/le/reason`, with empty strings for absent labels. 658 base + optional fuel 1 + GC 8 + pool 16 = **683 points maximum per snapshot**. Repeating snapshots records identical gauges without increments. Publish serially in sample order; older snapshots overwrite newer values if sent later. SDK aggregation/retention follows the application's provider; no provider means no output.
 
-GC step/status 和 pool status 可从原始 Snapshot 读取，本版桥接只导出公共数值子集，不
-伪造这些枚举为成功回收计数。未观测的 fuel/资源字段不输出；已经输出过的 gauge 可能
-在 provider 中保留旧值，省略字段不是删除指标。使用前必须理解其 latest-observed 语义。
+Raw Snapshots retain GC step/status and pool status; this bridge exports only public numeric subsets, without inventing successful-collection counts from enums. Unobserved fuel/resources are omitted; previously exported gauges may persist in providers, so omission is not deletion. Understand latest-observed semantics before use.
 
-不同 Metrics 应使用应用明确管理的不同仪表作用域，或不同采集管线；相同 meter/标签会
-别名到同一指标序列。本库不自动制造无限 Store/pool ID 来规避这一问题，也不承诺远端
-后端一定保留 instrumentation scope 作为序列身份，应用需要验证自己的 SDK/后端配置。
+Different Metrics require explicitly managed instrument scopes or separate pipelines; identical meters/labels alias one series. The library does not create unlimited Store/pool IDs or guarantee remote backends retain instrumentation scopes as identities. Applications verify their SDK/backend configuration.
 
-### 依赖与 MSRV
+### Dependencies and MSRV
 
-锁定 `tracing = 0.1.44`（沿用既有 lock，MSRV 1.65）与 `opentelemetry = 0.32.0`
-（MSRV 1.75），分别只启用 std / metrics、关闭 default features。项目仍用 Rust 1.85.1
-验收，未升级已有包版本。锁文件仅新添 OTel API 包和本地适配 crate；没有 OTel SDK。
-API 核对依据：[tracing 文档](https://docs.rs/tracing/0.1.44/tracing/)、
-[OpenTelemetry metrics 文档](https://docs.rs/opentelemetry/0.32.0/opentelemetry/metrics/)
-以及这两个精确版本的本地下载源码/Cargo.toml。
-`cranelift` feature 用于示例/embedding 双后端测试，不使生产适配器依赖 Engine 或后端。
+Pinned `tracing = 0.1.44` (existing lock, MSRV 1.65) and `opentelemetry = 0.32.0` (MSRV 1.75), enabling only std / metrics respectively with defaults disabled. Acceptance remains Rust 1.85.1; existing versions are unchanged. Lock additions are only the OTel API and local adapter, not an SDK. API checks use [tracing docs](https://docs.rs/tracing/0.1.44/tracing/), [OpenTelemetry metrics docs](https://docs.rs/opentelemetry/0.32.0/opentelemetry/metrics/), and exact-version local sources/Cargo.toml. `cranelift` supports example/embedding dual-backend tests without making production adapters depend on Engine/backends.
 
-## 验收
+## Acceptance
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m24-4.ps1
 ```
 
-脚本保持 cargo 串行、锁文件固定；运行全工作区、解释器最小特性、两个单独导出 feature、
-严格 Clippy、rustdoc、fmt、20 轮并发/资源回归、真实 Rust DWARF、示例及双后端规范集。
-默认依赖树另行检查 tracing/OTel 不泄漏。运行日志位于 `target/m24-4-acceptance/`。
-最终实测总数和阶段状态见 [M24 分阶段计划](M24_OBSERVABILITY_AND_RUNTIME_HOOKS.md)。
-M24.5 已完成 CLI run 显式集成、关闭/开启性能证据与 milestone 最终边界审计；
-见 [最终验收](M24_FINAL_ACCEPTANCE.md)。本页继续记录 M24.4 适配器自身的契约。
+Scripts run serial locked Cargo: workspace, minimal interpreter, separate exporter features, strict Clippy, rustdoc, fmt, 20 concurrency/resource rounds, real Rust DWARF, examples, and dual-backend suites. Default dependency trees separately exclude tracing/OTel leakage. Logs: `target/m24-4-acceptance/`. See [M24 plan](M24_OBSERVABILITY_AND_RUNTIME_HOOKS.md) for final counts/status. M24.5 completed explicit CLI run integration, off/on cost evidence, and final boundary audits: [final acceptance](M24_FINAL_ACCEPTANCE.md). This page retains the M24.4 adapter contract.

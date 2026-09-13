@@ -30,7 +30,7 @@ pub fn map(data: &[u8], backend: ExecutionBackend) {
         .take(32)
         .map(|chunk| {
             (
-                V::String(format!("键{}🌍", chunk[0] % 4)),
+                V::String(format!("\u{952e}{}🌍", chunk[0] % 4)),
                 V::List(chunk.iter().copied().map(V::U8).collect()),
             )
         })

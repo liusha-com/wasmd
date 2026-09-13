@@ -10,13 +10,13 @@ export FIXTURE_ARCH=x86_64 FIXTURE_OS=Linux
 export HOME="$work/home" SHELL=/bin/bash
 export WASMD_INSTALL="$work/install space" WASMD_NO_MODIFY_PATH=1
 unset WASMD_RELEASE_REPOSITORY
-version=v1.0.0
+version=v0.1.0
 if [[ -n ${1:-} ]]; then
   cp -- "$1" "$work/stage/wasmd"
   version="v$("$1" --version | awk '{print $2}')"
   FIXTURE_ARCH=$(uname -m)
 else
-  printf '#!/usr/bin/env bash\nprintf "wasmd 1.0.0\\n"\n' > "$work/stage/wasmd"
+  printf '#!/usr/bin/env bash\nprintf "wasmd 0.1.0\\n"\n' > "$work/stage/wasmd"
 fi
 export FIXTURE_VERSION="$version"
 chmod +x "$work/stage/wasmd"
@@ -57,7 +57,7 @@ chmod +x "$work/tools/"*
 export PATH="$work/tools:$PATH"
 pass_count=0
 pass() { pass_count=$((pass_count + 1)); printf 'PASS: %s\n' "$1"; }
-install_cli() { bash "$root/scripts/install.sh" "$@" > "$work/output" 2>&1; }
+install_cli() { bash "$root/scripts/install.sh" "$@" > "$work/output" 2>&1 || { cat "$work/output"; return 1; }; }
 reject() {
   local reason=$1
   shift
@@ -123,4 +123,19 @@ install_cli "$version"
 install_cli "$version"
 [[ $(grep -c '^# Wasmd$' "$ZDOTDIR/.zshrc") == 1 ]]
 pass 'Zsh respects ZDOTDIR without duplicate profile edits'
+# Opt in only inside a disposable Linux container: this writes /usr/local/bin.
+if [[ ${WASMD_TEST_SYSTEM_INSTALL:-0} == 1 ]]; then
+  [[ $EUID == 0 && ! -e /usr/local/bin/wasmd ]]
+  unset WASMD_INSTALL
+  export WASMD_NO_MODIFY_PATH=0 HOME="$work/system-home" SHELL=/bin/bash
+  mkdir -p "$HOME"
+  install_cli "$version"
+  [[ $(/usr/local/bin/wasmd --version) == "wasmd ${version#v}" ]]
+  [[ $(stat -c %a /usr/local/bin/wasmd) == 755 ]]
+  [[ ! -e $HOME/.bashrc && ! -e $HOME/.profile ]]
+  install_cli "$version"
+  [[ -z $(find /usr/local/bin -maxdepth 1 -name '.wasmd-install.*' -print) ]]
+  rm /usr/local/bin/wasmd
+  pass 'default system directory, executable permissions, atomic update, and no profile edits'
+fi
 printf '\n%s installer checks passed.\n' "$pass_count"

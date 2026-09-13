@@ -1,34 +1,34 @@
-# M7 递归类型、函数引用与 GC 设计
+# M7 Recursive Types, Function References, and GC Design
 
-M7 将 Core 3.0 的复合类型和 GC 引用接入 Wasmd 的解码、验证与执行全链路，同时延续“验证后执行、无 `unsafe`、所有资源有显式上限”的约束。
+M7 integrates Core 3.0 composite types and GC references throughout Wasmd decoding, validation, and execution while preserving validation before execution, no `unsafe`, and explicit limits for all resources.
 
-## 类型表示与验证
+## Type representation and validation
 
-- `Module::types` 是统一的扁平 type index space，元素为带 `final_type`、直接 `supertypes` 和 `CompositeType` 的 `SubType`；`RecursiveTypeGroup` 保存原始 rec group 边界。
-- `CompositeType` 覆盖 function、struct 和 array；field 支持普通 value、i8/i16 packed storage 和 mutability。
-- 验证器计算名义超类型闭包；函数参数逆变、结果协变，struct 支持 width subtyping，不可变字段协变，可变字段保持不变。
-- 具体引用贯穿 locals、globals、tables、element、函数签名和控制栈。`ref.func` 产生具体函数引用，`call_ref` 与 `return_call_ref` 静态要求相应 concrete heap type。
+- `Module::types` is a unified flat type index space containing `SubType` entries with `final_type`, direct `supertypes`, and `CompositeType`; `RecursiveTypeGroup` preserves original rec group boundaries.
+- `CompositeType` covers functions, structs, and arrays; fields support ordinary values, i8/i16 packed storage, and mutability.
+- The validator computes nominal supertype closure. Function parameters are contravariant and results covariant; structs support width subtyping, immutable fields are covariant, and mutable fields are invariant.
+- Concrete references are supported across locals, globals, tables, elements, function signatures, and control stacks. `ref.func` produces a concrete function reference; `call_ref` and `return_call_ref` statically require the corresponding concrete heap type.
 
-## 指令与对象模型
+## Instructions and object model
 
-- 实现 `ref.eq`、`ref.as_non_null`、null branch、`ref.test`、`ref.cast`、cast branch 和 any/extern 转换。
-- struct 支持显式/默认构造、普通及有符号/无符号 packed get、mutable set。
-- array 支持显式/默认/fixed/data/elem 构造，以及 get/set/len/fill/copy/data/elem init。
-- i31 保存低 31 位，`i31.get_s` 按第 30 位符号扩展，`i31.get_u` 零扩展。
-- GC 构造和 `ref.i31` 可用于 Core 扩展常量表达式，因此 globals 和 element initializers 与函数体共享对象语义。
+- Implements `ref.eq`, `ref.as_non_null`, null branches, `ref.test`, `ref.cast`, cast branches, and any/extern conversions.
+- Structs support explicit/default construction, ordinary and signed/unsigned packed gets, and mutable sets.
+- Arrays support explicit/default/fixed/data/elem construction and get/set/len/fill/copy/data/elem initialization.
+- i31 stores the low 31 bits; `i31.get_s` sign-extends bit 30, while `i31.get_u` zero-extends.
+- GC construction and `ref.i31` are available in Core extended constant expressions, so globals and element initializers share object semantics with function bodies.
 
-## Tracing GC 与资源策略
+## Tracing GC and resource policies
 
-Store 使用弱对象注册表，GC 对象字段使用正常 `Value` 引用。回收时先统计对象图内部入边，再把图外强引用识别为 roots；随后追踪可达对象，并清空不可达循环的字段以打破引用环。
+Store uses a weak object registry, while GC object fields use ordinary `Value` references. Collection first counts incoming edges within the object graph, identifies external strong references as roots, traces reachable objects, and clears fields in unreachable cycles to break reference cycles.
 
-因此执行栈、locals、globals、tables、异常 payload 和宿主持有的 `Value::GcRef` 都自然形成 roots，无需不安全指针或隐藏线程状态。`RuntimeConfig::max_gc_objects` 限制同时存活的对象数量；达到上限时先收集，仍无空间则返回 `GcHeapExhausted`。
+Execution stacks, locals, globals, tables, exception payloads, and host-held `Value::GcRef` values therefore naturally act as roots without unsafe pointers or hidden thread state. `RuntimeConfig::max_gc_objects` limits simultaneously live objects. Reaching the limit triggers collection; if no space is recovered, allocation returns `GcHeapExhausted`.
 
-后续 [M22.1](M22_GC_PERFORMANCE_AND_LATENCY.md) 已加入分配前字节/对象准入、默认 256 MiB 的
-`max_gc_bytes`、对象生命期账本和 `Store::gc_stats()`。字节计量是逻辑运行时存储而非进程 RSS；
-Store 克隆共享分配账本，但不合并各自的追踪注册表。后续
-[M22.3](M22_BOUNDED_GC_STEPS.md) 已提供候选批次有界工作量与可恢复枚举，显式释放阶段仍可能无界；
-分代回收、跨步骤增量标记和写屏障未实现，也不宣称所有跨注册表/opaque 引用环都能回收。
+Subsequent work in [M22.1](M22_GC_PERFORMANCE_AND_LATENCY.md) added pre-allocation byte/object admission, a default 256 MiB
+`max_gc_bytes`, lifetime allocation accounting, and `Store::gc_stats()`. Bytes measure logical runtime storage rather than process RSS.
+Store clones share allocation accounting but retain separate tracing registries. Subsequent work in
+[M22.3](M22_BOUNDED_GC_STEPS.md) added bounded candidate batches and resumable enumeration; explicit release may still perform unbounded work.
+Generational collection, incremental marking across steps, and write barriers are not implemented. Collection of every cross-registry or opaque reference cycle is not claimed.
 
-## 验证边界
+## Verification boundaries
 
-当前 Rust 层测试覆盖类型/指令编码、subtype 正负例、typed call_ref、cast/test、struct/array/i31、packed field、GC 扩展常量表达式及自循环对象回收。完整官方 Core 3.0 GC/function-references `.wast` 矩阵依赖 M8 的文本格式和 WAST harness，届时不得跳过用例。
+Current Rust tests cover type/instruction encoding, positive/negative subtyping, typed call_ref, cast/test, struct/array/i31, packed fields, GC extended constant expressions, and self-cycle collection. The full official Core 3.0 GC/function-references `.wast` matrix depends on the M8 text frontend and WAST harness and must run without skipped cases.

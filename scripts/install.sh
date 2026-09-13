@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Install the official Linux CLI without root or a Rust toolchain.
+# Install the official Linux CLI to /usr/local/bin without a Rust toolchain.
 # Keep all work inside main so an incomplete piped download cannot start installation.
 set -euo pipefail
 
 main() {
   local version=${1:-latest} repository=${WASMD_RELEASE_REPOSITORY:-liusha-com/wasmd}
   local platform architecture target archive base resolved expected actual member listing
-  local install_dir bin_dir work staged profile path_line shell_name installed_version
+  local install_dir bin_dir work staged profile path_line shell_name installed_version bin_staged=''
+  local -a privileged=()
   if [[ $version == --help || $version == -h ]]; then
     cat <<'HELP'
 Usage: install.sh [vMAJOR.MINOR.PATCH]
 Installs the latest stable Wasmd release, or the specified release tag.
 Linux x86_64 and aarch64 are supported, including musl-based distributions.
 
-WASMD_INSTALL             Installation root (default: $HOME/.wasmd)
+WASMD_INSTALL             Installation root (default: /usr/local; binary goes in bin/)
 WASMD_NO_MODIFY_PATH=1    Do not edit shell startup files
 WASMD_RELEASE_REPOSITORY Release repository (default: liusha-com/wasmd)
 HELP
@@ -22,8 +23,8 @@ HELP
   fail() { printf 'wasmd install: %s\n' "$*" >&2; exit 1; }
   [[ $# -le 1 ]] || fail 'Expected at most one release version. Use --help.'
   [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 'Invalid release repository.'
-  [[ $version == latest || $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || fail 'Use a release tag such as v1.0.1.'
-  for tool in curl tar sha256sum uname mktemp mkdir chmod mv rm grep awk; do
+  [[ $version == latest || $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || fail 'Use a release tag such as v0.1.0.'
+  for tool in curl tar sha256sum uname mktemp mkdir chmod mv rm grep awk install; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required command not found: $tool"
   done
   platform=$(uname -s)
@@ -34,8 +35,7 @@ HELP
     aarch64 | arm64) target=aarch64-unknown-linux-musl ;;
     *) fail "Unsupported Linux architecture: $architecture (supported: x86_64, aarch64)." ;;
   esac
-  [[ -n ${HOME:-} || -n ${WASMD_INSTALL:-} ]] || fail 'Set HOME or WASMD_INSTALL.'
-  install_dir=${WASMD_INSTALL:-$HOME/.wasmd}
+  install_dir=${WASMD_INSTALL:-/usr/local}
   [[ $install_dir == /* && $install_dir != *$'\n'* && $install_dir != *$'\r'* ]] || fail 'WASMD_INSTALL must be an absolute path without newlines.'
   bin_dir=${install_dir%/}/bin
   base="https://github.com/$repository/releases"
@@ -49,10 +49,9 @@ HELP
     [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || fail 'Unexpected release tag returned by GitHub.'
   fi
   archive="wasmd-$target.tar.gz"
-  mkdir -p -- "$bin_dir" || fail "Cannot create $bin_dir. Choose a writable WASMD_INSTALL; sudo is not needed."
-  work=$(mktemp -d "$bin_dir/.wasmd-install.XXXXXXXX")
+  work=$(mktemp -d)
   # The generated temporary directory is the only cleanup target.
-  trap 'rm -rf -- "$work"' EXIT
+  trap 'rm -rf -- "$work"; if [[ -n $bin_staged ]]; then "${privileged[@]}" rm -f -- "$bin_staged"; fi' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   printf 'Installing Wasmd %s for %s…\n' "$version" "$target"
@@ -79,13 +78,25 @@ HELP
   installed_version=$("$staged" --version) || fail 'The downloaded binary cannot run on this machine. Your existing binary has not been changed.'
   [[ $installed_version == "wasmd ${version#v}" ]] || fail "Binary version does not match release $version: $installed_version"
   [[ ! -d $bin_dir/wasmd ]] || fail "$bin_dir/wasmd is a directory."
-  mv -f -- "$staged" "$bin_dir/wasmd" || fail 'Cannot replace the installed binary.'
+  # Elevate only the final installation, after validating the downloaded binary.
+  if ! mkdir -p -- "$bin_dir" 2>/dev/null || [[ ! -w $bin_dir ]]; then
+    if [[ $EUID != 0 ]]; then
+      command -v sudo >/dev/null 2>&1 || fail "Writing to $bin_dir requires root. Run as root or set WASMD_INSTALL to a writable prefix."
+      sudo -v || fail 'Administrator authorization failed.'
+      privileged=(sudo)
+    fi
+  fi
+  "${privileged[@]}" mkdir -p -- "$bin_dir" || fail "Cannot create $bin_dir."
+  bin_staged=$("${privileged[@]}" mktemp "$bin_dir/.wasmd-install.XXXXXXXX") || fail 'Cannot stage the installation.'
+  "${privileged[@]}" install -m 755 -- "$staged" "$bin_staged" || fail 'Cannot stage the binary.'
+  "${privileged[@]}" mv -fT -- "$bin_staged" "$bin_dir/wasmd" || fail 'Cannot replace the installed binary.'
+  bin_staged=''
   printf '\nInstalled %s to %s/wasmd\n' "$installed_version" "$bin_dir"
 
   # Quote the concrete path, including spaces and shell metacharacters. Repeated
   # installs do not append duplicate lines. Never overwrite an existing profile.
   printf -v path_line 'export PATH=%q:"$PATH"' "$bin_dir"
-  if [[ ${WASMD_NO_MODIFY_PATH:-0} != 1 && -n ${HOME:-} ]]; then
+  if [[ $bin_dir != /usr/local/bin && ${WASMD_NO_MODIFY_PATH:-0} != 1 && -n ${HOME:-} ]]; then
     shell_name=${SHELL:-bash}
     shell_name=${shell_name##*/}
     case "$shell_name" in

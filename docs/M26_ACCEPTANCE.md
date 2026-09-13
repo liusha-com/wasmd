@@ -1,60 +1,61 @@
-# M26 本地验收（2026-09-07）
+# M26 Local Acceptance (2026-09-07)
 
-实现范围见 [M26_HARDENING.md](M26_HARDENING.md)。M26.1–M26.4 的代码与门禁已经
-落地，M26.5 和父 M26 保持未关闭：长期 ASan、原生 ARM64 CI、真实发布签名与维护者
-参与演练不能由本地 smoke 替代。没有在用户仓库提交、推送、打 tag 或触发 Actions。
+See [M26_HARDENING.md](M26_HARDENING.md) for scope. M26.1–M26.4 code and gates are implemented; M26.5 and the
+parent M26 remain open. Local smoke tests cannot replace extended ASan, native ARM64 CI, real release signatures,
+or maintainer-participating drills. No commits, pushes, tags, or Actions runs were made in the user's repository.
 
-## 已通过
+## Passed checks
 
-| 实测项目 | 结果 |
+| Tested item | Result |
 | --- | --- |
-| Windows x86_64，types/binary/validation/runtime/wasmd tests | 414 passed，0 ignored |
-| 最终 Trap 断言版本，本地 M26 gate | fmt、严格 Clippy、4 项属性/故障/压力测试和相关回归通过 |
-| i686/QEMU 用户态模拟 | Core 143 + embedding 40 + 最终 hardening 4 = 187 passed |
-| s390x/QEMU 大端模拟 | Core 143 + embedding 40 + 最终 hardening 4 = 187 passed |
-| ARM64/QEMU 模拟 | Core 143 + embedding 40 + 最终 hardening 4 = 187 passed |
-| Linux x86_64，最终 hardening | 4 passed |
-| Linux x86_64，256 MiB / 无额外 swap / 断网容器 | 4 passed，exit 0，OOMKilled=false |
-| 工作流 | actionlint 1.7.12，4 个修改/新增 workflow 通过 |
-| Shell | bash 语法与 ShellCheck 通过 |
-| 发布清单 | wasmd-cli / Windows target 的 SPDX 2.3 官方 JSON schema、唯一 ID 和依赖引用检查通过 |
-| 本地安全演练 | 身份参数传递、签名服务拒绝、归档篡改和非法 manifest 拒绝通过；签名服务为 mock |
+| Windows x86_64, types/binary/validation/runtime/wasmd tests | 414 passed, 0 ignored |
+| Final precise-Trap assertions, local M26 gate | fmt, strict Clippy, 4 property/fault/stress tests, and related regressions passed |
+| i686/QEMU user-mode emulation | Core 143 + embedding 40 + final hardening 4 = 187 passed |
+| s390x/QEMU big-endian emulation | Core 143 + embedding 40 + final hardening 4 = 187 passed |
+| ARM64/QEMU emulation | Core 143 + embedding 40 + final hardening 4 = 187 passed |
+| Linux x86_64, final hardening | 4 passed |
+| Linux x86_64, 256 MiB / no extra swap / offline container | 4 passed, exit 0, OOMKilled=false |
+| Workflows | actionlint 1.7.12 passed for 4 modified/new workflows |
+| Shell | Bash syntax and ShellCheck passed |
+| Release inventory | Official SPDX 2.3 JSON schema, unique IDs, and dependency references passed for wasmd-cli / Windows target |
+| Local security drill | Identity forwarding, signature-service rejection, archive tampering, and invalid-manifest rejection passed; signature service was mocked |
 
-Windows 全量相关测试在将 `is_err` 收紧到精确 Trap 断言前执行；最终测试代码重新通过
-本地 gate、Linux、三架构模拟和低内存门禁。运行时实现没有因这次断言收紧改变。
-Core 指 wasmd-types、wasmd-binary、wasmd-validation、wasmd-runtime；embedding 指
-shared_memory、atomic_waits、instance_pool。此表不声称执行整个 workspace 或官方规范全量套件。
+The full relevant Windows tests ran before `is_err` was tightened to exact Trap assertions. Final test code
+passed the local gate, Linux, three emulated architectures, and low-memory gates again. Runtime implementation
+did not change with the assertion refinement. Core means wasmd-types, wasmd-binary, wasmd-validation, and
+wasmd-runtime; embedding means shared_memory, atomic_waits, and instance_pool. This table does not claim
+a complete workspace or official specification-suite run.
 
-Linux 使用 Docker Desktop 的 Linux x86_64 内核，Rust nightly-2026-08-25
-（rustc 1.100.0-nightly e7769602a）、QEMU 7.2.22。ARM64 是模拟器，不是原生 runner；
-i686 也通过 QEMU 的 cross sysroot 执行。GitHub workflow 的 i686 原生 multilib 和
-ARM64 原生配置仍待实际运行。
+Linux used Docker Desktop's Linux x86_64 kernel, Rust nightly-2026-08-25
+(rustc 1.100.0-nightly e7769602a), and QEMU 7.2.22. ARM64 was emulated, not a native runner;
+i686 also ran through a QEMU cross sysroot. GitHub workflow native i686 multilib and ARM64 configurations
+remain unexecuted.
 
-低内存容器实际配置 Memory=268435456、MemorySwap=268435456，最终运行约 0.23 秒。
-这个测试验证受限容器中的有界负载和拒绝路径，不能证明所有 workload 都满足 256 MiB。
+The low-memory container used Memory=268435456 and MemorySwap=268435456; the final run took about 0.23 seconds.
+This verifies a bounded workload and rejection paths in a constrained container, not that all workloads fit within 256 MiB.
 
 ## ASan smoke
 
-最终结构感知驱动的三个独立 seed 都从空 corpus 开始，时间预算各 60 秒，实际各 61 秒：
+The final structure-aware driver ran three independent seeds from empty corpora, each with a 60-second budget and 61-second actual duration:
 
-| Seed | 实际执行次数 | 峰值 RSS | 退出 |
+| Seed | Actual executions | Peak RSS | Exit |
 | --- | ---: | ---: | ---: |
 | 2601 | 50,160 | 453 MiB | 0 |
 | 2602 | 51,326 | 454 MiB | 0 |
 | 2603 | 50,872 | 455 MiB | 0 |
 
-共 152,358 次执行，无 sanitizer 故障报告或 crash/timeout artifact。三个 artifact 目录
-均为空。独立 fuzz lock 与 root lock 不同，不把此 nightly 结果当成 Rust 1.85 MSRV
-或 release 相同依赖图的证明。修改后的随机 runtime target 另通过 ASan 构建和
-1,000 次输入 smoke；短输入和空初始 corpus 不能保证有意义的 guest 执行覆盖。
+Total: 152,358 executions, no sanitizer failure reports or crash/timeout artifacts; all three artifact directories
+were empty. The independent fuzz lock differs from the root lock, so these nightly results do not establish Rust
+1.85 MSRV compatibility or the release dependency graph. The modified random runtime target also passed an ASan
+build and 1,000-input smoke run; short inputs and an empty initial corpus do not guarantee meaningful guest execution coverage.
 
-运行采用容器内不再编辑的快照。fuzz 目录中的 `revision.txt` 是隔离快照用于工具运行的
-空元数据 commit，不是用户仓库的新 commit，也不是发布身份；实际用户仓库 base commit
-单独存档，源码身份以 `sources.sha256`、driver hash 和锁文件为准。最终驱动的三个
-campaign 独立记录参数、metadata、锁、构建日志、run.log、exit-code、corpus 与二进制 hash。
-初始较弱 `is_err` 断言的探索 smoke 没有计入上表。
+Runs used an unchanged container snapshot. `revision.txt` in fuzz output identifies an empty metadata commit
+used for tooling in that isolated snapshot, not a new user-repository commit or release identity. The actual
+repository base commit is archived separately; source identity comes from `sources.sha256`, driver hashes, and
+lockfiles. Each of the final driver's three campaigns separately records arguments, metadata, locks, build logs,
+run.log, exit-code, corpus, and binary hashes. Exploratory smoke using weaker initial `is_err` assertions is excluded above.
 
-## 可复现
+## Reproduction
 
 Windows：
 
@@ -63,36 +64,36 @@ pwsh -NoProfile -File scripts/check-m26.ps1
 cargo test --locked -p wasmd-types -p wasmd-binary -p wasmd-validation -p wasmd-runtime -p wasmd --tests
 ```
 
-Linux 原生/交叉执行参考 `.github/workflows/hardening.yml`；模拟器使用对应 cross gcc、
-Rust target，以及 `CARGO_TARGET_<TRIPLE>_LINKER` 和 `CARGO_TARGET_<TRIPLE>_RUNNER`。
-i686 本地 runner 为 `qemu-i386 -L /usr/i686-linux-gnu`，s390x 和 ARM64 分别为
-`qemu-s390x -L /usr/s390x-linux-gnu`、`qemu-aarch64 -L /usr/aarch64-linux-gnu`。
+For native/cross Linux execution, refer to `.github/workflows/hardening.yml`. Emulators use matching cross GCC,
+Rust targets, `CARGO_TARGET_<TRIPLE>_LINKER`, and `CARGO_TARGET_<TRIPLE>_RUNNER`. Local i686 used
+`qemu-i386 -L /usr/i686-linux-gnu`; s390x and ARM64 used `qemu-s390x -L /usr/s390x-linux-gnu`
+and `qemu-aarch64 -L /usr/aarch64-linux-gnu` respectively.
 
-准备阶段的失败没有计入通过：Linux crates.io TLS 下载失败后，复制本机 Cargo
-registry index/cache 并以 `--locked --offline` 构建；i686 初次因容器无原生 loader
-无法执行，补充 QEMU/sysroot 后实际运行。fuzz 独立锁首次缺少 ipnet 等包，使用
-`cargo fetch --manifest-path fuzz/Cargo.toml --locked` 补齐后重跑，不改变锁版本。
+Preparation failures are not counted as passes: after Linux crates.io TLS download failures, the local Cargo
+registry index/cache was copied and builds ran with `--locked --offline`. i686 initially lacked a native loader;
+execution succeeded after adding QEMU/sysroot. The independent fuzz lock initially lacked packages such as ipnet;
+`cargo fetch --manifest-path fuzz/Cargo.toml --locked` supplied them before rerunning, without changing locked versions.
 
-## 剩余验收
+## Remaining acceptance
 
-- 完整 GitHub 平台矩阵，特别是原生 ARM64；模拟器结果不免除原生验收。
-- 7 target × 3 seed × 2 小时的实际长期 campaign 和全部失败处置记录。
-- 候选发行在 GitHub 上生成真实 OIDC 签名，独立消费者验证 repo/workflow/tag/commit
-  和 provenance/SBOM；本地不能制造这种身份凭据。
-- 维护者参与的私密报告、响应时间、修复/撤回/披露演练与签署。
-- M25 未完成条件继续独立存在；此里程碑不宣称 SLSA 等级或 ABI 冻结。
+- Complete GitHub platform matrix, especially native ARM64; emulation does not waive native acceptance.
+- Actual extended campaigns for 7 targets × 3 seeds × 2 hours and disposition of every failure.
+- Real GitHub OIDC signatures for a candidate release, with independent consumer verification of repo/workflow/tag/commit
+  and provenance/SBOM. These identity credentials cannot be fabricated locally.
+- Maintainer-participating private reporting, response timing, remediation/withdrawal/disclosure drills, and sign-off.
+- Outstanding M25 requirements remain independent. This milestone claims neither a SLSA level nor an ABI freeze.
 
-## 证据归档
+## Evidence archive
 
-[原始日志与 corpus](acceptance/m26-local-hardening.zip)。
-SHA-256：`6e2ebcfbf2fb5c2437d3b85c7b03df3f9c38bdf19727776ed17e36b631daef0b`。
-归档保留本地门禁、三架构 Core/embedding/最终测试日志、低内存配置与二进制 hash、
-SPDX 验证、本地拒绝演练、三个完整最终 fuzz campaign、代码副本和 source-manifest。
-不分发本机测试或 fuzzer 二进制。
+[Raw logs and corpus](acceptance/m26-local-hardening.zip).
+SHA-256: `6e2ebcfbf2fb5c2437d3b85c7b03df3f9c38bdf19727776ed17e36b631daef0b`.
+The archive retains local gates; Core/embedding/final test logs for three architectures; low-memory configuration
+and binary hashes; SPDX checks; local rejection drills; all three final fuzz campaigns; code copies; and source manifests.
+Local test and fuzzer binaries are not distributed.
 
-最终结构感知 fuzzer 二进制 SHA-256：
-`9801870e8217be1bfbd8a0cbdc6901d2cc7f7391d652b89f4555163ce2879e66`。
-最终共享驱动 SHA-256：
-`5ec25286fa0d08cfd70bf712b71d51491692defbab355fada37efcff9e1b8e2b`。
-最终脚本 SHA-256：
-`db120d264341379df018f8bcd1088e0a88b0dd878be4dcf931680fedc03d7360`。
+Final structure-aware fuzzer binary SHA-256:
+`9801870e8217be1bfbd8a0cbdc6901d2cc7f7391d652b89f4555163ce2879e66`.
+Final shared driver SHA-256:
+`5ec25286fa0d08cfd70bf712b71d51491692defbab355fada37efcff9e1b8e2b`.
+Final script SHA-256:
+`db120d264341379df018f8bcd1088e0a88b0dd878be4dcf931680fedc03d7360`.

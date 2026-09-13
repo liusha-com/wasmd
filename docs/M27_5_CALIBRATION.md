@@ -1,54 +1,56 @@
-# M27.5 继续验收（2026-09-08）
+# M27.5 Continued Acceptance (2026-09-08)
 
-M27.5 仍未关闭。本轮完成固定批次本地校准、差异最小化和 CI 配置补充；未执行真实
-GitHub Actions、未配置仓库必需检查、未向上游发送报告。
+M27.5 remains open. This round completed fixed-batch local calibration, difference minimization, and CI
+configuration additions. No real GitHub Actions runs, required repository checks, or upstream reports were performed.
 
-## 固定计划与结果
+## Fixed plan and results
 
-协议 v2：实例化由 1,000 次测量改为 2,000 次预热、20,000 次测量；两边完全一致。
-构建完成后交替采集 A/A、base/head，各三轮，每轮 21 对，共 126 对。未追加重跑，
-未修改 15% 退化阈值、15% MAD 上限或 .05 family alpha。原 v1 样本单独保留。
-同一 Windows 机器及 Rust 1.85.1；base 为 `c39bb63fac2368a2923c9a5791b558c5a0eaa3da`，
-head 为包含 M21–M27 累积修改的 dirty 工作区，不能把差值全部归因于 M27。
+Protocol v2 changes instantiation from 1,000 measured iterations to 2,000 warmups and 20,000 measurements,
+identically on both sides. After builds completed, A/A and base/head runs alternated for three rounds each,
+21 pairs per round, totaling 126 pairs. No extra reruns were added, and the 15% regression threshold, 15% MAD
+limit, and .05 family alpha were unchanged. Original v1 samples remain separate. The same Windows machine and
+Rust 1.85.1 were used. Base: `c39bb63fac2368a2923c9a5791b558c5a0eaa3da`; head: a dirty workspace with cumulative
+M21–M27 changes, so differences cannot be attributed entirely to M27.
 
-| 顺序 | 批次 | 结果 |
+| Order | Batch | Result |
 | --- | --- | --- |
-| 1 | A/A #1 | 7 指标 pass |
-| 2 | base/head #1 | 7 指标 pass |
-| 3 | A/A #2 | 7 指标 pass |
-| 4 | base/head #2 | 7 指标 pass |
-| 5 | A/A #3 | 7 指标 pass |
-| 6 | base/head #3 | 5 pass，compile 和 HTTP inconclusive |
+| 1 | A/A #1 | 7 metrics passed |
+| 2 | base/head #1 | 7 metrics passed |
+| 3 | A/A #2 | 7 metrics passed |
+| 4 | base/head #2 | 7 metrics passed |
+| 5 | A/A #3 | 7 metrics passed |
+| 6 | base/head #3 | 5 passed; compile and HTTP inconclusive |
 
-最后一轮 compile 配对比值 1.150135，sign p=.5，证据不足；HTTP 相对 MAD=.154635
-超过 .15。整体校准为 **inconclusive（策略退出码 2）**，不能只引用前五轮绿色结果。
-实例化在六轮均通过，噪声下降只支持本机该窗口的改进，不能推出长期稳定性。
-三轮 A/A 没有误报警不等于已估计长期误报率，当前保留既有门槛，等待稳定 runner 数据。
+In the final round, compile had a paired ratio of 1.150135 and sign p=.5, providing insufficient evidence;
+HTTP relative MAD=.154635 exceeded .15. Overall calibration is **inconclusive (policy exit code 2)**; citing only
+the first five passing rounds is invalid. Instantiation passed all six rounds; reduced noise supports improvement
+only for this local measurement window, not long-term stability. No false alarms in three A/A rounds does not
+estimate a long-term false-positive rate. Existing thresholds remain while stable-runner data is pending.
 
-探针源码和两侧 probe 已重新构建；CLI 和 lock 未改变，沿用上轮已验证文件，生成新的
-v2 构建清单。旧 v1 清单/证据不覆盖。每轮采集器均检查二进制与清单 hash。
+Probe sources and both probes were rebuilt. CLI and lockfiles were unchanged, reusing previously verified files
+with a new v2 build manifest. Old v1 manifests/evidence are preserved. Every collection round checks binary and manifest hashes.
 
-## 差异与工作流
+## Differences and workflows
 
-WAMR 最小复现移除了 WASI，12 个模式/输入组合中 10 match、2 difference，详情和
-未发送草稿见 [差异记录](M27_KNOWN_DIFFERENCES.md)。未确认根因或安全影响。
+The minimized WAMR reproduction removes WASI: 10 matches and 2 differences across 12 mode/input combinations.
+See the [difference record](M27_KNOWN_DIFFERENCES.md) for details and the unsent draft. Root cause and security impact remain unconfirmed.
 
-工作流补充：手动运行必须给出精确 base/head SHA；互操作加入 Windows 和 Linux
-矩阵，失败独立保留，Windows 已知差异不豁免。不能将此源码变更描述成 CI 已运行。
+Workflow additions require exact base/head SHAs for manual runs and add Windows/Linux interoperability matrices.
+Failures are retained independently; known Windows differences are not exempted. These source changes do not mean CI has run.
 
-校验：Rust fmt、probe 严格 Clippy、9 个统计/身份测试、2 个校准完整性测试、2 个
-互操作分类测试以及 actionlint 1.7.12 均通过。校准测试验证缺批次、重复批次、退出码
-矛盾时拒绝，以及后续 pass 不能覆盖先前失败。
+Checks passed: Rust fmt, strict probe Clippy, 9 statistics/identity tests, 2 calibration-integrity tests,
+2 interoperability classification tests, and actionlint 1.7.12. Calibration tests reject missing/duplicate batches
+and contradictory exit codes and prevent later passes from overwriting earlier failures.
 
-## 尚待关闭
+## Remaining closure requirements
 
-- 稳定 runner 的后续预先计划采样，处置 compile/HTTP inconclusive；不得重跑直到绿。
-- 真实 PR base/head Actions 和仓库必需检查。本机 Git SSH 可读取远端，但没有可用
-  GitHub CLI/API 登录，浏览器也处于未登录状态，仓库页面返回 404。没有推送当前累积工作区。
-- WAMR 上游报告的发送授权、维护者审核及后续修复/明确处置。草稿不等于已提交。
+- Further preplanned sampling on stable runners and disposition of compile/HTTP inconclusive results; no rerunning until green.
+- Real PR base/head Actions and required repository checks. Local Git SSH can read the remote, but GitHub CLI/API
+  authentication was unavailable, the browser was signed out, and the repository page returned 404. The cumulative workspace was not pushed.
+- Authorization to send the WAMR upstream report, maintainer review, and a fix or explicit disposition. A draft is not a submitted report.
 
-独立证据包位于 `docs/acceptance/m27-5-calibration.zip`，包含全部 126 对样本、计划、
-清单、12 项最小复现、校验日志和脚本副本。旧 `m27-local-governance.zip` 保持原样。
+The independent evidence package `docs/acceptance/m27-5-calibration.zip` contains all 126 sample pairs, the plan,
+manifests, 12 minimized reproductions, validation logs, and script copies. The old `m27-local-governance.zip` is unchanged.
 
-证据包 SHA-256：`3c14f8bf5b1bfbe81d3467a09f208620c290691587432b91f98ddf9ab820753c`。
-归档内逐文件 SHA-256 校验通过；六轮原始样本离线重算与保存结果逐项一致。
+Evidence package SHA-256: `3c14f8bf5b1bfbe81d3467a09f208620c290691587432b91f98ddf9ab820753c`.
+Per-file archive hashes passed; offline recomputation of all six rounds matched saved results item by item.

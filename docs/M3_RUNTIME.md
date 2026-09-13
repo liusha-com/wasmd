@@ -1,21 +1,21 @@
-# M3 MVP 运行时设计
+# M3 MVP Runtime Design
 
-M3 提供 `wasmd-runtime` 参考解释器。实例化入口只接受 `ValidatedModule`，使解码、验证和执行状态在类型层面保持分离。
+M3 provides the `wasmd-runtime` reference interpreter. Instantiation accepts only `ValidatedModule`, keeping decoding, validation, and execution state separate at the type level.
 
-## 公开模型
+## Public model
 
-- `Store` 保存资源策略、fuel 和当前调用深度。
-- `Linker` 按 `(module, name)` 解析函数、表、内存和 global 导入，并验证外部类型兼容性。
-- `Instance` 分配定义项、初始化 active element/data segment、执行 start，随后公开导出和函数调用。
-- `Value` 使用整数或 IEEE 754 原始位表示，避免浮点跨 API 时丢失 NaN payload 和 signed zero。
-- `Trap` 区分规范 trap、资源耗尽和宿主错误；`InstantiationError` 区分链接、资源、初始化与 start 失败。
+- `Store` holds resource policies, fuel, and the current call depth.
+- `Linker` resolves function, table, memory, and global imports by `(module, name)` and validates external type compatibility.
+- `Instance` allocates definitions, initializes active element/data segments, runs start, and then exposes exports and function invocation.
+- `Value` uses integers or raw IEEE 754 bits to preserve NaN payloads and signed zero across API boundaries.
+- `Trap` distinguishes specification traps, resource exhaustion, and host errors; `InstantiationError` distinguishes linking, resource, initialization, and start failures.
 
-## 执行与资源边界
+## Execution and resource boundaries
 
-解释器直接执行已验证的 MVP AST，包含结构化 label、函数 frame、操作数 stack、直接/间接调用以及全部 Core 1.0 标量数值和内存指令。每个函数入口和指令消耗 fuel；调用深度、单 frame 值栈、内存页数和表元素数均由 `RuntimeConfig` 限制。
+The interpreter directly executes validated MVP ASTs, including structured labels, function frames, the operand stack, direct/indirect calls, and all Core 1.0 scalar numeric and memory instructions. Each function entry and instruction consumes fuel. `RuntimeConfig` limits call depth, per-frame value stack size, memory pages, and table elements.
 
-宿主函数接收经过类型检查的不可变参数切片并返回结果值。回调不会获得当前 `Store` 的可变借用，因此同一 Store 不可在回调中重入；需要嵌套执行时应显式使用另一个 Store。宿主 panic 会在边界捕获并转换成 `Trap::Host`。
+Host functions receive type-checked immutable argument slices and return result values. Callbacks do not receive a mutable borrow of the current `Store`, so they cannot reenter that Store; nested execution must explicitly use another Store. Host panics are caught at the boundary and converted to `Trap::Host`.
 
-## M3 之外
+## Beyond M3
 
-M3 限定 Core 1.0。bulk memory、多值、引用类型指令属于 M4；WAT/WAST 与官方规范测试 harness 属于 M8；WASI 在 M10 推进。
+M3 is limited to Core 1.0. Bulk memory, multi-value, and reference-type instructions belong to M4; WAT/WAST and the official specification test harness belong to M8; WASI follows in M10.

@@ -1,61 +1,60 @@
-# M28.2：Map 类型与 WIT 契约
+# M28.2: Map Types and WIT Contract
 
-日期：2026-09-10。关联 [M28 计划](M28_WASI_031.md)。本阶段覆盖类型验证与元数据；
-Map Canonical ABI 执行、内存预算与失败回收留在 M28.3，WASI host 仍为 0.3.0。
+Date: 2026-09-10. Related: [M28 plan](M28_WASI_031.md). This phase covers type validation and metadata.
+Map Canonical ABI execution, memory budgets, and failure cleanup remain in M28.3; the WASI host is still 0.3.0.
 
-## 规范与实现
+## Specification and implementation
 
-沿用 Component Model `d98a0c4553fba25d707810777a589bf17a068db6`，没有切换 revision。
-除 M28.1 的正文身份外，升级清单增加 `design/mvp/WIT.md` 的 Git blob
-`f7c58af7c6a56456fe10042e4cfaf23837a8ff8f`，检查器现校验 12 个对象。
+Component Model revision `d98a0c4553fba25d707810777a589bf17a068db6` is unchanged. In addition to M28.1 text
+identities, the upgrade inventory adds `design/mvp/WIT.md` Git blob
+`f7c58af7c6a56456fe10042e4cfaf23837a8ff8f`; the checker now verifies 12 objects.
 
-- [Explainer 类型语法](https://github.com/WebAssembly/component-model/blob/d98a0c4553fba25d707810777a589bf17a068db6/design/mvp/Explainer.md#type-definitions)：
-  key 仅 bool、八种有符号/无符号整数、char、string；Map 构造器与 list-of-pairs 不类型等价。
-- [Binary](https://github.com/WebAssembly/component-model/blob/d98a0c4553fba25d707810777a589bf17a068db6/design/mvp/Binary.md)：
-  `0x63` 后是 key/value 两个 valtype，key 可通过类型索引指向合法 primitive。
-- [WIT](https://github.com/WebAssembly/component-model/blob/d98a0c4553fba25d707810777a589bf17a068db6/design/mvp/WIT.md)：
-  `map '<' kt ',' ty '>'` 中 `kt` 只列直接 primitive token，不包含命名类型。
-  因此 `type key = string; map<key, u8>` 拒绝，Map 本身的别名、跨接口 use 和 value 别名合法。
+- [Explainer type syntax](https://github.com/WebAssembly/component-model/blob/d98a0c4553fba25d707810777a589bf17a068db6/design/mvp/Explainer.md#type-definitions):
+  keys are limited to bool, eight signed/unsigned integer types, char, and string. Map constructors are not type-equivalent to lists of pairs.
+- [Binary](https://github.com/WebAssembly/component-model/blob/d98a0c4553fba25d707810777a589bf17a068db6/design/mvp/Binary.md):
+  `0x63` is followed by key/value valtypes; keys may reference valid primitives by type index.
+- [WIT](https://github.com/WebAssembly/component-model/blob/d98a0c4553fba25d707810777a589bf17a068db6/design/mvp/WIT.md):
+  `kt` in `map '<' kt ',' ty '>'` lists direct primitive tokens only, excluding named types. Thus
+  `type key = string; map<key, u8>` is rejected, while Map aliases, cross-interface use, and value aliases are valid.
 
-专项负例揭示 `wasmparser 0.254.0` 验证 Map 两个操作数存在，但未检查 key 限制。
-Wasmd 现在在上游验证成功后扫描完整 resolved defined-type arena，拒绝非法键。
-扫描包含闭合 component/instance type 作用域中的未导出类型，避免仅查公开元数据导致绕过。
-别名由上游解析为实际类型身份；合法 value 不受 key 的额外约束。
+Targeted negatives revealed that `wasmparser 0.254.0` checks the existence of both Map operands but not key
+restrictions. After upstream validation succeeds, Wasmd now scans the entire resolved defined-type arena to
+reject invalid keys. The scan includes unexported types in closed component/instance scopes, preventing
+bypasses through public-metadata-only inspection. Upstream resolves aliases to actual type identities;
+valid values are not subject to extra key constraints.
 
-扫描为 O(已分配类型数)，不构建额外类型图、不递归展开或执行 guest。
-使用锁定 parser 的公开但 doc-hidden `TypeIdentifier::from_index` API；依赖升级时必须复核
-完整 arena 的连续索引/保留语义，并运行闭合作用域回归。补充检查的诊断为
-`invalid map key type: expected bool, integer, char, or string`，offset 是验证结束位置
-（文件末尾），不是伪称精确的 key token 地址；原有 parser 错误仍保留原始 offset。
-WIT 错误保留路径及原有 Parse/Resolve 分类，没有新增行列号承诺。
+The scan is O(allocated type count), with no extra type graph, recursive expansion, or guest execution.
+It uses the pinned parser's public but doc-hidden `TypeIdentifier::from_index` API. Dependency upgrades must
+recheck contiguous arena indexing/retention semantics and rerun closed-scope regressions. The supplemental
+diagnostic is `invalid map key type: expected bool, integer, char, or string`; its offset is the validation
+end position (end of file), not a claimed precise key-token location. Existing parser errors retain original
+offsets. WIT errors retain paths and Parse/Resolve categories, without new line/column guarantees.
 
-外层验证 profile 从 `WasmFeatures::all()` 改为逐项明确的列表，快照测试确认与 0.254.0
-原有位集合完全相同，nested names 仍关闭。原有实验特性用于锁定 reference suite，
-并非 WASI 必需特性或执行能力声明；以后 parser 新增位不会自动开启。
-未改变 Cargo.lock、MSRV、Core profile、host 授权或既有 async 行为。
+The outer validation profile changes from `WasmFeatures::all()` to an explicit feature list. A snapshot test
+confirms identical bits to 0.254.0's previous set; nested names remain disabled. Existing experimental features
+serve the locked reference suite, not WASI-required features or execution claims. Future parser bits will not
+activate automatically. Cargo.lock, MSRV, Core profiles, host grants, and existing async behavior are unchanged.
 
-## 专项矩阵
+## Targeted matrix
 
-| 范围 | 断言 |
+| Scope | Assertion |
 |---|---|
-| 二进制 key | 11 primitive × 直接/类型索引接受；17 类非法 key × 直接/索引拒绝 |
-| 原始二进制 | `0x63` metadata 精确匹配；非法 primitive/index、缺失 value、无效 value index 拒绝 |
-| alias / 嵌套 | outer alias、instance export alias、嵌套 Map 保真；闭合未导出作用域不能绕过 |
-| value | float、容器、future/stream、own/borrow 等 16 类合法 value 不因 key 规则被拒绝 |
-| 类型等价 | 嵌套 Map 结构相同可实例化；key/value 不同及 list-of-pairs 双向不等价 |
-| WIT | 11 primitive key、17 类非法 key、命名 key 拒绝；Map alias 和跨接口 use 身份保留 |
-| CLI | inspect JSON 保留 key/value、嵌套 arena ID 和 alias 引用；非法 WIT/component 校验失败 |
-| feature profile | 精确位快照，无新增特性位、nested names 保持关闭 |
+| Binary keys | Accept 11 primitives × direct/type-index forms; reject 17 invalid key categories × direct/index forms |
+| Raw binary | Exact `0x63` metadata; reject invalid primitive/index, missing value, invalid value index |
+| Aliases / nesting | Preserve outer aliases, instance-export aliases, nested Maps; closed unexported scopes cannot bypass checks |
+| Values | 16 valid value categories including floats, containers, future/stream, own/borrow are not rejected by key rules |
+| Type equivalence | Equal nested Map structures instantiate; different keys/values and list-of-pairs are inequivalent in both directions |
+| WIT | 11 primitive keys accepted; 17 invalid categories and named keys rejected; Map aliases and cross-interface use preserve identity |
+| CLI | inspect JSON retains keys/values, nested arena IDs, alias references; invalid WIT/components fail validation |
+| Feature profile | Exact bit snapshot, no new bits, nested names remain disabled |
 
-测试入口：
-[Component](../crates/wasmd-component-validation/tests/map_contract.rs)、
-[WIT](../crates/wasmd-wit/tests/map_contract.rs)、
-[CLI](../crates/wasmd-cli/tests/map_contract.rs)、
-[profile](../crates/wasmd-component-validation/src/features.rs)。
-14 项 integration tests 加 1 项 profile 单测；循环矩阵不虚计为独立 test 数量。
-已有重复键保留探针继续作为 M28.1 回归，本阶段未引入排序、去重或重复键 trap。
+Test entry points: [Component](../crates/wasmd-component-validation/tests/map_contract.rs),
+[WIT](../crates/wasmd-wit/tests/map_contract.rs), [CLI](../crates/wasmd-cli/tests/map_contract.rs),
+[profile](../crates/wasmd-component-validation/src/features.rs).
+14 integration tests plus 1 profile unit test; looped matrix cases are not inflated into independent test counts.
+The existing duplicate-key preservation probe remains an M28.1 regression; no sorting, deduplication, or duplicate-key traps were added.
 
-## 复现与验收
+## Reproduction and acceptance
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m28-2.ps1 `
@@ -64,34 +63,33 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m28-2.ps1 `
   -ComponentSpecRoot D:\code\wasmd\target\component-model-d98a0c4
 ```
 
-门禁使用独立 GUID 输出目录和 Windows 串行 `--locked -j 1`，先验证干净的官方源身份，
-再跑专项、八个相关 crate、严格 Clippy、fmt/diff 与 sync/async 组件套件。
-不修改上游文件、M17 dispute 身份清单或 skip/deferred 集合。
+Gates use independent GUID output directories and serial Windows `--locked -j 1`. They first verify clean
+official-source identities, then run targeted tests, eight related crates, strict Clippy, fmt/diff, and
+sync/async component suites. Upstream files, M17 dispute identities, and skip/deferred sets are unchanged.
 
-本地 Windows x86_64 / Rust 1.85.1 / LLVM 19.1.7 验收已完成：
+Local acceptance completed on Windows x86_64 / Rust 1.85.1 / LLVM 19.1.7:
 
-| 门禁 | 结果 |
+| Gate | Result |
 |---|---|
-| 基线检查器与源身份 | 3 个自测通过，12 个对象及两个干净 checkout 身份通过 |
-| 专项 integration tests | 14 passed / 0 failed / 0 ignored |
-| 八 crate 回归（26 targets，含 doc-tests） | 144 passed / 0 failed / 1 ignored；包含专项和 profile 测试 |
-| 严格 Clippy、fmt、diff check | 通过 |
-| Component sync | 29 files，1118 passed，0 failed/disputed/deferred/skipped |
-| Component async | 35 files，259 passed，0 failed/deferred/skipped，55 项既有精确 disputes |
+| Baseline checker and source identity | 3 self-tests passed; 12 objects and two clean checkouts verified |
+| Targeted integration tests | 14 passed / 0 failed / 0 ignored |
+| Eight-crate regressions (26 targets, including doc-tests) | 144 passed / 0 failed / 1 ignored; includes targeted/profile tests |
+| Strict Clippy, fmt, diff check | Passed |
+| Component sync | 29 files, 1118 passed, 0 failed/disputed/deferred/skipped |
+| Component async | 35 files, 259 passed, 0 failed/deferred/skipped, 55 existing exact disputes |
 
-唯一 ignored 是 CLI 的 `diagnostic_encoding_cost_evidence`，原有手动 release 成本采样，
-需要显式输出环境变量，与 Map 类型契约无关；本轮没有新增 ignored。
-异步 55 项仍对应同 revision、同文件 hash 的 M17 精确记录，没有新增或扩大豁免，
-不将它们算作规范通过，也不把这次 reference 回归当作 WASI 0.3.1 完整符合性声明。
+The sole ignored test is CLI `diagnostic_encoding_cost_evidence`, an existing manual release-cost sampler
+requiring an explicit output environment variable and unrelated to Map contracts. No new ignored tests were added.
+The 55 async disputes still match M17's exact revision/file hashes, with no new or expanded exemptions. They
+are not counted as specification passes; this reference regression is not a full WASI 0.3.1 conformance claim.
 
-第一次门禁在 Clippy 发现测试 raw string 多余 `#` 后停止；只修正字符串写法，复跑
-Clippy 通过，然后继续 fmt/diff、构建和两个规范套件。没有因为格式修正重复八 crate 回归。
-门禁脚本额外锁定上述 suite 汇总数，减少漏选文件或增加 deferred/skip 的风险。
+The first gate stopped when Clippy found an unnecessary raw-string `#` in a test. Only string syntax changed;
+Clippy passed on rerun, followed by fmt/diff, builds, and both suites. The eight-crate regression was not repeated
+for this formatting fix. Gate scripts additionally lock suite totals to reduce omitted-file or added deferred/skip risk.
 
-原始日志：`target/m28-2-3d2649b4a2634df0bb70d79ea1b96650`。
-[日志与清单归档](acceptance/m28-2-windows-x86_64.zip)，SHA-256：
-`250c459f1c1bc59ab933e8848c52b6ffd6baf7b2e31c4c0c8ac92c87c4faa147`。
-日志中的历史 PowerShell `NativeCommandError` 包装来自
-正常 stderr；门禁按实际退出码判断。未运行 Linux/macOS 或完整 Core 双后端，
-Map ABI、跨平台及 WASI 0.3.1 支持声明仍留在后续阶段。下一步 **M28.3**。
-未提交、推送或运行 GitHub Actions。
+Raw logs: `target/m28-2-3d2649b4a2634df0bb70d79ea1b96650`.
+[Logs and inventory archive](acceptance/m28-2-windows-x86_64.zip), SHA-256:
+`250c459f1c1bc59ab933e8848c52b6ffd6baf7b2e31c4c0c8ac92c87c4faa147`.
+Historical PowerShell `NativeCommandError` wrappers come from normal stderr; gates use actual exit codes.
+Linux/macOS and full dual-backend Core suites were not run. Map ABI, platform acceptance, and WASI 0.3.1
+support claims remain in later phases. Next: **M28.3**. No commits, pushes, or GitHub Actions runs occurred.

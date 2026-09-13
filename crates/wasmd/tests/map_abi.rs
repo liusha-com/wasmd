@@ -84,10 +84,10 @@ fn echo_component(wide: bool, ty: &str, relay: bool, encoding: &str) -> String {
 fn sample() -> V {
     V::Map(vec![
         (
-            V::String("重复🌍".into()),
+            V::String("\u{91cd}\u{590d}🌍".into()),
             V::Map(vec![(V::U32(7), V::List(vec![V::U8(0), V::U8(255)]))]),
         ),
-        (V::String("重复🌍".into()), V::Map(vec![])),
+        (V::String("\u{91cd}\u{590d}🌍".into()), V::Map(vec![])),
         (
             V::String("a".into()),
             V::Map(vec![(V::U32(7), V::List(vec![]))]),

@@ -100,7 +100,7 @@ fn diagnostic_encoding_cost_evidence() {
                 .map(|n| {
                     let mut f = frame("wasm", Some(n + 1));
                     if names {
-                        f.name = Some("private_function_中文_\u{202e}".into());
+                        f.name = Some("private_function_\u{4e2d}\u{6587}_\u{202e}".into());
                     }
                     f
                 })

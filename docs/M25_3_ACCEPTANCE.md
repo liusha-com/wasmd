@@ -1,78 +1,65 @@
-# M25.3 验收：ABI guard 与原生 SDK 候选包
+# M25.3 Acceptance: ABI Guards and Native SDK Candidates
 
-> 日期：2026-09-07。状态：实现与 Windows/Linux x86_64 本地验收完成；**macOS 待实测**。
-> 未提交、推送、触发远端 CI 或发布 SDK。M25.3 尚未满足 Windows/Linux/macOS 全部退出条件。
-> 后续决策：用户确认 Actions 额度用完，保留 macOS 待验收，允许继续 M25.4 本地开发。
+> Date: 2026-09-07. Implementation and Windows/Linux x86_64 local acceptance complete; **macOS testing pending**.
+> No commits, pushes, remote CI, or SDK publication. M25.3 has not met all Windows/Linux/macOS exit criteria.
+> Later decision: the user confirmed Actions credits were exhausted and allowed local M25.4 work while retaining pending macOS acceptance.
 
-## 实现范围
+## Implemented scope
 
-新增独立开发工具 `wasmd-c-api-tools`：从 Rust AST 与公共契约模板生成头文件，
-对照独立提交的 ABI 1.1 基线，检测参数/回调/状态/布局/版本漂移；生成命令不能自动重设基线。
-ABI 仍为 1.1、18 个入口，没有修改 C API 执行代码或默认权限。
-新增的 `syn`/`sha2` 开发工具依赖均复用已有锁定版本，不加入运行库依赖图。
+Independent `wasmd-c-api-tools` generates headers from Rust ASTs and public contract templates, checks the independently committed ABI 1.1 baseline, and detects parameter/callback/status/layout/version drift. Generation cannot reset the baseline. ABI remains 1.1 with 18 entry points; C API execution/default permissions are unchanged. New `syn`/`sha2` tooling dependencies reuse existing pinned versions and stay outside the runtime library graph.
 
-新增 Rust 布局测试、C11/C++17 静态断言、Windows/Unix 动态和静态消费者门禁，
-检查消费者实际依赖和共享库导出集合。SDK 工具拒绝覆盖现有目录，生成逐文件 SHA-256
-清单，并拒绝损坏、缺项、重复、不安全路径及额外文件。
-详细边界及使用方法见 [M25.3 生成与分发契约](M25_3_ABI_AND_DISTRIBUTION.md)。
+Added Rust layout tests, C11/C++17 static assertions, and Windows/Unix dynamic/static consumer gates inspecting actual dependencies and shared exports. SDK tooling refuses existing directories, creates per-file SHA-256 manifests, and rejects corruption, missing/duplicate entries, unsafe paths, and extra files. See [M25.3 generation/distribution contract](M25_3_ABI_AND_DISTRIBUTION.md) for usage and boundaries.
 
-## Windows 完整门禁
+## Complete Windows gates
 
-环境：x86_64-pc-windows-msvc、Rust 1.85.1、VS 2022 MSVC x64。
-复现命令（Cargo 串行 `--locked -j 1`）：
+Environment: x86_64-pc-windows-msvc, Rust 1.85.1, VS 2022 MSVC x64.
+Reproduction (serial Cargo `--locked -j 1`):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-3.ps1
 ```
 
-| 检查 | 实测结果 |
+| Check | Measured result |
 |---|---|
-| 工作区 all-features | **647 passed / 0 failed / 2 existing ignored**，76 test/doc targets |
-| wasmd/runtime/observability/c-api no-default-features | **365 passed / 0 failed / 0 ignored**，32 targets |
-| C API 解释器压力 | **20 × 19 passed**：17 unit + 1 ABI layout + 1 corpus replay |
-| C API all-features 压力 | **20 × 19 passed**，相关 unit 场景覆盖解释器与 Cranelift |
-| 工具测试 | **6 passed**，已包含于工作区总数 |
-| 工作区 all-targets/all-features Clippy | `-D warnings` 通过 |
-| C API no-default-features/all-targets Clippy | `-D warnings` 通过 |
-| rustdoc、fmt、git diff --check | 通过 |
-| 头文件与独立 inventory | ABI 1.1 / 18 exports 一致 |
-| 默认/Cranelift 原生库 | 各 2 示例 × C11/C++17 × 动态/静态，共 **16 次进程验证** |
-| Core 解释器 / Cranelift | 各 **258 文件 / 65,294 passed directives** |
-| Threads 解释器 / Cranelift | 各 **13 文件 / 551 passed directives** |
+| Workspace all-features | **647 passed / 0 failed / 2 existing ignored**, 76 test/doc targets |
+| wasmd/runtime/observability/c-api no-default-features | **365 passed / 0 failed / 0 ignored**, 32 targets |
+| C API interpreter stress | **20 × 19 passed**: 17 unit + 1 ABI layout + 1 corpus replay |
+| C API all-features stress | **20 × 19 passed**, relevant units cover interpreter/Cranelift |
+| Tool tests | **6 passed**, included in workspace totals |
+| Workspace all-targets/all-features Clippy | `-D warnings` passed |
+| C API no-default-features/all-targets Clippy | `-D warnings` passed |
+| rustdoc, fmt, git diff --check | Passed |
+| Header and independent inventory | ABI 1.1 / 18 exports match |
+| Default/Cranelift native libraries | Each: 2 examples × C11/C++17 × dynamic/static, **16 process checks** total |
+| Core interpreter / Cranelift | Each: **258 files / 65,294 passed directives** |
+| Threads interpreter / Cranelift | Each: **13 files / 551 passed directives** |
 
-四份规范报告 failed/disputed/deferred/skipped 均为 0。
-Core revision：`fc209c5ed8afc4dfeb9252024d217da3376c7a6f`，manifest SHA-256：
-`c423f43190b91ce64a98aeb01124ec4f453bb16e201cc88dc29078321d198b23`。
-Threads revision：`cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0`，工作树 clean。
-门禁编译真实 Rust DWARF fixture；规范回归通过既有 Rust runner 执行，
-不是把全部规范用例重新经由 C ABI 执行。
+All four specification reports have zero failed/disputed/deferred/skipped.
+Core revision: `fc209c5ed8afc4dfeb9252024d217da3376c7a6f`, manifest SHA-256:
+`c423f43190b91ce64a98aeb01124ec4f453bb16e201cc88dc29078321d198b23`.
+Threads revision: `cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0`, clean worktree.
+Gates compile a real Rust DWARF fixture and use the existing Rust specification runner; not every case is reexecuted through C ABI.
 
-两个 ignored 仍为 `diagnostic_encoding_cost_evidence` 和 `native_release_benchmark`；
-未新增 ignored，也不把本次没有重跑的 release 成本测试计入通过数量。
+Ignored tests remain `diagnostic_encoding_cost_evidence` and `native_release_benchmark`. None were added, and release-cost tests not rerun are excluded from pass counts.
 
-## Linux 原生门禁
+## Native Linux gates
 
-环境：本机 Docker、Linux x86_64 GNU、Debian GCC 12.2，使用已有镜像
-`wasmd-fuzz-tool:latest`，镜像 ID：
-`sha256:7f8e09425b54b30bb72b07ac58624a133865088b7f6bd2833efa4b7f02a2938b`。
-实际工具链为 `nightly-2026-08-25`，rustc `1.100.0-nightly (e7769602a 2026-08-24)`，
-不是仓库默认 Rust 1.85.1。本项不证明 Linux MSRV、Linux 全工作区或 release 性能。
+Environment: local Docker, Linux x86_64 GNU, Debian GCC 12.2, existing `wasmd-fuzz-tool:latest` image:
+`sha256:7f8e09425b54b30bb72b07ac58624a133865088b7f6bd2833efa4b7f02a2938b`.
+Actual toolchain: `nightly-2026-08-25`, rustc `1.100.0-nightly (e7769602a 2026-08-24)`, not default Rust 1.85.1. This does not establish Linux MSRV, full-workspace acceptance, or release performance.
 
-解释器、Cranelift 两种配置各通过 **19 项 C API + 6 项工具测试**、构建和 ABI check，
-各完成 8 次原生消费者验证，共 **16 次**。`readelf` 确认动态消费者依赖 SO、静态消费者
-不依赖 wasmd SO；`nm` 确认 18 个导出与基线一致。静态消费者仍使用系统动态库。
+Interpreter and Cranelift configurations each passed **19 C API + 6 tool tests**, builds, and ABI checks, plus 8 native-consumer checks each, **16 total**. `readelf` confirmed dynamic consumers depend on the SO and static consumers do not; `nm` confirmed 18 baseline exports. Static consumers still use system shared libraries.
 
-较新 nightly 对现有 `Atomic::fetch_update` 给出弃用警告；测试/构建成功。
-为保留 Rust 1.85.1 兼容性没有改成较新 API，也不宣称 Linux `-D warnings` 已通过。
+The newer nightly warns that existing `Atomic::fetch_update` is deprecated; tests/builds succeeded. The API was retained for Rust 1.85.1 compatibility; Linux `-D warnings` success is not claimed.
 
-容器内最终复现流程（每种配置使用新的 SDK/native 输出目录）：
+Final container reproduction (fresh SDK/native directories for each configuration):
 
 ```sh
-# 仓库只读挂载 /workspace，独立可写构建目录挂载 /build。
-# 使用 bash -c，并设置 RUSTUP_TOOLCHAIN=nightly-2026-08-25、
-# CARGO_TARGET_DIR=/build/target、CARGO_HOME=/build/cargo。
+# Mount the repository read-only at /workspace and independent writable build storage at /build.
+# Use bash -c with RUSTUP_TOOLCHAIN=nightly-2026-08-25,
+# CARGO_TARGET_DIR=/build/target, and CARGO_HOME=/build/cargo.
 cd /workspace
-# 解释器配置使用 --no-default-features；Cranelift 配置改为 --all-features。
+# Use --no-default-features for interpreter; --all-features for Cranelift.
 cargo test -p wasmd-c-api -p wasmd-c-api-tools --no-default-features --locked -j 1
 cargo build -p wasmd-c-api -p wasmd-c-api-tools --no-default-features --locked -j 1
 /build/target/debug/wasmd-c-api-tools check
@@ -84,47 +71,34 @@ bash scripts/check-c-api-linkage.sh "$native/libs" "$native/results"
 /build/target/debug/wasmd-c-api-tools verify-bundle /build/sdk-new
 ```
 
-Cranelift 打包参数相应使用 `cranelift`。最终链接在容器临时磁盘完成，再复制原生日志回
-`/build/native-*-final`，避免 Windows bind mount 中大型调试静态库的链接 I/O 开销。
-早先挂载目录直接链接的中断尝试不计入成功证据，归档只收录最终测试/构建日志和
-`fast-*.log`、`native-*-final` 中完成的消费者日志。
+Use `cranelift` for that configuration's packaging argument. Final linking ran on container temporary storage, then logs copied to `/build/native-*-final`, avoiding large debug-static-library I/O on Windows bind mounts. Earlier interrupted direct-mount links are excluded from success evidence. Archives contain final test/build logs and completed consumer logs from `fast-*.log` and `native-*-final`.
 
-原生示例均选择解释器，Cranelift 执行由相应 Rust C ABI 测试覆盖，不能把消费者 smoke
-描述成所有组合都执行了 JIT。所有成功示例的实际输出为：
+Native examples select interpreter; corresponding Rust C ABI tests cover Cranelift. Consumer smoke tests do not mean every combination executed JIT. Successful examples print:
 
 ```text
 wasmd C ABI v1: answer=42
 wasmd C ABI v1.1: host=42 memory=ok
 ```
 
-## SDK 候选包校验
+## SDK candidate verification
 
-以下三个本地候选目录都完成 `bundle` 与 `verify-bundle`。表内摘要是
-**MANIFEST.sha256 文件本身**的 SHA-256，不是目录或压缩包的摘要：
+All three local candidates completed `bundle` and `verify-bundle`. Digests below hash **MANIFEST.sha256 itself**, not the directory or an archive:
 
-| 候选目录（相对仓库根） | 清单 SHA-256 |
+| Candidate directory (relative to repository root) | Manifest SHA-256 |
 |---|---|
-| `target/m25-3-sdk-windows`（Windows / Cranelift） | `fc94690f02e1d71d25ef18421f197494a628e49429910a90fddd3841a7566740` |
-| `target/m25-3-linux/sdk-interpreter`（Linux / interpreter） | `f5f976402a65817787664bb01688493ed8ae2e1ec7ad88fe5f1ac651c72fe4e2` |
-| `target/m25-3-linux/sdk-cranelift`（Linux / Cranelift） | `3ee593694e3b138fc9b7594e452d5c1bddecc2bdf1b0fcda08e5d67ed7f11ef5` |
+| `target/m25-3-sdk-windows` (Windows / Cranelift) | `fc94690f02e1d71d25ef18421f197494a628e49429910a90fddd3841a7566740` |
+| `target/m25-3-linux/sdk-interpreter` (Linux / interpreter) | `f5f976402a65817787664bb01688493ed8ae2e1ec7ad88fe5f1ac651c72fe4e2` |
+| `target/m25-3-linux/sdk-cranelift` (Linux / Cranelift) | `3ee593694e3b138fc9b7594e452d5c1bddecc2bdf1b0fcda08e5d67ed7f11ef5` |
 
-这是 unsigned development SDK，不是正式 release：尚无签名/来源证明、精确构建对应的
-第三方许可证集合/NOTICE/SBOM 审核。BUILD.txt 仅记录打包宿主、工具链和调用方声明配置，
-不认证二进制来源；SHA-256 只验证完整性，不保证清单本身可信。
+These unsigned development SDKs are not formal releases: signatures/provenance and exact-build third-party license/NOTICE/SBOM review remain absent. BUILD.txt records packaging host, toolchain, and caller-declared configuration, not authenticated binary provenance. SHA-256 verifies integrity, not manifest trust.
 
-## 证据与剩余验收
+## Evidence and remaining acceptance
 
-原始 Windows 日志：`target/m25-3-acceptance`。
-原始 Linux 日志：`target/m25-3-linux/final-*.log`、`fast-*.log`、`native-*-final`。
-[Windows/Linux 文本证据归档](acceptance/m25-3-windows-linux-x86_64.zip) 含 178 份日志、
-规范报告及 SDK BUILD/清单文件，不含大型库/可执行文件。
-归档 SHA-256：`161565f07dee799326b8e0c3664278c2179d469971afcaf4141833d3fb2e8f0c`。
+Raw Windows logs: `target/m25-3-acceptance`.
+Raw Linux logs: `target/m25-3-linux/final-*.log`, `fast-*.log`, `native-*-final`.
+[Windows/Linux text evidence](acceptance/m25-3-windows-linux-x86_64.zip) contains 178 logs, specification reports, and SDK BUILD/manifest files, excluding large libraries/executables.
+Archive SHA-256: `161565f07dee799326b8e0c3664278c2179d469971afcaf4141833d3fb2e8f0c`.
 
-`.github/workflows/c-api.yml` 已配置 Windows/Ubuntu/macOS × interpreter/Cranelift 六个 job，
-包含 ABI/工具测试、真实动态/静态消费者、SDK 校验与 artifact 上传，**没有运行记录**。
-本机无 macOS 执行环境，不能把 Linux 通过或 Darwin 脚本存在当作 macOS 通过。
-下一步应在获准提交/推送后执行该工作流，检查实际 runner 架构、六项结果和 SDK artifacts；
-补齐 macOS 证据并处理发现的问题，才关闭 M25.3，随后进入 M25.4。
+`.github/workflows/c-api.yml` configures six Windows/Ubuntu/macOS × interpreter/Cranelift jobs with ABI/tool tests, real dynamic/static consumers, SDK verification, and uploads, but **no run records**. No local macOS environment exists; Linux success or Darwin scripts are not macOS passes. After authorized commit/push, run the workflow and inspect architectures, all six results, and SDK artifacts. Complete macOS evidence and fix findings before closing M25.3 and proceeding to M25.4 under the original plan.
 
-长期 fuzz/ASan/Miri、32 位支持、release ABI 成本、Component/WASI C bindings、
-异步 callback、库运行中卸载及最终 ABI 冻结仍不在本次完成声明内。
+Extended fuzzing/ASan/Miri, 32-bit support, release ABI costs, Component/WASI C bindings, async callbacks, live library unloading, and final ABI freeze remain outside this completion claim.

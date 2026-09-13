@@ -76,10 +76,13 @@ fn external_id_selection_is_exact_unique_and_does_not_bind_or_resolve_urls() {
     let engine = Engine::default();
     let component = compile(
         &engine,
-        &TWO_IMPORTS.replace("store:primary", "https://invalid.example/秘密?x=1&y=2"),
+        &TWO_IMPORTS.replace(
+            "store:primary",
+            "https://invalid.example/\u{79d8}\u{5bc6}?x=1&y=2",
+        ),
     );
     let selected = component
-        .select_import_by_external_id("https://invalid.example/秘密?x=1&y=2")
+        .select_import_by_external_id("https://invalid.example/\u{79d8}\u{5bc6}?x=1&y=2")
         .unwrap();
     assert_eq!(selected.name.name, "primary");
     for missing in [
@@ -90,7 +93,10 @@ fn external_id_selection_is_exact_unique_and_does_not_bind_or_resolve_urls() {
     ] {
         assert!(component.select_import_by_external_id(missing).is_err());
     }
-    for name in ["test:stores/api", "https://invalid.example/秘密?x=1&y=2"] {
+    for name in [
+        "test:stores/api",
+        "https://invalid.example/\u{79d8}\u{5bc6}?x=1&y=2",
+    ] {
         let mut linker = ComponentLinker::new();
         linker.define_instance_func(name, "value", |_, _| {
             panic!("annotation must not authorize a callback")

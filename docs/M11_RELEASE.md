@@ -1,41 +1,41 @@
-# M11：性能、加固与 Wasmd 1.0
+# M11: Performance, Hardening, and Wasmd 1.0
 
-Wasmd 1.0.0 完成 Core 3.0 合规、性能基线和发布加固。运行时继续使用无 `unsafe` 的可移植解释器作为唯一执行真值；profile-guided 优化减少了函数调用热路径中的参数复制，并为短栈预分配容量。JIT/AOT 只有在独立 feature、等价资源计量和持续差分覆盖齐备后才能进入候选。
+Wasmd 1.0.0 completes Core 3.0 conformance, performance baselines, and release hardening. The portable interpreter without `unsafe` remains the sole execution reference. Profile-guided optimizations reduce argument copying on hot function-call paths and preallocate short-stack capacity. JIT/AOT can become candidates only with separate features, equivalent resource metering, and continuous differential coverage.
 
-## 性能基线
+## Performance baseline
 
-Windows x64、release thin-LTO、20 次启动、500 次编译、10,000 次实例化和 1,000,000 次调用的更名后基线：
+Post-rename baseline on Windows x64, release thin-LTO, with 20 launches, 500 compilations, 10,000 instantiations, and 1,000,000 calls:
 
-| 指标 | 结果 |
+| Metric | Result |
 |---|---:|
-| CLI 启动中位数 | 15.997 ms |
-| WAT 编译 | 8,656 ns/op |
-| Wasm 编译与验证 | 2,364 ns/op |
-| 可移植缓存加载 | 2,739 ns/op |
-| 实例化 | 2,292 ns/op |
-| 调用 | 243 ns/op |
-| 调用吞吐 | 4,105,703 ops/s |
-| 峰值 RSS | 6,492,160 B |
+| Median CLI startup | 15.997 ms |
+| WAT compilation | 8,656 ns/op |
+| Wasm compilation and validation | 2,364 ns/op |
+| Portable cache loading | 2,739 ns/op |
+| Instantiation | 2,292 ns/op |
+| Call | 243 ns/op |
+| Call throughput | 4,105,703 ops/s |
+| Peak RSS | 6,492,160 B |
 
-微基准用于发现同机回归，不用于跨机器排名。可用 `scripts/benchmark.ps1` 重现。
+Microbenchmarks detect same-machine regressions and are not cross-machine rankings. Reproduce with `scripts/benchmark.ps1`.
 
-## 加固门禁
+## Hardening gates
 
-- libFuzzer 覆盖 decoder、validator、WAT、WAST 和 runtime；每个 target 的发布门禁为 10,000 次。
-- Miri 使用 strict-provenance 与 symbolic-alignment 检查 types/binary/validation。
-- Linux AddressSanitizer 覆盖完整 workspace 与 doc-tests。
-- 确定性向量持续与 WABT `wasm-interp` 和 Wasmtime 差分。
-- RustSec、cargo-deny、SPDX 2.3 SBOM 和可复现 CLI 归档是发布门禁。
+- libFuzzer covers decoder, validator, WAT, WAST, and runtime; release gates require 10,000 runs per target.
+- Miri checks types/binary/validation with strict provenance and symbolic alignment.
+- Linux AddressSanitizer covers the entire workspace and doc-tests.
+- Deterministic vectors continuously run differential checks against WABT `wasm-interp` and Wasmtime.
+- RustSec, cargo-deny, SPDX 2.3 SBOMs, and reproducible CLI archives are release gates.
 
-项目不发布 Kubernetes server、Helm chart、集群清单或 Kubernetes E2E。未来 daemon、package、registry 和 orchestration 制品须等待对应 Wasm 原生规范进入 Experimental 阶段。
+The project does not publish Kubernetes servers, Helm charts, cluster manifests, or Kubernetes E2E tests. Future daemon, package, registry, and orchestration artifacts must wait for their corresponding Wasm-native specifications to reach Experimental status.
 
-## 发布流程
+## Release process
 
-1. 验证锁定规范提交并运行 258 个 Core 文件、65,294 条 directives。
-2. 执行 fmt、Clippy、workspace tests、Fuzz、Miri、ASan、差分和供应链检查。
-3. 运行 `scripts/reproducible-build.ps1`，确认两次 clean release 的 `wasmd` 和 ZIP SHA-256 相同。
-4. 生成 SPDX SBOM 和锁定的 WASI 0.2 interface inventory，创建版本 tag；release workflow 在 Component Model 与依赖策略 gate 后产生 Linux、Windows、macOS CLI 包及 `SHA256SUMS`。
+1. Verify the locked specification commit and run 258 Core files with 65,294 directives.
+2. Run fmt, Clippy, workspace tests, fuzzing, Miri, ASan, differential tests, and supply-chain checks.
+3. Run `scripts/reproducible-build.ps1` and verify identical `wasmd` and ZIP SHA-256 hashes across two clean release builds.
+4. Generate the SPDX SBOM and locked WASI 0.2 interface inventory, then create a version tag. After Component Model and dependency-policy gates, the release workflow produces Linux, Windows, and macOS CLI packages and `SHA256SUMS`.
 
-公开兼容面遵循语义版本。安全报告流程见根目录 `SECURITY.md`，规范升级规则见 `SPEC_UPGRADE_POLICY.md`。
+Public compatibility surfaces follow semantic versioning. See root `SECURITY.md` for security reporting and `SPEC_UPGRADE_POLICY.md` for specification upgrades.
 
-本次更名后 Windows 可复现制品：`wasmd.exe` SHA-256 为 `4067694988b8492072c01931bb317299f1ee0c0fa3f8fb512d390306ccd581d3`，ZIP SHA-256 为 `f6940ad9f1dd6a70d87573a0db6b0d33fcdb71101b7eed314cfdf597edd836ab`。
+Post-rename reproducible Windows artifacts: `wasmd.exe` SHA-256 `4067694988b8492072c01931bb317299f1ee0c0fa3f8fb512d390306ccd581d3`; ZIP SHA-256 `f6940ad9f1dd6a70d87573a0db6b0d33fcdb71101b7eed314cfdf597edd836ab`.

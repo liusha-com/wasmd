@@ -1,72 +1,71 @@
-# M25.1 本地验收：C ABI 基础
+# M25.1 Local Acceptance: C ABI Foundation
 
-> 状态：完成。父 M25 仍在进行中；下一步 M25.2。
-> 环境：Windows x86_64-pc-windows-msvc，Rust 1.85.1，MSVC C11/C++17。
-> 日期：2026-09-06。没有提交、推送或运行远端 CI。
+> Status: complete. Parent M25 remains in progress; next: M25.2.
+> Environment: Windows x86_64-pc-windows-msvc, Rust 1.85.1, MSVC C11/C++17.
+> Date: 2026-09-06. No commits, pushes, or remote CI runs.
 
-## 本次交付
+## Delivered scope
 
-独立 `wasmd-c-api`（rlib/cdylib/staticlib）、10 个 `wasmd_v1_*` 导出、C/C++ 头文件、
-Core 数值编译/实例化/调用闭环、线程局部非复用句柄、显式所有权、固定状态和错误拷贝、
-有限 fuel、panic quarantine、有界输入/结果和无 guest 副作用的短结果缓冲区检查。
-未给 guest 增加 WASI、目录、网络或 host import 权限。
+Separate `wasmd-c-api` (rlib/cdylib/staticlib), 10 `wasmd_v1_*` exports, C/C++ headers, Core numeric
+compilation/instantiation/calls, thread-local nonreused handles, explicit ownership, fixed statuses/error copying,
+finite fuel, panic quarantine, bounded inputs/results, and short-buffer checks without guest effects.
+No guest WASI, directory, network, or host-import permissions were added.
 
-资源表安全逻辑禁止 unsafe；生产裸指针访问仅在 `ffi.rs`，每处附调用方契约。
-“检查 null/对齐”不代表可以判断悬空地址；库不承诺捕获非法内存访问或 abort。
-库须保留加载至进程结束，当前不支持运行中卸载/重载。
-详见 [阶段计划和安全契约](M25_C_API_AND_BINDINGS.md)。
+Resource-table safety logic forbids unsafe; production raw-pointer access is isolated to `ffi.rs`, with caller
+contracts at each use. Null/alignment checks cannot detect dangling addresses; the library does not promise
+to catch invalid memory access or aborts. Keep the library loaded until process exit; live unload/reload is unsupported.
+See the [phase plan and safety contract](M25_C_API_AND_BINDINGS.md).
 
-## 验收结果
+## Acceptance results
 
-执行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-1.ps1`，
-所有 Cargo 调用串行 `--locked -j 1`：
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-1.ps1`;
+all Cargo calls are serial with `--locked -j 1`:
 
-| 检查 | 结果 |
+| Check | Result |
 |---|---|
-| 工作区 all-features | 634 passed / 0 failed / 2 existing ignored，74 test/doc targets |
-| wasmd/runtime/observability/c-api no-default-features | 358 passed / 0 failed / 0 ignored，31 targets |
-| C API 解释器配置压力 | 20 × 12 passed（11 unit + 1 corpus replay） |
-| C API all-features 压力 | 20 × 12 passed；数值/多结果/fuel 测试覆盖解释器和 Cranelift |
-| 工作区严格 Clippy | all-targets/all-features，`-D warnings` 通过 |
-| C API 严格 Clippy | no-default-features/all-targets，`-D warnings` 通过 |
-| C API rustdoc、工作区 fmt、git diff --check | 通过 |
-| 默认/全功能两种 DLL 构建 | 各自 C11、C++17 `/W4 /WX` 编译和真实动态链接调用通过 |
-| 头文件/Rust/DLL 符号集合 | 两种构建均匹配 10 个 v1 导出；数值结构 size=16、bits offset=8 |
-| Core 解释器 / Cranelift | 各 258 文件、65,294 passed directives |
-| Threads 解释器 / Cranelift | 各 13 文件、551 passed directives |
+| Workspace all-features | 634 passed / 0 failed / 2 existing ignored, 74 test/doc targets |
+| wasmd/runtime/observability/c-api no-default-features | 358 passed / 0 failed / 0 ignored, 31 targets |
+| C API interpreter stress | 20 × 12 passed (11 unit + 1 corpus replay) |
+| C API all-features stress | 20 × 12 passed; numeric/multi-result/fuel tests cover interpreter and Cranelift |
+| Strict workspace Clippy | all-targets/all-features, `-D warnings` passed |
+| Strict C API Clippy | no-default-features/all-targets, `-D warnings` passed |
+| C API rustdoc, workspace fmt, git diff --check | Passed |
+| Default/all-features DLL builds | Each passed C11/C++17 `/W4 /WX` compilation and real dynamic calls |
+| Header/Rust/DLL symbol sets | Both builds match 10 v1 exports; numeric structure size=16, bits offset=8 |
+| Core interpreter / Cranelift | Each: 258 files, 65,294 passed directives |
+| Threads interpreter / Cranelift | Each: 13 files, 551 passed directives |
 
-四份规范报告的 failed/disputed/deferred/skipped 均为 0。
-Core revision：`fc209c5ed8afc4dfeb9252024d217da3376c7a6f`，内容 manifest SHA-256：
-`c423f43190b91ce64a98aeb01124ec4f453bb16e201cc88dc29078321d198b23`。
-Threads revision：`cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0`，工作树 clean。
-实际编译 Rust DWARF fixture 后执行回归，未跳过真实调试信息路径。
-规范测试经既有 Rust runner 运行，不是全套 C ABI 合规证明。
+All four specification reports have zero failed/disputed/deferred/skipped.
+Core revision: `fc209c5ed8afc4dfeb9252024d217da3376c7a6f`, content-manifest SHA-256:
+`c423f43190b91ce64a98aeb01124ec4f453bb16e201cc88dc29078321d198b23`.
+Threads revision: `cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0`, clean worktree.
+A real Rust DWARF fixture was compiled before regressions, preserving actual debug-info coverage.
+Suites use the existing Rust runner, not a full C ABI conformance proof.
 
-两个既有 ignored 是 `diagnostic_encoding_cost_evidence` 和
-`native_release_benchmark`，均需显式 release 成本运行；本次未新增 ignored。
+Existing ignored tests are `diagnostic_encoding_cost_evidence` and `native_release_benchmark`, both requiring
+explicit release-cost runs. No ignored tests were added.
 
-C/C++ 示例在两种 DLL 构建中选择解释器，各自实际输出：
+C/C++ examples select the interpreter in both DLL builds and actually print:
 
 ```text
 wasmd C ABI v1: answer=42
 ```
 
-11 个 unit tests 覆盖四数值类型位模式、短缓冲区/错误参数无 guest 副作用、
-父句柄释放后子对象保持有效、stale/wrong-kind/foreign-thread/wrong-owner、
-零 fuel/耗尽/trap、未支持类型、null/数量上限、线程局部错误拷贝、
-双重 panic payload 析构隔离、表容量/重入、无隐式 imports、多个结果、
-空结果 NULL 缓冲区、无效 UTF-8 与删除 Store 后拒绝调用。
+11 unit tests cover four numeric bit patterns, short buffers/invalid arguments without guest effects, valid
+children after parent-handle release, stale/wrong-kind/foreign-thread/wrong-owner handles, zero/exhausted fuel,
+traps, unsupported types, null/count limits, thread-local error copying, double-panic payload isolation, table
+capacity/reentry, no implicit imports, multiple results, NULL zero-result buffers, invalid UTF-8, and call rejection after Store deletion.
 
-另有常规 integration test 回放三个固定 fuzz 种子、空输入及全字节值序列；
-driver 与 `fuzz/fuzz_targets/c_api.rs` 共用。没有在本机运行 libFuzzer engine、
-长期 fuzz、ASan/Miri、其他平台动态/静态链接或 release ABI 成本测量。
+A regular integration test also replays three fixed fuzz seeds, empty input, and all-byte sequences through
+the shared `fuzz/fuzz_targets/c_api.rs` driver. No local libFuzzer engine, extended fuzzing, ASan/Miri, other-platform
+dynamic/static linking, or release ABI cost measurements were run.
 
-## 证据与未交付范围
+## Evidence and undelivered scope
 
-原始输出目录：`target/m25-1-acceptance`。
-[71 份文本日志/规范报告归档](acceptance/m25-1-windows-x86_64.zip)，不含 DLL/可执行文件。
-SHA-256：`befd979142a138303b14139f5bd523a096ce038fc6656144f1ec852c9cc78d7b`。
+Raw output: `target/m25-1-acceptance`.
+[71 text logs/specification reports](acceptance/m25-1-windows-x86_64.zip), excluding DLLs/executables.
+SHA-256: `befd979142a138303b14139f5bd523a096ce038fc6656144f1ec852c9cc78d7b`.
 
-M25.1 是初始 v1 子集，不是父 M25 完成或最终 ABI 冻结。尚无 C host callback、
-Component/WASI C 绑定、线性内存访问 API、头文件生成、正式 Python/Go/.NET 包、
-跨平台库分发或实时卸载支持。下一步 M25.2，按计划补充受控嵌入能力与对应安全测试。
+M25.1 is an initial v1 subset, not parent M25 completion or final ABI freeze. C host callbacks, Component/WASI
+C bindings, linear-memory APIs, header generation, official Python/Go/.NET packages, platform library distribution,
+and live unloading are not yet delivered. M25.2 adds controlled embedding and corresponding safety tests.

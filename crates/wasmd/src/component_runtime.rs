@@ -11338,10 +11338,10 @@ mod tests {
                 .invoke(
                     &mut store,
                     "echo",
-                    &[CanonicalValue::String("你好, component".into())],
+                    &[CanonicalValue::String("\u{4f60}\u{597d}, component".into())],
                 )
                 .unwrap(),
-            Some(CanonicalValue::String("你好, component".into()))
+            Some(CanonicalValue::String("\u{4f60}\u{597d}, component".into()))
         );
     }
 }
