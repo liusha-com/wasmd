@@ -1,0 +1,2 @@
+# Piped Bash installers and Linux CI must not receive CRLF checkouts.
+*.sh text eol=lf

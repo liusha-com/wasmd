@@ -1,0 +1,37 @@
+{
+  "schema": "wasmd.wasi-versioned-support/v1",
+  "registered_versions": ["0.3.0", "0.3.1"],
+  "legacy_preferred_version": "0.3.0",
+  "wasi_031_revision": "59e48bfe3fae9bf2480eb15abd8f55999eb3b395",
+  "component_model_revision": "d98a0c4553fba25d707810777a589bf17a068db6",
+  "complete_031_compatibility_claim": false,
+  "final_acceptance": "pending_platform_matrix",
+  "local_evidence": {
+    "date": "2026-09-11",
+    "windows_x86_64": "Core/Component interpreter and Cranelift passed; Preview 1 67 passed, 5 symlink-permission host limits; real applications passed",
+    "linux_x86_64": "Core/Component interpreter and Cranelift passed; Preview 1 72 passed; identical real application artifacts passed",
+    "application_backend": "default interpreter; Windows pinned Wasmtime comparison; Linux wasmd-only replay",
+    "cranelift_scope": "may include interpreter fallback; not full native instruction coverage"
+  },
+  "required_platforms": ["windows-x86_64", "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"],
+  "features_under_test": ["map", "implements", "external-id", "async", "future", "stream"],
+  "policy": {
+    "discovery": "exact stable version and unique command/handler export; no prerelease/future-version fallback",
+    "external_id": "opaque explicit selection only; no file/network resolution or capability grant",
+    "mixed_versions": "share explicit context; preserve nominal resource identity",
+    "terminals": "queries return none for captured streams and finite snapshots",
+    "filesystem": "explicit preopens/descriptors; finite read snapshots, bounded writes",
+    "stdio": "explicit context streams; finite stdin snapshot and bounded multi-batch output",
+    "tcp_udp_dns": "built-in profile grants no sockets; constructors/DNS return typed access-denied",
+    "http": "bounded body/header sizes; outgoing authority allow-list; request timeouts",
+    "clocks": "explicit wall/monotonic clock capabilities",
+    "environment": "explicit values only; no ambient inheritance",
+    "random": "secure source by default; deterministic context suppresses secure-random registration"
+  },
+  "evidence": {
+    "application_interop": "docs/M28_6_APPLICATION_INTEROP.md",
+    "bounded_security_and_cost": "docs/M28_7_SECURITY_AND_COST.md",
+    "final_acceptance": "docs/M28_8_FINAL_ACCEPTANCE.md"
+  },
+  "not_covered_by_local_evidence": ["two-hour ASan campaigns", "native ARM64 acceptance", "macOS execution", "general live socket I/O"]
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "linux": {
+    "wasmtime": {"version":"48.0.1", "url":"https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.1/wasmtime-v48.0.1-x86_64-linux.tar.xz", "sha256":"4c2e31b68ad99e0a519f225a261fda099eb15f056d4a24fdb3c2a46517bde1df", "binary":"wasmtime"},
+    "wasmer": {"version":"7.4.0", "url":"https://github.com/wasmerio/wasmer/releases/download/v7.4.0/wasmer-linux-amd64.tar.gz", "sha256":"a44d3eecff832c10d9a4a61fee3a2c564f3d4bc5a59d5802ff12f95ca05fe17b", "binary":"wasmer"},
+    "wamr": {"version":"2.4.5", "url":"https://github.com/wasm-micro-runtime/wasm-micro-runtime/releases/download/WAMR-2.4.5/iwasm-2.4.5-x86_64-ubuntu-22.04.tar.gz", "sha256":"61e9d4c77e8f7b06d5cea657b2c319b9be5d51ec51ad8f6f576af84cecd391a3", "binary":"iwasm"}
+  },
+  "windows": {
+    "wasmtime": {"version":"48.0.1", "url":"https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.1/wasmtime-v48.0.1-x86_64-windows.zip", "sha256":"a9cb78e5f2705b35192052026138ee14eeb6983fe2d2aefed6b0c797f01d1a0f", "binary":"wasmtime.exe"},
+    "wasmer": {"version":"7.4.0", "url":"https://github.com/wasmerio/wasmer/releases/download/v7.4.0/wasmer-windows-amd64.tar.gz", "sha256":"636e7da8f65426a1f7cb860aa6fef716094fdbda2e7932d589d9aa278afcbd76", "binary":"wasmer.exe"},
+    "wamr": {"version":"2.4.5", "url":"https://github.com/wasm-micro-runtime/wasm-micro-runtime/releases/download/WAMR-2.4.5/iwasm-2.4.5-x86_64-windows-2022.zip", "sha256":"180326425f676927b4a6ed6f9db683c2fea9b7cbffe19418af14862481910fb9", "binary":"iwasm.exe"}
+  }
+}

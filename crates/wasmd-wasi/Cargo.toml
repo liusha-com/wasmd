@@ -1,0 +1,25 @@
+[package]
+name = "wasmd-wasi"
+description = "Capability-oriented WASI Preview 1 host for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+cap-primitives.workspace = true
+cap-std.workspace = true
+fs-set-times.workspace = true
+fs4.workspace = true
+getrandom.workspace = true
+wasmd-runtime.workspace = true
+wasmd-types.workspace = true
+
+[dev-dependencies]
+wasmd-binary.workspace = true
+wasmd-text.workspace = true
+wasmd-validation.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,130 @@
+{
+  "stage": "M20.1",
+  "date": "2026-09-05",
+  "host": "Windows 11 x86_64; Intel Core i5-13500H",
+  "rust": "1.85.1",
+  "profile": "release; thin LTO; one codegen unit",
+  "scope": "Five sequential runs after other task builds/tests completed. 100 prelink and 10000 instantiation iterations per run, 64 host imports and one defined memory. Includes fresh Store/allocation/destruction, excludes compilation/linker construction and process launch. Not an instance pool or server benchmark.",
+  "samples": [
+    {
+      "preinstantiation": {
+        "imports": 64,
+        "prelink_ns_per_op": 6261,
+        "ordinary_instantiate_ns_per_op": 13488,
+        "prelinked_instantiate_ns_per_op": 5304
+      },
+      "version": "1.0.0",
+      "compile_iterations": 100,
+      "instantiate_iterations": 10000,
+      "invoke_iterations": 20000,
+      "async_dispatch_iterations": 100,
+      "wat_compile_ns_per_op": 11505,
+      "wasm_compile_ns_per_op": 3381,
+      "cache_load_ns_per_op": 3575,
+      "instantiate_ns_per_op": 1574,
+      "invoke_ns_per_op": 429,
+      "invoke_per_second": 2327123,
+      "async_dispatch_ns_per_op": 1173,
+      "async_dispatch_per_second": 852514,
+      "interpreter_instructions_per_call": 193,
+      "interpreter_ns_per_instruction": 31,
+      "interpreter_instructions_per_second": 31546256
+    },
+    {
+      "preinstantiation": {
+        "imports": 64,
+        "prelink_ns_per_op": 5903,
+        "ordinary_instantiate_ns_per_op": 13539,
+        "prelinked_instantiate_ns_per_op": 4183
+      },
+      "version": "1.0.0",
+      "compile_iterations": 100,
+      "instantiate_iterations": 10000,
+      "invoke_iterations": 20000,
+      "async_dispatch_iterations": 100,
+      "wat_compile_ns_per_op": 16223,
+      "wasm_compile_ns_per_op": 4540,
+      "cache_load_ns_per_op": 4548,
+      "instantiate_ns_per_op": 1549,
+      "invoke_ns_per_op": 440,
+      "invoke_per_second": 2270998,
+      "async_dispatch_ns_per_op": 1109,
+      "async_dispatch_per_second": 901713,
+      "interpreter_instructions_per_call": 193,
+      "interpreter_ns_per_instruction": 38,
+      "interpreter_instructions_per_second": 25671721
+    },
+    {
+      "preinstantiation": {
+        "imports": 64,
+        "prelink_ns_per_op": 6479,
+        "ordinary_instantiate_ns_per_op": 14759,
+        "prelinked_instantiate_ns_per_op": 5235
+      },
+      "version": "1.0.0",
+      "compile_iterations": 100,
+      "instantiate_iterations": 10000,
+      "invoke_iterations": 20000,
+      "async_dispatch_iterations": 100,
+      "wat_compile_ns_per_op": 10325,
+      "wasm_compile_ns_per_op": 3205,
+      "cache_load_ns_per_op": 3378,
+      "instantiate_ns_per_op": 1552,
+      "invoke_ns_per_op": 424,
+      "invoke_per_second": 2355657,
+      "async_dispatch_ns_per_op": 1127,
+      "async_dispatch_per_second": 887311,
+      "interpreter_instructions_per_call": 193,
+      "interpreter_ns_per_instruction": 36,
+      "interpreter_instructions_per_second": 27248341
+    },
+    {
+      "preinstantiation": {
+        "imports": 64,
+        "prelink_ns_per_op": 5796,
+        "ordinary_instantiate_ns_per_op": 14009,
+        "prelinked_instantiate_ns_per_op": 5462
+      },
+      "version": "1.0.0",
+      "compile_iterations": 100,
+      "instantiate_iterations": 10000,
+      "invoke_iterations": 20000,
+      "async_dispatch_iterations": 100,
+      "wat_compile_ns_per_op": 10356,
+      "wasm_compile_ns_per_op": 3352,
+      "cache_load_ns_per_op": 3505,
+      "instantiate_ns_per_op": 1533,
+      "invoke_ns_per_op": 421,
+      "invoke_per_second": 2373464,
+      "async_dispatch_ns_per_op": 1059,
+      "async_dispatch_per_second": 944287,
+      "interpreter_instructions_per_call": 193,
+      "interpreter_ns_per_instruction": 32,
+      "interpreter_instructions_per_second": 30939403
+    },
+    {
+      "preinstantiation": {
+        "imports": 64,
+        "prelink_ns_per_op": 6524,
+        "ordinary_instantiate_ns_per_op": 15834,
+        "prelinked_instantiate_ns_per_op": 5406
+      },
+      "version": "1.0.0",
+      "compile_iterations": 100,
+      "instantiate_iterations": 10000,
+      "invoke_iterations": 20000,
+      "async_dispatch_iterations": 100,
+      "wat_compile_ns_per_op": 10109,
+      "wasm_compile_ns_per_op": 3223,
+      "cache_load_ns_per_op": 3347,
+      "instantiate_ns_per_op": 1589,
+      "invoke_ns_per_op": 414,
+      "invoke_per_second": 2410567,
+      "async_dispatch_ns_per_op": 1494,
+      "async_dispatch_per_second": 669344,
+      "interpreter_instructions_per_call": 193,
+      "interpreter_ns_per_instruction": 37,
+      "interpreter_instructions_per_second": 26492793
+    }
+  ]
+}

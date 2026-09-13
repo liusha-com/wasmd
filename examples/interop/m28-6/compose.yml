@@ -1,0 +1,15 @@
+dependencies:
+  counter: target/wasm32-wasip2/release/m28_counter.wasm
+instantiations:
+  left:
+    dependency: counter
+  right:
+    dependency: counter
+  root:
+    arguments:
+      left:
+        instance: left
+        export: m28:counter/counter
+      right:
+        instance: right
+        export: m28:counter/counter

@@ -1,0 +1,3 @@
+package m28:counter;
+interface counter { next: func() -> u32; }
+world provider { export counter; }

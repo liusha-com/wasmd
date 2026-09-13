@@ -1,0 +1,49 @@
+[package]
+name = "wasmd-bench"
+description = "Reproducible microbenchmark harness for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+publish = false
+
+[[bin]]
+name = "wasmd-bench"
+path = "src/main.rs"
+
+[[bin]]
+name = "wasmd-lifecycle-bench"
+path = "src/lifecycle.rs"
+
+[[bin]]
+name = "wasmd-gc-bench"
+path = "src/gc_bench.rs"
+
+[[bin]]
+name = "wasmd-diagnostics-bench"
+path = "src/diagnostics_bench.rs"
+
+[[bin]]
+name = "wasmd-observer-bench"
+path = "src/observer_bench.rs"
+
+[[bin]]
+name = "wasmd-governance-probe"
+path = "src/governance_probe.rs"
+
+[[bin]]
+name = "wasmd-component-cost"
+path = "src/component_cost.rs"
+
+[features]
+cranelift = ["wasmd/cranelift"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+wasmd.workspace = true
+wasmd-observability.workspace = true
+
+[lints]
+workspace = true

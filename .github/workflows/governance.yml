@@ -1,0 +1,124 @@
+name: M27 performance and interoperability
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact 40-character baseline commit SHA
+        required: true
+        type: string
+      head_sha:
+        description: Exact 40-character candidate commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: '1.85.1'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  paired-performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+    steps:
+      - name: Require immutable revision identities
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - name: Candidate source and measurement protocol
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: head
+          persist-credentials: false
+      - name: Exact PR base source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: base
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Statistical and outcome policy tests
+        run: |
+          python3 -m unittest discover -s head/scripts -p 'test_performance_gate.py' -v
+          python3 -m unittest discover -s head/scripts -p 'test_performance_calibrate.py' -v
+          python3 -m unittest discover -s head/scripts -p 'test_interop.py' -v
+      - name: Build both revisions with the identical candidate probe
+        run: |
+          python3 head/scripts/build_performance.py --source base --harness head/crates/wasmd-bench/src/governance_probe.rs --output build-base
+          python3 head/scripts/build_performance.py --source head --harness head/crates/wasmd-bench/src/governance_probe.rs --output build-head
+          build-head/target/release/wasmd-governance-probe encode head/benchmarks/governance/http.wat http.wasm
+      - name: Collect 21 pairs on this runner and evaluate
+        run: |
+          python3 head/scripts/performance_run.py \
+            --base-probe build-base/target/release/wasmd-governance-probe \
+            --head-probe build-head/target/release/wasmd-governance-probe \
+            --base-cli build-base/target/release/wasmd --head-cli build-head/target/release/wasmd \
+            --base-lock base/Cargo.lock --head-lock head/Cargo.lock \
+            --base-build-info build-base/build.json --head-build-info build-head/build.json \
+            --base-source "$BASE_SHA" --head-source "$HEAD_SHA" \
+            --harness head/crates/wasmd-bench/src/governance_probe.rs --fixture http.wasm --output results
+      - name: Job summary
+        if: always()
+        run: |
+          if [[ -f results/summary.md ]]; then cat results/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: m27-paired-performance
+          path: |
+            results/
+            build-base/build.log
+            build-base/build.json
+            build-head/build.log
+            build-head/build.json
+          if-no-files-found: error
+
+  interoperability:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            suffix: ''
+          - os: windows-2022
+            platform: windows
+            suffix: .exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: cargo build --locked --release -j 2 -p wasmd-cli --bin wasmd -p wasmd-bench --bin wasmd-governance-probe
+      - name: Download checksum-pinned engines
+        run: python scripts/fetch_interop.py --manifest spec/interop/runtimes.json --output target/m27-tools --platform '${{ matrix.platform }}'
+      - name: Execute the same bytes on all four engines
+        run: |
+          python scripts/interop.py --vectors spec/interop/vectors.json \
+            --encoder target/release/wasmd-governance-probe${{ matrix.suffix }} --wasmd target/release/wasmd${{ matrix.suffix }} \
+            --tools target/m27-tools/tools.json --output target/m27-interop
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: m27-interop-${{ matrix.platform }}
+          path: |
+            target/m27-interop/
+            target/m27-tools/runtimes.json
+          if-no-files-found: error

@@ -1,0 +1,626 @@
+{
+  "schema_version": 1,
+  "os": "windows",
+  "arch": "x86_64",
+  "backend": "Interpreter",
+  "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)\nbinary: rustc\ncommit-hash: 4eb161250e340c8f48f66e2b929ef4a5bed7c181\ncommit-date: 2025-03-15\nhost: x86_64-pc-windows-msvc\nrelease: 1.85.1\nLLVM version: 19.1.7\n",
+  "profile": "debug",
+  "compile_us": 1575.6,
+  "memory_bytes_per_instance": 1048576,
+  "notes": "Process-local Core microbenchmark, not HTTP/registry throughput or RSS. Cold excludes compilation; warm includes fresh linking, Store creation/drop, initialization and invocation. Snapshot first write copies the whole buffer. Logical live/idle/image budgets are distinct; thread scheduling affects tails. Fixed order, no universal speedup claim.",
+  "measurements": [
+    {
+      "policy": "fresh",
+      "workload": "read-only",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 7540.8,
+      "warm_request": {
+        "p50_us": 5094.4,
+        "p95_us": 8386.8,
+        "p99_us": 13073.9,
+        "max_us": 18848
+      },
+      "warm_instantiate": {
+        "p50_us": 4996.8,
+        "p95_us": 8161,
+        "p99_us": 12891.9,
+        "max_us": 18491.8
+      },
+      "warm_invoke": {
+        "p50_us": 21.7,
+        "p95_us": 45.599999999999994,
+        "p99_us": 78,
+        "max_us": 133
+      },
+      "requests_per_second": 176.154991025784,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "read-only",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 9103.2,
+      "warm_request": {
+        "p50_us": 9045.900000000001,
+        "p95_us": 14738.2,
+        "p99_us": 20356.4,
+        "max_us": 29707.2
+      },
+      "warm_instantiate": {
+        "p50_us": 4731.8,
+        "p95_us": 8564.4,
+        "p99_us": 10889.8,
+        "max_us": 17975.600000000002
+      },
+      "warm_invoke": {
+        "p50_us": 26.7,
+        "p95_us": 45.9,
+        "p99_us": 63.4,
+        "max_us": 162.7
+      },
+      "requests_per_second": 100.75897707068262,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 1048576,
+      "reuse_hits": 200,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "read-only",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 7037.5,
+      "warm_request": {
+        "p50_us": 14.399999999999999,
+        "p95_us": 19.2,
+        "p99_us": 25.400000000000002,
+        "max_us": 187.8
+      },
+      "warm_instantiate": {
+        "p50_us": 8.9,
+        "p95_us": 11.8,
+        "p99_us": 15,
+        "max_us": 97.3
+      },
+      "warm_invoke": {
+        "p50_us": 3,
+        "p95_us": 4.6,
+        "p99_us": 8.1,
+        "max_us": 49.9
+      },
+      "requests_per_second": 55898.71153469912,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 200,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "read-only",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 4518.8,
+      "warm_request": {
+        "p50_us": 5163.2,
+        "p95_us": 9595.3,
+        "p99_us": 9898.4,
+        "max_us": 10651.1
+      },
+      "warm_instantiate": {
+        "p50_us": 5038.1,
+        "p95_us": 9485,
+        "p99_us": 9770.1,
+        "max_us": 10236.6
+      },
+      "warm_invoke": {
+        "p50_us": 11.600000000000001,
+        "p95_us": 36.5,
+        "p99_us": 47.3,
+        "max_us": 62.8
+      },
+      "requests_per_second": 641.4485447617227,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "read-only",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 9328.400000000001,
+      "warm_request": {
+        "p50_us": 9558.199999999999,
+        "p95_us": 17182.5,
+        "p99_us": 17723.699999999997,
+        "max_us": 18498.899999999998
+      },
+      "warm_instantiate": {
+        "p50_us": 4985.4,
+        "p95_us": 9443.4,
+        "p99_us": 9686.2,
+        "max_us": 11477.1
+      },
+      "warm_invoke": {
+        "p50_us": 16.5,
+        "p95_us": 45.1,
+        "p99_us": 73,
+        "max_us": 184.7
+      },
+      "requests_per_second": 345.07534137764344,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 4194304,
+      "reuse_hits": 797,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "read-only",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 4638.200000000001,
+      "warm_request": {
+        "p50_us": 14,
+        "p95_us": 48.8,
+        "p99_us": 64.1,
+        "max_us": 181.7
+      },
+      "warm_instantiate": {
+        "p50_us": 8.8,
+        "p95_us": 29.6,
+        "p99_us": 39.1,
+        "max_us": 87.5
+      },
+      "warm_invoke": {
+        "p50_us": 2.8,
+        "p95_us": 11.600000000000001,
+        "p99_us": 14.9,
+        "max_us": 143.29999999999998
+      },
+      "requests_per_second": 149223.10719814964,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 800,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "read-only",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 4456.8,
+      "warm_request": {
+        "p50_us": 8140.1,
+        "p95_us": 10519.300000000001,
+        "p99_us": 11267,
+        "max_us": 15177.1
+      },
+      "warm_instantiate": {
+        "p50_us": 7990.7,
+        "p95_us": 10329.6,
+        "p99_us": 11093.6,
+        "max_us": 14392.9
+      },
+      "warm_invoke": {
+        "p50_us": 14.9,
+        "p95_us": 39.1,
+        "p99_us": 66,
+        "max_us": 602.5
+      },
+      "requests_per_second": 956.9068369259105,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "read-only",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 9578.7,
+      "warm_request": {
+        "p50_us": 15470.8,
+        "p95_us": 18797.600000000002,
+        "p99_us": 19634.9,
+        "max_us": 23766
+      },
+      "warm_instantiate": {
+        "p50_us": 8431.900000000001,
+        "p95_us": 10155.300000000001,
+        "p99_us": 10795.6,
+        "max_us": 12951.8
+      },
+      "warm_invoke": {
+        "p50_us": 17.200000000000003,
+        "p95_us": 42.2,
+        "p99_us": 53.900000000000006,
+        "max_us": 181.9
+      },
+      "requests_per_second": 531.2137726732414,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 8388608,
+      "reuse_hits": 1593,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "read-only",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 4678.1,
+      "warm_request": {
+        "p50_us": 15.6,
+        "p95_us": 50,
+        "p99_us": 67.7,
+        "max_us": 265.8
+      },
+      "warm_instantiate": {
+        "p50_us": 9.6,
+        "p95_us": 29.8,
+        "p99_us": 37.6,
+        "max_us": 125.89999999999999
+      },
+      "warm_invoke": {
+        "p50_us": 3.1999999999999997,
+        "p95_us": 12.1,
+        "p99_us": 14.600000000000001,
+        "max_us": 137.89999999999998
+      },
+      "requests_per_second": 268226.85286080703,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 1600,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "first-write-cow",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 4843.3,
+      "warm_request": {
+        "p50_us": 5030.4,
+        "p95_us": 10343.800000000001,
+        "p99_us": 13412.4,
+        "max_us": 14596.3
+      },
+      "warm_instantiate": {
+        "p50_us": 4939.4,
+        "p95_us": 10048.9,
+        "p99_us": 13296.1,
+        "max_us": 14490.2
+      },
+      "warm_invoke": {
+        "p50_us": 21.6,
+        "p95_us": 47.4,
+        "p99_us": 71.3,
+        "max_us": 133.7
+      },
+      "requests_per_second": 169.95153237224042,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "first-write-cow",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 9162.800000000001,
+      "warm_request": {
+        "p50_us": 8876.800000000001,
+        "p95_us": 12038.3,
+        "p99_us": 15471.5,
+        "max_us": 17282.4
+      },
+      "warm_instantiate": {
+        "p50_us": 4715.099999999999,
+        "p95_us": 6807.4,
+        "p99_us": 8510.6,
+        "max_us": 11765.7
+      },
+      "warm_invoke": {
+        "p50_us": 29.200000000000003,
+        "p95_us": 47.3,
+        "p99_us": 63.7,
+        "max_us": 77.2
+      },
+      "requests_per_second": 108.1558545331877,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 1048576,
+      "reuse_hits": 200,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "first-write-cow",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 8738.199999999999,
+      "warm_request": {
+        "p50_us": 3962.3,
+        "p95_us": 6425.400000000001,
+        "p99_us": 8171.8,
+        "max_us": 9339.9
+      },
+      "warm_instantiate": {
+        "p50_us": 52.7,
+        "p95_us": 102.7,
+        "p99_us": 126,
+        "max_us": 155.6
+      },
+      "warm_invoke": {
+        "p50_us": 87.7,
+        "p95_us": 171.29999999999998,
+        "p99_us": 245.9,
+        "max_us": 474.29999999999995
+      },
+      "requests_per_second": 227.38187057060117,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 1048576,
+      "reuse_hits": 200,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 200,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "first-write-cow",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 4344.200000000001,
+      "warm_request": {
+        "p50_us": 5351.9,
+        "p95_us": 10055.5,
+        "p99_us": 10346.1,
+        "max_us": 14052.699999999999
+      },
+      "warm_instantiate": {
+        "p50_us": 5250.8,
+        "p95_us": 9946.099999999999,
+        "p99_us": 10229.4,
+        "max_us": 13949.3
+      },
+      "warm_invoke": {
+        "p50_us": 11.399999999999999,
+        "p95_us": 35.4,
+        "p99_us": 49.7,
+        "max_us": 100
+      },
+      "requests_per_second": 611.5556653637727,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "first-write-cow",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 8817.4,
+      "warm_request": {
+        "p50_us": 9722.099999999999,
+        "p95_us": 17977.6,
+        "p99_us": 18624.5,
+        "max_us": 19070.8
+      },
+      "warm_instantiate": {
+        "p50_us": 5145.099999999999,
+        "p95_us": 9782.7,
+        "p99_us": 10005.9,
+        "max_us": 10350.699999999999
+      },
+      "warm_invoke": {
+        "p50_us": 16,
+        "p95_us": 44.9,
+        "p99_us": 57.800000000000004,
+        "max_us": 285.5
+      },
+      "requests_per_second": 341.3304643370037,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 4194304,
+      "reuse_hits": 797,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "first-write-cow",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 10955.7,
+      "warm_request": {
+        "p50_us": 4384.7,
+        "p95_us": 8824.1,
+        "p99_us": 9044.099999999999,
+        "max_us": 9174.6
+      },
+      "warm_instantiate": {
+        "p50_us": 27.900000000000002,
+        "p95_us": 103.9,
+        "p99_us": 132.2,
+        "max_us": 311.4
+      },
+      "warm_invoke": {
+        "p50_us": 69.8,
+        "p95_us": 183.4,
+        "p99_us": 314,
+        "max_us": 474.9
+      },
+      "requests_per_second": 693.3986884710507,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 4194304,
+      "reuse_hits": 797,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 800,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "first-write-cow",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 4531.7,
+      "warm_request": {
+        "p50_us": 11218.300000000001,
+        "p95_us": 19175.2,
+        "p99_us": 25079.5,
+        "max_us": 40939.6
+      },
+      "warm_instantiate": {
+        "p50_us": 10984.300000000001,
+        "p95_us": 18791,
+        "p99_us": 24628.7,
+        "max_us": 36535.9
+      },
+      "warm_invoke": {
+        "p50_us": 30.4,
+        "p95_us": 60.300000000000004,
+        "p99_us": 285.6,
+        "max_us": 2876.5
+      },
+      "requests_per_second": 661.5027556551044,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "first-write-cow",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 20352.8,
+      "warm_request": {
+        "p50_us": 21192.1,
+        "p95_us": 27011.1,
+        "p99_us": 31100.1,
+        "max_us": 45974.1
+      },
+      "warm_instantiate": {
+        "p50_us": 11540.6,
+        "p95_us": 15200.099999999999,
+        "p99_us": 17754.800000000003,
+        "max_us": 26933.5
+      },
+      "warm_invoke": {
+        "p50_us": 39.8,
+        "p95_us": 66.5,
+        "p99_us": 359.8,
+        "max_us": 3479.7000000000003
+      },
+      "requests_per_second": 366.51285649216595,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 8388608,
+      "reuse_hits": 1593,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "first-write-cow",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 20746.5,
+      "warm_request": {
+        "p50_us": 10477.6,
+        "p95_us": 14527.800000000001,
+        "p99_us": 19441,
+        "max_us": 26882.7
+      },
+      "warm_instantiate": {
+        "p50_us": 84.6,
+        "p95_us": 196,
+        "p99_us": 1401.3000000000002,
+        "max_us": 3808.6
+      },
+      "warm_invoke": {
+        "p50_us": 254.9,
+        "p95_us": 1064.7,
+        "p99_us": 2532.8999999999996,
+        "max_us": 6252
+      },
+      "requests_per_second": 736.4108833980354,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 8388608,
+      "reuse_hits": 1593,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 1600,
+      "snapshot_captures": 1
+    }
+  ],
+  "build_note": "Final source; debug profile with final executable debuginfo disabled to fit local memory. Standard ThinLTO release rerun was blocked by linker/LLVM OOM. Not optimized release performance evidence."
+}

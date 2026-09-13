@@ -1,0 +1,13 @@
+package wasmd:example-types@1.0.0;
+
+interface types {
+    record request {
+        path: string,
+        body: list<u8>,
+    }
+
+    variant response {
+        ok(list<u8>),
+        not-found,
+    }
+}

@@ -1,0 +1,17 @@
+(module
+  (memory 1)
+  (func (export "i32_add") (result i32)
+    i32.const 19 i32.const 23 i32.add)
+  (func (export "i32_sub") (result i32)
+    i32.const 100 i32.const 58 i32.sub)
+  (func (export "i32_mul") (result i32)
+    i32.const 6 i32.const 7 i32.mul)
+  (func (export "i32_div_s") (result i32)
+    i32.const 126 i32.const 3 i32.div_s)
+  (func (export "i64_mul") (result i64)
+    i64.const 6 i64.const 7 i64.mul)
+  (func (export "select_value") (result i32)
+    i32.const 42 i32.const 7 i32.const 1 select)
+  (func (export "memory_roundtrip") (result i32)
+    i32.const 0 i32.const 42 i32.store
+    i32.const 0 i32.load))

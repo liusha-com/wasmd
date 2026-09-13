@@ -1,0 +1,235 @@
+{
+  "schema_version": 1,
+  "module": "D:\\code\\registry\\artifacts\\registry.wasm",
+  "module_sha256": "289FC254772D0975AAB3F12B9D777179373C0956E29CEC5CFC1CEC4563675FAD",
+  "wasmd": "D:\\code\\wasmd\\target\\debug\\wasmd.exe",
+  "wasmd_sha256": "6B2363225A52D0C53D00CDC7ACB6557C7F319CAC36B66951407AB8D1244F7CF3",
+  "request_path": "/",
+  "logs": "D:\\code\\wasmd\\target\\m20-5-http-859d65cfe3de41d18266dc45989d11da",
+  "notes": "Loopback HTTP, fresh isolated data per process, no inherited secrets. Compile excluded from cold request. Closed-loop concurrent batches; not open-loop load, RSS or a production capacity claim. Logs/data retained under target. Body equality is required; choose a deterministic unauthenticated GET endpoint.",
+  "measurements": [
+    {
+      "policy": "fresh",
+      "workers": 1,
+      "warm_requests": 20,
+      "cold_request_ms": 77.24980000000001,
+      "p50_ms": 57.523500000000006,
+      "p95_ms": 125.23150000000001,
+      "p99_ms": 213.7816,
+      "requests_per_second": 13.26395665020632,
+      "response_bytes": 11228,
+      "response_sha256": "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+      "last_observed_metrics": {
+        "elapsed_us": 56679,
+        "event": "wasmd.serve.lifecycle",
+        "policy": "fresh",
+        "pool": {
+          "admitted": 0,
+          "failed": 0,
+          "idle_memory_bytes": 0,
+          "in_use": 0,
+          "peak_in_use": 0,
+          "peak_reserved_bytes": 0,
+          "rejected": 0,
+          "reserved_bytes": 0,
+          "reuse_hits": 0,
+          "reuse_misses": 0
+        },
+        "snapshots": {
+          "bytes": 0,
+          "captures": 0,
+          "entries": 0,
+          "fallbacks": 0,
+          "hits": 0
+        },
+        "status": 200
+      }
+    },
+    {
+      "policy": "pool",
+      "workers": 1,
+      "warm_requests": 20,
+      "cold_request_ms": 66.25880000000001,
+      "p50_ms": 60.219300000000004,
+      "p95_ms": 85.49300000000001,
+      "p99_ms": 362.92760000000004,
+      "requests_per_second": 13.032628880644449,
+      "response_bytes": 11228,
+      "response_sha256": "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+      "last_observed_metrics": {
+        "elapsed_us": 54401,
+        "event": "wasmd.serve.lifecycle",
+        "policy": "pool",
+        "pool": {
+          "admitted": 63,
+          "failed": 0,
+          "idle_memory_bytes": 1310720,
+          "in_use": 0,
+          "peak_in_use": 3,
+          "peak_reserved_bytes": 268497056,
+          "rejected": 0,
+          "reserved_bytes": 0,
+          "reuse_hits": 20,
+          "reuse_misses": 18700
+        },
+        "snapshots": {
+          "bytes": 0,
+          "captures": 0,
+          "entries": 0,
+          "fallbacks": 0,
+          "hits": 0
+        },
+        "status": 200
+      }
+    },
+    {
+      "policy": "snapshot",
+      "workers": 1,
+      "warm_requests": 20,
+      "cold_request_ms": 75.03200000000001,
+      "p50_ms": 61.106,
+      "p95_ms": 102.91600000000001,
+      "p99_ms": 123.29650000000001,
+      "requests_per_second": 14.769899004907595,
+      "response_bytes": 11228,
+      "response_sha256": "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+      "last_observed_metrics": {
+        "elapsed_us": 52839,
+        "event": "wasmd.serve.lifecycle",
+        "policy": "snapshot",
+        "pool": {
+          "admitted": 63,
+          "failed": 0,
+          "idle_memory_bytes": 1310720,
+          "in_use": 0,
+          "peak_in_use": 3,
+          "peak_reserved_bytes": 268497056,
+          "rejected": 0,
+          "reserved_bytes": 0,
+          "reuse_hits": 20,
+          "reuse_misses": 18700
+        },
+        "snapshots": {
+          "bytes": 1184,
+          "captures": 1,
+          "entries": 3,
+          "fallbacks": 42,
+          "hits": 20
+        },
+        "status": 200
+      }
+    },
+    {
+      "policy": "fresh",
+      "workers": 4,
+      "warm_requests": 80,
+      "cold_request_ms": 53.166000000000004,
+      "p50_ms": 61.5972,
+      "p95_ms": 79.3245,
+      "p99_ms": 110.5591,
+      "requests_per_second": 52.62799885849871,
+      "response_bytes": 11228,
+      "response_sha256": "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+      "last_observed_metrics": {
+        "elapsed_us": 68292,
+        "event": "wasmd.serve.lifecycle",
+        "policy": "fresh",
+        "pool": {
+          "admitted": 0,
+          "failed": 0,
+          "idle_memory_bytes": 0,
+          "in_use": 0,
+          "peak_in_use": 0,
+          "peak_reserved_bytes": 0,
+          "rejected": 0,
+          "reserved_bytes": 0,
+          "reuse_hits": 0,
+          "reuse_misses": 0
+        },
+        "snapshots": {
+          "bytes": 0,
+          "captures": 0,
+          "entries": 0,
+          "fallbacks": 0,
+          "hits": 0
+        },
+        "status": 200
+      }
+    },
+    {
+      "policy": "pool",
+      "workers": 4,
+      "warm_requests": 80,
+      "cold_request_ms": 57.8412,
+      "p50_ms": 73.5624,
+      "p95_ms": 100.8101,
+      "p99_ms": 114.022,
+      "requests_per_second": 43.77393237157262,
+      "response_bytes": 11228,
+      "response_sha256": "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+      "last_observed_metrics": {
+        "elapsed_us": 52865,
+        "event": "wasmd.serve.lifecycle",
+        "policy": "pool",
+        "pool": {
+          "admitted": 243,
+          "failed": 0,
+          "idle_memory_bytes": 5242880,
+          "in_use": 0,
+          "peak_in_use": 12,
+          "peak_reserved_bytes": 1073988224,
+          "rejected": 0,
+          "reserved_bytes": 0,
+          "reuse_hits": 77,
+          "reuse_misses": 71923
+        },
+        "snapshots": {
+          "bytes": 0,
+          "captures": 0,
+          "entries": 0,
+          "fallbacks": 0,
+          "hits": 0
+        },
+        "status": 200
+      }
+    },
+    {
+      "policy": "snapshot",
+      "workers": 4,
+      "warm_requests": 80,
+      "cold_request_ms": 61.283500000000004,
+      "p50_ms": 77.3999,
+      "p95_ms": 113.87570000000001,
+      "p99_ms": 160.23930000000001,
+      "requests_per_second": 40.82474350961849,
+      "response_bytes": 11228,
+      "response_sha256": "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+      "last_observed_metrics": {
+        "elapsed_us": 126101,
+        "event": "wasmd.serve.lifecycle",
+        "policy": "snapshot",
+        "pool": {
+          "admitted": 243,
+          "failed": 0,
+          "idle_memory_bytes": 5242880,
+          "in_use": 0,
+          "peak_in_use": 12,
+          "peak_reserved_bytes": 1073988224,
+          "rejected": 0,
+          "reserved_bytes": 0,
+          "reuse_hits": 77,
+          "reuse_misses": 71923
+        },
+        "snapshots": {
+          "bytes": 1184,
+          "captures": 1,
+          "entries": 3,
+          "fallbacks": 162,
+          "hits": 80
+        },
+        "status": 200
+      }
+    }
+  ],
+  "build_label": "debug (all-feature workspace CLI; interpreter execution)"
+}

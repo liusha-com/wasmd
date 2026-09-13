@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "profile": "Core scalar/memory/table + WASI Preview1 fd_write",
+  "cases": [
+    {"id":"wasi-stdout", "body":"", "expect":"ok"},
+    {"id":"i32-wrap", "body":"i32.const -1 i32.const 1 i32.add i32.eqz call $assert", "expect":"ok"},
+    {"id":"i64-shift-mask", "body":"i64.const 1 i64.const 65 i64.shl i64.const 2 i64.eq call $assert", "expect":"ok"},
+    {"id":"unaligned-little-endian", "body":"i32.const 33 i32.const 16909060 i32.store i32.const 33 i32.load8_u i32.const 4 i32.eq call $assert i32.const 36 i32.load8_u i32.const 1 i32.eq call $assert", "expect":"ok"},
+    {"id":"grow-zero-and-deny", "body":"i32.const 0 memory.grow i32.const 1 i32.eq call $assert i32.const 1 memory.grow i32.const -1 i32.eq call $assert memory.size i32.const 1 i32.eq call $assert", "expect":"ok"},
+    {"id":"nan-not-equal", "body":"f64.const nan f64.const nan f64.ne call $assert", "expect":"ok"},
+    {"id":"indirect-call", "extra":"(type $t (func (result i32))) (table 1 funcref) (func $answer (type $t) i32.const 42) (elem (i32.const 0) $answer)", "body":"i32.const 0 call_indirect (type $t) i32.const 42 i32.eq call $assert", "expect":"ok"},
+    {"id":"signed-division", "body":"i32.const -7 i32.const 3 i32.div_s i32.const -2 i32.eq call $assert", "expect":"ok"},
+    {"id":"trap-oob", "body":"i32.const 65535 i32.load drop", "expect":"trap", "pattern":"out of bounds|out-of-bounds|out of bound"},
+    {"id":"trap-div-zero", "body":"i32.const 1 i32.const 0 i32.div_s drop", "expect":"trap", "pattern":"divide by zero|division by zero"},
+    {"id":"trap-unreachable", "body":"unreachable", "expect":"trap", "pattern":"unreachable"}
+  ]
+}

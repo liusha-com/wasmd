@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Offline release transport fixtures; optionally exercise a real native binary.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/tools" "$work/release" "$work/stage" "$work/home"
+export FIXTURE_RELEASE="$work/release" FIXTURE_CALLS="$work/calls"
+export FIXTURE_ARCH=x86_64 FIXTURE_OS=Linux
+export HOME="$work/home" SHELL=/bin/bash
+export WASMD_INSTALL="$work/install space" WASMD_NO_MODIFY_PATH=1
+unset WASMD_RELEASE_REPOSITORY
+version=v1.0.0
+if [[ -n ${1:-} ]]; then
+  cp -- "$1" "$work/stage/wasmd"
+  version="v$("$1" --version | awk '{print $2}')"
+  FIXTURE_ARCH=$(uname -m)
+else
+  printf '#!/usr/bin/env bash\nprintf "wasmd 1.0.0\\n"\n' > "$work/stage/wasmd"
+fi
+export FIXTURE_VERSION="$version"
+chmod +x "$work/stage/wasmd"
+case "$FIXTURE_ARCH" in
+  aarch64) target=aarch64-unknown-linux-musl ;;
+  *) target=x86_64-unknown-linux-musl ;;
+esac
+archive="wasmd-$target.tar.gz"
+package() {
+  tar -czf "$FIXTURE_RELEASE/$archive" -C "$work/stage" ./wasmd
+  (cd "$FIXTURE_RELEASE" && sha256sum "$archive" > SHA256SUMS)
+}
+package
+cat > "$work/tools/curl" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FIXTURE_CALLS"
+[[ ${FIXTURE_DOWNLOAD_FAIL:-0} == 0 ]] || exit 22
+output=''
+while (( $# )); do
+  case "$1" in
+    --output) output=$2; shift 2 ;;
+    https://*) url=$1; shift ;;
+    *) shift ;;
+  esac
+done
+case "$url" in
+  */latest) printf 'https://github.com/liusha-com/wasmd/releases/tag/%s' "$FIXTURE_VERSION" ;;
+  */download/"$FIXTURE_VERSION"/*) cp "$FIXTURE_RELEASE/${url##*/}" "$output" ;;
+  *) exit 22 ;;
+esac
+MOCK
+cat > "$work/tools/uname" <<'MOCK'
+#!/usr/bin/env bash
+case "$1" in -s) echo "$FIXTURE_OS" ;; -m) echo "$FIXTURE_ARCH" ;; *) exit 1 ;; esac
+MOCK
+chmod +x "$work/tools/"*
+export PATH="$work/tools:$PATH"
+pass_count=0
+pass() { pass_count=$((pass_count + 1)); printf 'PASS: %s\n' "$1"; }
+install_cli() { bash "$root/scripts/install.sh" "$@" > "$work/output" 2>&1; }
+reject() {
+  local reason=$1
+  shift
+  if install_cli "$@"; then cat "$work/output"; echo "FAIL: accepted $reason" >&2; exit 1; fi
+  [[ $(sha256sum "$WASMD_INSTALL/bin/wasmd") == "$installed_hash" ]]
+  [[ -z $(find "$WASMD_INSTALL/bin" -maxdepth 1 -name '.wasmd-install.*' -print) ]]
+  pass "$reason leaves existing binary intact and cleans staging"
+}
+install_cli
+[[ $("$WASMD_INSTALL/bin/wasmd" --version) == "wasmd ${version#v}" ]]
+[[ ! -e $HOME/.bashrc && ! -e $HOME/.profile ]]
+grep -q -- "/download/$version/$archive" "$FIXTURE_CALLS"
+pass 'latest resolves once; native binary works; PATH opt-out respected'
+installed_hash=$(sha256sum "$WASMD_INSTALL/bin/wasmd")
+install_cli "$version"
+pass 'pinned release updates an existing installation'
+printf 'bad archive' >> "$FIXTURE_RELEASE/$archive"
+reject 'corrupt archive' "$version"
+package
+cat "$FIXTURE_RELEASE/SHA256SUMS" >> "$work/duplicate"
+cat "$work/duplicate" >> "$FIXTURE_RELEASE/SHA256SUMS"
+reject 'duplicate checksum' "$version"
+printf 'invalid checksum\n' > "$FIXTURE_RELEASE/SHA256SUMS"
+reject 'malformed checksum' "$version"
+package
+export FIXTURE_DOWNLOAD_FAIL=1
+reject 'download failure' "$version"
+unset FIXTURE_DOWNLOAD_FAIL
+original_arch=$FIXTURE_ARCH
+export FIXTURE_ARCH=riscv64
+reject 'unsupported CPU' "$version"
+export FIXTURE_ARCH=$original_arch FIXTURE_OS=Darwin
+reject 'unsupported operating system' "$version"
+export FIXTURE_OS=Linux
+reject 'invalid tag' '../../other'
+cp "$work/stage/wasmd" "$work/saved-binary"
+rm "$work/stage/wasmd"
+ln -s /bin/sh "$work/stage/wasmd"
+package
+reject 'symlink binary' "$version"
+rm "$work/stage/wasmd"
+printf '#!/bin/sh\nexit 1\n' > "$work/stage/wasmd"
+package
+reject 'non-runnable binary' "$version"
+printf '#!/bin/sh\necho "wasmd 0.0.0"\n' > "$work/stage/wasmd"
+package
+reject 'mismatched binary version' "$version"
+cp "$work/saved-binary" "$work/stage/wasmd"
+package
+export WASMD_NO_MODIFY_PATH=0
+export WASMD_INSTALL="$work/quoted ' path \$(touch SHOULD_NOT_EXIST)"
+install_cli "$version"
+install_cli "$version"
+[[ $(grep -c '^# Wasmd$' "$HOME/.bashrc") == 1 ]]
+[[ $(grep -c '^# Wasmd$' "$HOME/.profile") == 1 ]]
+[[ ! -e $HOME/.bash_profile ]]
+bash -c 'source "$HOME/.bashrc"; [[ $(command -v wasmd) == "$WASMD_INSTALL/bin/wasmd" ]]'
+[[ ! -e SHOULD_NOT_EXIST ]]
+pass 'Bash PATH is idempotent, safely quoted, and does not shadow .profile'
+export SHELL=/bin/zsh ZDOTDIR="$work/zsh"
+mkdir "$ZDOTDIR"
+install_cli "$version"
+install_cli "$version"
+[[ $(grep -c '^# Wasmd$' "$ZDOTDIR/.zshrc") == 1 ]]
+pass 'Zsh respects ZDOTDIR without duplicate profile edits'
+printf '\n%s installer checks passed.\n' "$pass_count"

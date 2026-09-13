@@ -1,0 +1,5 @@
+package m28:command;
+world command {
+  import wasi:cli/environment@0.3.1;
+  export wasi:cli/run@0.3.1;
+}

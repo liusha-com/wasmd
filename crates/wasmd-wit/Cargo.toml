@@ -1,0 +1,15 @@
+[package]
+name = "wasmd-wit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+description = "WIT package parsing and resolution for wasmd"
+
+[dependencies]
+anyhow.workspace = true
+wit-parser.workspace = true
+
+[lints]
+workspace = true

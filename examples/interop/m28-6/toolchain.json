@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "rust_release": "1.98.0",
+  "rust_commit": "88d9e12ae178fab0fb5cc050a94da85685d449ea",
+  "wit_bindgen": "0.62.0",
+  "wasi_revision": "59e48bfe3fae9bf2480eb15abd8f55999eb3b395",
+  "component_model_revision": "d98a0c4553fba25d707810777a589bf17a068db6",
+  "windows": {
+    "wasm_tools": {
+      "version": "wasm-tools 1.259.0 (7fc33f279 2026-09-10)",
+      "sha256": "3c634f52a61b15e3b192a0ca4689741733cad2bbdb8615c6112e775b1b0b4ebe",
+      "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-x86_64-windows.zip",
+      "archive_sha256": "3c669d3706a5db7611a11afc422124df53a2c67294575e21f28c9b3deb95fa08"
+    },
+    "wasmtime": {
+      "version": "wasmtime 48.0.1 (7bac2c277 2026-08-24)",
+      "sha256": "330d446f804341e3c3614c871b928ddb2813a37c37f78039ad10de87c16138c4",
+      "url": "https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.1/wasmtime-v48.0.1-x86_64-windows.zip",
+      "archive_sha256": "a9cb78e5f2705b35192052026138ee14eeb6983fe2d2aefed6b0c797f01d1a0f"
+    }
+  }
+}

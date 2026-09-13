@@ -1,0 +1,19 @@
+[package]
+name = "wasmd-wasi-03"
+description = "Capability-oriented WASI 0.3 component host for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+wasmd.workspace = true
+wasmd-wasi-02.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+wasmd-text.workspace = true
+
+[lints]
+workspace = true

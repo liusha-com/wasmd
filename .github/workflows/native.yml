@@ -1,0 +1,87 @@
+name: Native backend acceptance
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Preserve the exact pinned specification bytes on Windows as well as Unix.
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: "false"
+
+jobs:
+  native:
+    name: Native acceptance (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out pinned Core specification
+        uses: actions/checkout@v4
+        with:
+          repository: WebAssembly/spec
+          ref: fc209c5ed8afc4dfeb9252024d217da3376c7a6f
+          path: upstream-spec
+      - name: Record toolchain and verify baseline
+        shell: pwsh
+        run: |
+          rustc -vV
+          if ($LASTEXITCODE -ne 0) { throw "Rust toolchain unavailable" }
+          ./scripts/check-spec.ps1 -SpecRoot ./upstream-spec
+      - name: Default dependency isolation
+        shell: pwsh
+        run: |
+          $tree = cargo tree -p wasmd --no-default-features --edges normal --locked
+          if ($LASTEXITCODE -ne 0) { throw "Dependency inspection failed" }
+          if ($tree -match 'cranelift|ring v') { throw "Native dependencies leaked into default build" }
+          cargo clippy -p wasmd --no-default-features --all-targets --locked -j 1 -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "Default quality gate failed" }
+      - name: JIT, signed cache and system-linked AOT execution
+        run: cargo test --release -p wasmd-cranelift --locked -j 1
+      - name: Runtime and Component native bridges
+        run: cargo test --release -p wasmd --features cranelift --test native_bridge --locked -j 1
+      - name: Pre-instantiation lifetime and isolation
+        run: cargo test --release -p wasmd --features cranelift --test preinstantiation --locked -j 1
+      - name: Pool admission, resource lifetime and concurrency
+        run: cargo test --release -p wasmd --features cranelift --test instance_pool --locked -j 1
+      - name: Initialization snapshots and copy-on-write isolation
+        run: cargo test --release -p wasmd --features cranelift --test snapshots --locked -j 1
+      - name: Shared lifecycle admission and backend differential
+        run: cargo test --release -p wasmd --features cranelift --test lifecycle --locked -j 1
+      - name: HTTP lifecycle, isolation, overload and initialization timeout
+        run: cargo test --release -p wasmd-cli --test serve_lifecycle --locked -j 1
+      - name: HTTP connection scheduling regression
+        shell: pwsh
+        run: ./scripts/check-http-transport.ps1
+      - name: Lifecycle cold and warm latency with concurrency and first-write cost
+        run: cargo run --release --locked -j 1 -p wasmd-bench --bin wasmd-lifecycle-bench -- target/m20-5-lifecycle.json 200
+      - name: Interpreter Core conformance
+        run: cargo run --release --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- upstream-spec/test/core target/m19-5-interpreter-core.md interpreter
+      - name: Hybrid Cranelift Core conformance
+        run: cargo run --release --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- upstream-spec/test/core target/m19-5-cranelift-core.md cranelift
+      - name: Publish measured native benchmark data
+        run: cargo test --release -p wasmd-cranelift --locked -j 1 native_release_benchmark -- --ignored --nocapture
+      - name: Retain reports even when a gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-acceptance-${{ matrix.os }}
+          path: |
+            target/m19-5-*-core.md
+            target/m19-5-native-benchmark.json
+            target/m20-5-lifecycle.json
+            target/m20-5-http-transport.json
+          if-no-files-found: warn

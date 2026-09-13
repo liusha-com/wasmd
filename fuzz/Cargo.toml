@@ -1,0 +1,86 @@
+[package]
+name = "wasmd-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+cranelift = ["wasmd-c-api/cranelift"]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+wast = "254.0.0"
+wasmd = { path = "../crates/wasmd" }
+wasmd-c-api = { path = "../crates/wasmd-c-api" }
+wasmd-binary = { path = "../crates/wasmd-binary" }
+wasmd-text = { path = "../crates/wasmd-text" }
+wasmd-validation = { path = "../crates/wasmd-validation" }
+
+[[bin]]
+name = "binary_decode"
+path = "fuzz_targets/binary_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "validator"
+path = "fuzz_targets/validator.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wat"
+path = "fuzz_targets/wat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wast"
+path = "fuzz_targets/wast.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "runtime"
+path = "fuzz_targets/runtime.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "component_map"
+path = "fuzz_targets/component_map.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "component_annotations"
+path = "fuzz_targets/component_annotations.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "structured_runtime"
+path = "fuzz_targets/structured_runtime.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "c_api"
+path = "fuzz_targets/c_api.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: "false"
+
+jobs:
+  rust:
+    name: Rust quality gates
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install locked Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --all-features --locked
+
+  core-spec:
+    name: Core 3.0 conformance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Check out pinned WebAssembly specification
+        uses: actions/checkout@v4
+        with:
+          repository: WebAssembly/spec
+          ref: fc209c5ed8afc4dfeb9252024d217da3376c7a6f
+          path: upstream-spec
+      - name: Verify specification baseline
+        shell: pwsh
+        run: ./scripts/check-spec.ps1 -SpecRoot ./upstream-spec
+      - name: Run complete Core suite
+        run: cargo run --locked -p wasmd-spec-test --bin wasmd-spec-test -- upstream-spec/test/core target/core-conformance.md
+      - name: Upload conformance report
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-conformance
+          path: target/core-conformance.md
+
+  component-spec:
+    name: Component Model synchronous conformance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Check out pinned Component Model specification
+        uses: actions/checkout@v4
+        with:
+          repository: WebAssembly/component-model
+          ref: d98a0c4553fba25d707810777a589bf17a068db6
+          path: upstream-component-model
+      - name: Run locked synchronous Component Model suite
+        run: cargo run --locked -p wasmd-cli -- test-component upstream-component-model --revision d98a0c4553fba25d707810777a589bf17a068db6 --report target/component-model-conformance.md --json
+      - name: Upload Component Model report
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-model-conformance
+          path: target/component-model-conformance.md

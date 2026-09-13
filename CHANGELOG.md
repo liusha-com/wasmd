@@ -1,0 +1,315 @@
+# Changelog
+
+## Unreleased
+
+### Added
+
+- Added M20.5 opt-in `serve` lifecycle policies, shared Core/Component instance admission with
+  request-local host bindings, bounded snapshot metadata/payload, and pooled COW detachment.
+  Added bounded request workers/queue, capacity 503 errors, initialization-through-handler
+  cancellation deadlines, JSON lifecycle counters, real HTTP isolation/overload tests and
+  cold/warm/concurrency/tail-latency benchmarks. Vendored the locked tiny_http 0.12.0 library
+  with a tested connection-worker scheduling fix for bursty keep-alive traffic.
+  Cross-platform CI gates are configured; remote release acceptance remains pending.
+- Made the HTTP fix an explicit, exactly pinned `wasmd-tiny-http 0.12.0-wasmd.1` dependency,
+  replacing the workspace-only Cargo patch. Added a dependency/package inventory regression
+  gate and bundled the fork licenses/notice in binary release archives. No registry publication
+  is performed; the maintained dependency must be published before a crates.io CLI release.
+- Added M20.4 process-local initialization snapshots with explicit eligibility and payload limits,
+  retained plan/backend identity, fresh resource identities, function-reference rebinding and
+  checked whole-buffer memory copy-on-write. Restore preserves independent globals, tables and
+  segment-drop state. Imports, starts and GC-allocating initializers are rejected before capture.
+  Added isolation, corruption-shape, interruption, GC-root, concurrency and native lifetime tests.
+- Completed M20.3 with explicit, independently bounded reuse caches for linear-memory, table and
+  interpreter locals/operand allocations, plus GC payload buffers and empty Store tracking arenas. Allocations return
+  only after their last safe owner disappears; bytes are zeroed and reference-bearing vectors are
+  cleared before caching. Added fresh pooled Stores, cancellation/failure cleanup, cache telemetry,
+  deterministic trimming, cross-request isolation and concurrent churn tests. Live instances and
+  GC objects are never reset or reused; snapshot restore remains M20.4.
+- Added M20.2 bounded Core admission pools and leases with atomic count/logical memory-table
+  capacity limits, nonblocking rejection and lifecycle metrics. Reservations follow defined
+  resource handles, cloned instances, continuations and retained failures, not lease wrappers;
+  initialization and host callbacks run outside the accounting lock. No live-instance reset,
+  allocation reuse, imported-capability cloning or process-RSS limit is implied.
+- Added M20.1 Core pre-instantiation: reusable `InstancePre` plans freeze resolved/type-checked
+  imports and canonical function metadata, retain compiled code and direct Wasm function providers,
+  and create fresh defined state on each Store without repeating namespace lookup. Initialization,
+  start effects, fuel and resource-policy checks remain per instance. Added isolation/lifetime/
+  concurrency regressions and a 64-import prelink benchmark. This does not implement live-instance
+  pooling, snapshots or automatic cloning of imported host state.
+- Added M19.5 release gates: seeded interpreter/JIT/signed-cache differential tests check every
+  fuel boundary and hybrid state/trap behavior; system-linked AOT objects execute 256 reference
+  vectors. The Core harness now explicitly selects the backend and reports static compilation
+  coverage. Both complete Core runs pass 65,294 directives locally on Windows x86_64. Added an
+  explicit release-only compile/load/cold-engine/steady-state benchmark and a five-platform native
+  CI matrix. Remote platform results remain pending; this does not declare M19 release closure.
+- Completed M19.4 with generated per-instruction fuel/epoch/cancellation/yield checkpoints and
+  Ed25519-signed Core native-code caches. Loading authenticates a caller-trusted compiler key,
+  bounds payload allocation, and checks source/IR/code digests, target/CPU/settings and version
+  identity before mapping executable code. Cached functions load without code generation; hybrid
+  kernels initialize once per Engine. Trust is an explicit unsafe embedding capability, not a
+  key supplied by the artifact. Executable allocations now have RAII cleanup, including failed
+  compilations. Cranelift compatibility advances to version 3; default execution and existing
+  source caches stay separate. Aggregate Component native caches remain unsupported.
+- Completed M19.3's hybrid runtime bridge: Engine-shared native i32/i64 arithmetic kernels execute
+  inside retained Core continuations alongside calls, host imports, memory/table/global state,
+  GC roots and precise traps. Each native instruction follows the normal fuel/interrupt/yield
+  checkpoint. Components precompile and share embedded Core modules, including nested components
+  and Canonical ABI boundaries. Coverage distinguishes whole-native, hybrid and interpreter-only
+  functions and reports native instruction sites. Whole-function JIT now respects stack/fuel
+  limits and is bounded to 32 instructions; Cranelift compatibility advances to version 2.
+- Completed M19.2 with validated Wasm-to-Cranelift lowering for pure straight-line `i32`/`i64`
+  functions, an opt-in `ExecutionBackend::Cranelift`, explicit per-function compact-interpreter
+  fallback, and truthful `Module::backend_coverage()` reporting. Native calls preserve integer bit
+  patterns and exact fuel cost, contain panics, check interrupts at entry, and defer to the
+  interpreter when cooperative yielding is configured. Cranelift-configured component compilation
+  is rejected until the M19.3 semantic bridge exists.
+- Started M19.1 with an optional, isolated `wasmd-cranelift` crate pinned to Cranelift 0.116.1.
+  It validates a minimal native expression IR, executes real JIT code, emits PIC AOT objects with
+  target/version/SHA-256 identity, and confines native function-pointer invocation to one documented
+  unsafe boundary. Default Wasmd execution remains the portable interpreter until later M19 gates.
+- Completed M18 with validation-time lowering to a portable compact interpreter IR, eight-byte
+  dispatch cells, flat pre-resolved control ranges/block arities/catch metadata, shared immutable
+  prepared modules and clone-free instruction dispatch. Added randomized AST/IR value, trap and
+  fuel differential tests plus long-basic-block throughput measurement. Interpreter cache
+  compatibility advances to backend version 2.
+- Completed M17.9 production and performance closure with bounded asynchronous executor
+  admission, deterministic overload traps that return Store ownership, lock-free queue/worker/
+  outcome metrics, panic/cancellation accounting, concurrent saturation stress coverage and an
+  asynchronous dispatch benchmark. The benchmark tooling now supports Windows PowerShell 5 and
+  includes a same-host baseline regression gate.
+- Completed M17.8: explicit async conformance profile/filter, bounded
+  invocation and instantiation deadlines, diagnostic-aware async trap assertions,
+  native task returns, cooperative stackless subtask continuations, STARTING/STARTED/RETURNED
+  events, deferred argument lifting, backpressure admission, cancellation before start,
+  callback cancellation, and shared structural future/stream type identities.
+  Async handles now fit callback's 28-bit payload. Subtask resolution delivery is
+  one-shot; traps clean up their reservations and waitable memberships, with bounded
+  table allocation and scheduler recursion. Waitable sets cannot be dropped while nonempty
+  or waited upon, and joined future/stream endpoints cannot cross a lifting boundary.
+  The built-in WASI host profile intentionally grants no network capability; socket/DNS entry
+  points return typed `access-denied`. Resource-bearing async payloads and bounded CLI/filesystem
+  streams are implemented below.
+- Synchronous canonical lowers targeting native async callbacks now resume the caller on
+  task resolution rather than waiting for callback EXIT, with sibling callback progress
+  and pending-call cleanup on traps/interruption. Canonical streams implement asymmetric
+  zero-length readiness, accumulated partial-copy events, buffer reclamation on delivery,
+  busy/done endpoint checks, and progress-preserving cancellation/drop notifications.
+- Replaced recursive Core calls/control execution at the public invocation boundary with
+  explicit resumable frames, preserving branches, tail calls and exception handlers.
+  Added single-use Store-bound `CoreContinuation` and once-created resumable host operations;
+  suspended frames retain locals and budgets without replay, Store cloning or native fibers.
+  Native subtasks now include stackful lifts and async-typed synchronous lifts, with retained
+  exclusive admission across nonempty callback/synchronous stacks. Synchronous future/stream
+  copies suspend, reclaim on unwind, and prevent simultaneous synchronous/async waiting.
+  Guest endpoint/set/subtask indices share a component-local space, with ownership removal on
+  endpoint lifting, done/busy transfer guards and numeric-only intra-component rendezvous.
+  Copy buffers are eagerly range/alignment checked and bounded by the canonical element limit.
+  The locked normative-prose acceptance policy and exact dispute ledger are in the M17 document.
+- Added cooperative guest threads with retained Core frames, per-thread contexts, ready-before-I/O
+  scheduling and a rotating queue; shared task return/cancellation outcomes; instance poisoning
+  after guest traps; closed wait-graph deadlock detection; and post-return admission guards.
+- Unified resource/endpoint/set/subtask guest handles with LIFO reuse. Added ResourceUniverse-backed
+  nominal async identities, imported/outer type substitution, lazy resource transfer at copy time,
+  scoped loans across nested tasks and post-return, and borrowed-handle drop without an owned destructor.
+  Pending future completion events retain the busy/drop guard until event delivery or cancellation.
+  Composite resource moves are transactional and roll back table, transfer-token and guest-index
+  state when a later nested move fails.
+- Added WASI 0.3 stdio and filesystem canonical streams/completion futures: persistent multi-batch
+  output consumers, bounded input/file/directory snapshots, permission checks, truncation errors and
+  retained file descriptors. Input remains snapshot-based; append is serialized per descriptor, not
+  use a dedicated OS append handle. Socket constructors and DNS return typed access-denied errors; no TCP/UDP
+  capability is granted. Updated the versioned inventory without claiming network support.
+- Completed the pinned synchronous Component profile (1,118 directives, no deferred cases).
+  The unmodified async profile has 259 passed, 0 failed and 55 exact normative-prose disputes.
+  Disputes are reported separately, are never passes/skips, and match file, line and observed
+  behavior against the approved revision-pinned compatibility ledger.
+- Completed M17.7 with ratified `wasi:http@0.3.0` types/client/handler interfaces,
+  canonical stream request and response bodies, ready transmission/trailer futures, bounded
+  outgoing transport, incoming service hosting, automatic `wasmd serve` discovery, and shared
+  host/component async endpoint tables.
+- Completed M17.6 with a dedicated ratified WASI 0.3 host crate, pinned interface inventory,
+  CLI environment/exit, system and monotonic clocks, async timer waits, random and filesystem
+  capability surfaces, command discovery, and an independent `--wasi-03` CLI mode.
+- Completed M17.5 with all canonical `stream<T>` and waitable-set intrinsics, bounded
+  generational endpoints, typed batch rendezvous, packed progress/backpressure, cancellation,
+  drop notification, event joins, non-blocking poll and cancellation-aware blocking wait.
+- Completed M17.4 with all canonical `future<T>` intrinsics, bounded generational endpoint
+  handles, typed single-value rendezvous, dynamic memory/realloc payload transfer, completion
+  events, cancellation/drop lifecycle enforcement and stale-handle rejection.
+- Completed M17.3 with asynchronous Component export calls, typed Store-returning outcomes,
+  pre-scheduling reentry exclusion, automatic post-return and RAII cleanup for cancellation,
+  Core/post-return traps, host panics and dynamic resource scopes.
+- Completed M17.2 with typed asynchronous Core host functions and linker imports, owned
+  arguments/Caller state, Waker-driven suspension and frame resumption, cancellation/epoch
+  wake-up, result validation and an explicit `AsyncRequired` synchronous boundary.
+- Started M17.1 with a runtime-neutral asynchronous Store executor, a fixed worker pool,
+  ownership-safe Store return, cooperative interpreter yields, explicit cancellation,
+  cancel-on-drop and worker panic containment. Existing synchronous execution remains unchanged.
+- Completed M16.7 with a machine-readable WASI 0.2 interface inventory, hostile
+  incoming-handler/cancellation fixtures, authority and header-injection regressions,
+  consistent Core/Component HTTP limits, pinned Component Model CI and release gates.
+- Release archives now carry the WASI contract beside the SPDX SBOM, and reproducibility
+  checks cover both metadata artifacts as well as the Wasmd executable.
+- Completed M16.6 by running the complete Registry UI and API as a stable Rust
+  `wasm32-wasip2` component exporting `wasi:http/incoming-handler@0.2.4`, with no
+  Preview 1 exchange-directory dependency.
+- Added WASI 0.2.4 host aliases needed by Rust 1.85 components and a deny-by-default
+  `wasi:sockets` type surface for the proxy world; TCP/UDP operations receive no authority.
+- Added the WASI 0.2.9 support-library imports emitted by Rust 1.85's `wasm32-wasip2`
+  standard library, including Registry's I/O, CLI, filesystem and random interfaces.
+- Accepted deferred type-only outer aliases emitted by Rust's flattened component metadata
+  while preserving strict runtime alias resolution.
+- Completed M16.5 with stable WASI HTTP fields, request/response/body, options, future,
+  error and out-parameter resources for 0.2.0/0.2.12; synchronous outgoing-handler
+  transport; and standard proxy incoming-handler hosting in `wasmd serve`.
+- Added deny-by-default outgoing HTTP authority grants, bounded headers/bodies,
+  per-request fuel/deadlines, duplicate-header preservation and automatic Core/Component
+  service detection while retaining the legacy Preview 1 service profile for migration.
+- Completed M16.4 command execution with automatic `wasi:cli/run` interface discovery,
+  payload-free run-result process semantics, typed `exit`/`exit-with-code` propagation
+  through lowered host calls, and stdout/stderr forwarding before process termination.
+- Added a minimal standard WASI 0.2 command component example that runs without explicit
+  `--wasi-02` or `--invoke` switches.
+- Completed M16.3 with capability-based WASI 0.2 filesystem preopens and descriptors,
+  bounded file streams and offset I/O, directory/path/metadata/timestamp operations,
+  explicit wall and monotonic clocks, timer pollables, deterministic clock replay and
+  component CLI `--dir` support.
+- Extended host result-resource construction to find owned resources nested in standard
+  Component Model results, tuples, records and lists.
+- Completed M16.2 with standard `wasi:io/error`, `wasi:io/poll` and `wasi:io/streams`
+  host resources, explicit in-memory stdio capabilities, bounded write permits, blocking and
+  non-blocking operations, splice, poll subscriptions, terminal projections and CLI capture.
+- Added transferable host payloads to Component Model resource objects so imported host
+  resources preserve nominal ownership and release their payload on guest handle drop.
+- Started M16.1 with typed host functions on imported component instances, a
+  deny-by-default WASI 0.2 context, stable CLI environment/exit and random interfaces,
+  deterministic insecure-random replay, secure-random omission, bounded allocation and
+  `wasmd run --wasi-02` component execution.
+
+- Closed M15.7 synchronous Component Model conformance: cross-component resource
+  ownership/borrowing, nominal equality and generativity, destructor provenance,
+  imported-instance type aliases, outer defined-type projections, kebab-name and
+  maximum-value-size validation. The locked profile passes 1,043/1,043 directives;
+  389 async/GC directives are explicitly deferred to M17 with no hidden skips.
+
+- Completed the M15.6 composition infrastructure with nested component/instance
+  instantiation, lexical outer captures, executable instance aliases, WIT world binding,
+  type-separated component cache artifacts, Component Model CLI conformance tooling and
+  hostile-input/aggregate-limit regression coverage.
+- Hardened synchronous Canonical ABI memory access with mandatory indirect/string
+  alignment checks, zero-length realloc-result bounds checks and spec-shaped per-instance
+  guest resource-handle allocation.
+
+- Added the M15.1 Component Model foundation: independent component syntax and
+  bounds-checked binary crates, recursive component/Core-module decoding,
+  configurable limits, a public `Engine::compile_component` API, and structural
+  component support in CLI `validate` and `inspect`.
+- Added M15.2 Component Model semantic validation with kind-specific index spaces,
+  resource identity/subtyping, aliases, instances, canonical definitions and starts;
+  `Component` now exposes owned typed imports/exports and CLI inspection reports typed
+  interface metadata and definition counts.
+- Added M15.3 WIT package resolution with versioned packages, interfaces, worlds,
+  `use`/`include`, local `deps/`, deterministic dependency graphs, a shared owned type
+  arena, typed function signatures, resource limits, stable diagnostics, Engine APIs,
+  and CLI validation/inspection for `.wit` files and package directories.
+- Added M15.4 Canonical ABI planning with memory32/memory64 size, alignment and offsets,
+  deterministic flattening and variant joins, indirect parameter/result signatures,
+  string-encoding and memory/realloc/post-return requirements, typed host values, Engine
+  configuration, and CLI layout/call-plan inspection.
+- Added M15.5 synchronous Component Model execution with ordered Core instance wiring,
+  component host imports, canonical lift/lower trampolines, flat and indirect memory
+  transfer, UTF encodings, realloc, generational resource handles, scoped borrows,
+  destructors, enforced post-return state, and direct `wasmd run` component invocation.
+- Added `wasmd serve` for hosting standard WASI command services over HTTP with
+  bounded request exchange/data preopens, fuel, deadline, and body limits.
+- Added `login`, `logout`, `push`, and `pull` commands for the Wasm Native
+  Registry, including credential lookup, SemVer references, streaming transfer,
+  and SHA-256/size verification.
+- Added `namespace create` and `namespace inspect`; missing-namespace push
+  errors now include an actionable recovery command.
+- Added Wasmtime-style direct module execution and automatic WASI detection.
+- Guest stdout/stderr are streamed as normal CLI output; `--json` preserves the
+  stable automation envelope.
+- Added natural trailing guest arguments and wall-clock execution deadlines.
+- Added CLI limits for memory pages, table elements, call depth, value stack,
+  and live GC objects.
+- Added a compiled Rust WASI Hello World example.
+- Added explicit `WasmFeature`/`WasmFeatures` profiles with stable IDs and
+  names for all 14 proposals in the locked Core 3.0 baseline.
+- Added stable interpreter backend metadata and deterministic metering identity
+  across `Config`, `Engine`, `Module`, cache metadata, and CLI inspection.
+- Added module required-feature analysis, per-feature executable fixtures, and
+  `inspect --json` capability metadata.
+- Added per-descriptor WASI Preview 1 base/inheriting rights and
+  `fd_fdstat_set_rights` with irreversible rights attenuation.
+- Added public `WasiDirPerms`/`WasiFilePerms`, a read-only preopen helper, and
+  explicit per-preopen directory/file permission configuration.
+- Added capability-directory-backed WASI preopens and child descriptors using
+  `cap-std`, including host-directory replacement and symlink escape regressions.
+- Completed the WASI Preview 1 descriptor surface with positional I/O,
+  allocation, data sync, mutable fd flags, file size/time mutation, directory
+  iteration, and descriptor renumbering.
+- Completed the WASI Preview 1 path surface with capability-relative hard links,
+  symbolic links, readlink, path timestamps, and follow/nofollow lookup flags.
+- Added complete WASI Preview 1 clock/fd `poll_oneoff` event handling and
+  sandbox-safe `proc_raise` through the public `Trap::ProcessSignal` variant.
+- Added a Python-free official WASI Preview 1 conformance runner, locked upstream
+  revision script, isolated test roots, host-limit classification, and per-import
+  executable evidence matrix exposed through `wasmd test-wasi`.
+- Completed all four WASI Preview 1 socket imports with explicit host-injected TCP
+  listener/stream capabilities, fine-grained socket rights, fd limits, and loopback
+  conformance tests; the default context still grants no network access.
+
+### Changed
+
+- Upgraded the portable validated-module cache to format v2, binding entries to
+  the exact feature profile, backend ID/version, and metering version. Format v1
+  entries must be regenerated from original Wasm.
+- Changed human-readable `inspect` output to a concise capability and resource
+  summary; its JSON form remains the stable automation interface.
+- WASI filesystem calls now report exact descriptor rights and reject operations
+  outside those rights with Preview 1 `ENOTCAPABLE` instead of exposing an
+  all-rights descriptor facade.
+- WASI context construction now rejects noncanonical, duplicate, overlapping,
+  overlong, and descriptor-limit-exceeding guest preopen configurations.
+- WASI path operations now execute relative to opened directory handles instead
+  of canonicalizing and later reopening ambient host paths.
+- WASI standard streams now participate in the descriptor table, so close,
+  fdstat, rights attenuation, and renumbering use the same lifecycle semantics
+  as file and directory descriptors.
+- WASI path filestat now reports symlinks distinctly and validates lookup flags;
+  symlink contents may be inspected without granting permission to escape the
+  preopened directory capability.
+- WASI clock polling is bounded by the configurable `max_poll_duration`; process
+  and thread CPU clocks report portable `NOTSUP` instead of fabricating wall time.
+- Hardened Preview 1 interoperability semantics for relative dot paths, directory
+  rights/cookies/inodes, allocation and truncation, filestat timestamps, descriptor
+  close/renumber/zero-length I/O, process exit status, and Windows errno mapping.
+- Raised the explicit WASI service decoder nesting ceiling so Wasmd can host
+  production Rust guests that embed Component/WIT tooling while retaining a
+  bounded decoder stack policy.
+- Removed the planned private runtime ABI; future host capabilities track
+  versioned WASI and `wasi:http` standards only.
+- Renamed the project, crates, CLI, cache identifiers and release artifacts from WasmFly to Wasmd; the project homepage is now `https://wasmd.com`.
+- Replaced the platform-specific product roadmap with standard WASI, Wasm Native Package, Wasm Native Registry and Wasm Native Orchestration tracks.
+
+### Removed
+
+- Removed the Kubernetes-oriented HTTP server, Helm chart, Deployment/Job manifests, kind E2E, OCI runtime image and Pod resource mapping.
+
+## 1.0.0 - 2026-08-25
+
+### Added
+
+- Complete WebAssembly Core 3.0 decoder, validator, interpreter, WAT frontend and WAST harness.
+- Stable embedding API and CLI, capability-oriented WASI Preview 1, portable validated module cache.
+- Performance harness, five libFuzzer targets, three-runtime differential tests, Miri/ASan and dependency policy gates.
+- SPDX 2.3 SBOM, reproducible release archive and Linux/macOS/Windows release workflows.
+
+### Security
+
+- Core crates forbid unsafe Rust; untrusted modules pass bounded decoding and validation before execution.
+- Fuel, epoch, stack, memory, table, GC and instance limits remain enforced on optimized interpreter paths.
+
+All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and semantic versioning.

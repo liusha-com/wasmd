@@ -1,0 +1,91 @@
+[workspace]
+members = [
+    "crates/wasmd",
+    "crates/wasmd-binary",
+    "crates/wasmd-bench",
+    "crates/wasmd-canonical-abi",
+    "crates/wasmd-c-api",
+    "crates/wasmd-c-api-tools",
+    "crates/wasmd-cli",
+    "crates/wasmd-component-binary",
+    "crates/wasmd-component-types",
+    "crates/wasmd-component-validation",
+    "crates/wasmd-cranelift",
+    "crates/wasmd-observability",
+    "crates/wasmd-runtime",
+    "crates/wasmd-spec-test",
+    "crates/wasmd-text",
+    "crates/wasmd-types",
+    "crates/wasmd-validation",
+    "crates/wasmd-wit",
+    "crates/wasmd-wasi",
+    "crates/wasmd-wasi-02",
+    "crates/wasmd-wasi-03",
+    "crates/wasmd-wasi-test",
+]
+resolver = "2"
+exclude = ["vendor/tiny_http"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+homepage = "https://wasmd.com"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+anyhow = "1.0"
+cranelift-codegen = "0.116.1"
+cranelift-frontend = "0.116.1"
+cranelift-jit = "0.116.1"
+cranelift-module = "0.116.1"
+cranelift-native = "0.116.1"
+cranelift-object = "0.116.1"
+cap-primitives = "4.0.3"
+cap-std = "4.0.3"
+fs-set-times = "0.20.3"
+fs4 = "1.1.0"
+getrandom = "0.3"
+hex = "0.4"
+reqwest = { version = "0.13", features = ["blocking", "json"] }
+rpassword = "7.4"
+semver = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+url = "2.5"
+tiny_http = { package = "wasmd-tiny-http", version = "=0.12.0-wasmd.1", path = "vendor/tiny_http" }
+wast = "254.0.0"
+wasmparser = { version = "0.254.0", features = ["component-model", "validate"] }
+wit-parser = { version = "0.254.0", default-features = false, features = ["std"] }
+wasmd = { path = "crates/wasmd", version = "1.0.0" }
+wasmd-binary = { path = "crates/wasmd-binary", version = "1.0.0" }
+wasmd-canonical-abi = { path = "crates/wasmd-canonical-abi", version = "1.0.0" }
+wasmd-component-binary = { path = "crates/wasmd-component-binary", version = "1.0.0" }
+wasmd-component-types = { path = "crates/wasmd-component-types", version = "1.0.0" }
+wasmd-component-validation = { path = "crates/wasmd-component-validation", version = "1.0.0" }
+wasmd-cranelift = { path = "crates/wasmd-cranelift", version = "1.0.0" }
+wasmd-runtime = { path = "crates/wasmd-runtime", version = "1.0.0" }
+wasmd-observability = { path = "crates/wasmd-observability", version = "1.0.0" }
+wasmd-spec-test = { path = "crates/wasmd-spec-test", version = "1.0.0" }
+wasmd-text = { path = "crates/wasmd-text", version = "1.0.0" }
+wasmd-types = { path = "crates/wasmd-types", version = "1.0.0" }
+wasmd-validation = { path = "crates/wasmd-validation", version = "1.0.0" }
+wasmd-wit = { path = "crates/wasmd-wit", version = "1.0.0" }
+wasmd-wasi = { path = "crates/wasmd-wasi", version = "1.0.0" }
+wasmd-wasi-02 = { path = "crates/wasmd-wasi-02", version = "1.0.0" }
+wasmd-wasi-03 = { path = "crates/wasmd-wasi-03", version = "1.0.0" }
+wasmd-wasi-test = { path = "crates/wasmd-wasi-test", version = "1.0.0" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

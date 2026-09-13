@@ -1,0 +1,8 @@
+target
+**/target
+fuzz/corpus
+fuzz/artifacts
+.git
+.github
+*.log
+spec

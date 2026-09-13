@@ -1,0 +1,4 @@
+package m28:http;
+world service {
+  export wasi:http/handler@0.3.1;
+}

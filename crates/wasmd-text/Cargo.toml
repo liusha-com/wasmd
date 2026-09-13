@@ -1,0 +1,16 @@
+[package]
+name = "wasmd-text"
+description = "WebAssembly text format frontend for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+wast.workspace = true
+wasmd-binary.workspace = true
+wasmd-types.workspace = true
+
+[lints]
+workspace = true

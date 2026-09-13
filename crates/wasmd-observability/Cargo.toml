@@ -1,0 +1,25 @@
+[package]
+name = "wasmd-observability"
+description = "Bounded, opt-in metrics and snapshot bridges for wasmd runtime observers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[features]
+default = []
+tracing = ["dep:tracing"]
+opentelemetry = ["dep:opentelemetry"]
+cranelift = ["wasmd/cranelift"]
+
+[dependencies]
+wasmd-runtime.workspace = true
+tracing = { version = "=0.1.44", default-features = false, features = ["std"], optional = true }
+opentelemetry = { version = "=0.32.0", default-features = false, features = ["metrics"], optional = true }
+
+[dev-dependencies]
+wasmd.workspace = true
+
+[lints]
+workspace = true

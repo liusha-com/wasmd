@@ -1,0 +1,68 @@
+{
+  "schema": "wasmd.wasi-03-inventory/v1",
+  "version": "0.3.0",
+  "revision": "3ee2a590c766594ae44a54730fc74fc27da5c609",
+  "source": "https://github.com/WebAssembly/WASI/releases/tag/v0.3.0",
+  "interface_families": [
+    "wasi:cli/environment",
+    "wasi:cli/exit",
+    "wasi:cli/stdin",
+    "wasi:cli/stdout",
+    "wasi:cli/stderr",
+    "wasi:cli/terminal-input",
+    "wasi:cli/terminal-output",
+    "wasi:cli/terminal-stdin",
+    "wasi:cli/terminal-stdout",
+    "wasi:cli/terminal-stderr",
+    "wasi:clocks/monotonic-clock",
+    "wasi:clocks/system-clock",
+    "wasi:filesystem/types",
+    "wasi:filesystem/preopens",
+    "wasi:random/random",
+    "wasi:random/insecure",
+    "wasi:random/insecure-seed",
+    "wasi:http/types",
+    "wasi:http/client",
+    "wasi:http/handler",
+    "wasi:sockets/types",
+    "wasi:sockets/ip-name-lookup"
+  ],
+  "operational_families": [
+    "wasi:cli/environment",
+    "wasi:cli/exit",
+    "wasi:cli/stdin",
+    "wasi:cli/stdout",
+    "wasi:cli/stderr",
+    "wasi:clocks/monotonic-clock",
+    "wasi:clocks/system-clock",
+    "wasi:filesystem/types",
+    "wasi:filesystem/preopens",
+    "wasi:random/random",
+    "wasi:random/insecure",
+    "wasi:random/insecure-seed",
+    "wasi:http/types",
+    "wasi:http/client",
+    "wasi:http/handler"
+  ],
+  "async_transfer_families": [
+    "wasi:sockets/types",
+    "wasi:sockets/ip-name-lookup"
+  ],
+  "deferred": {},
+  "streaming_limits": {
+    "stdin": "bounded in-memory snapshot; quota failure resolves an error future and preserves unread bytes",
+    "filesystem_read": "bounded snapshot; truncation resolves file-too-large instead of successful EOF",
+    "filesystem_append": "dedicated OS append handle; concurrent append writes never overwrite existing bytes",
+    "stdout_stderr_and_filesystem_write": "persistent bounded multi-batch consumers until writer close or error",
+    "sockets": "typed access-denied constructors and DNS; built-in host profile grants no ambient network capability"
+  },
+  "default_capabilities": {
+    "environment": false,
+    "filesystem": false,
+    "secure_random": true,
+    "system_clock": false,
+    "monotonic_clock": false,
+    "tcp": false,
+    "udp": false
+  }
+}

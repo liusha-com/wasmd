@@ -1,0 +1,24 @@
+[package]
+name = "wasmd-spec-test"
+description = "WebAssembly specification test harness for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[features]
+cranelift = ["wasmd/cranelift"]
+
+[dependencies]
+sha2.workspace = true
+wast.workspace = true
+wasmd.workspace = true
+wasmd-binary.workspace = true
+wasmd-runtime.workspace = true
+wasmd-text.workspace = true
+wasmd-types.workspace = true
+wasmd-validation.workspace = true
+
+[lints]
+workspace = true

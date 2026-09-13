@@ -1,0 +1,24 @@
+[package]
+name = "wasmd-wasi-02"
+description = "Capability-oriented WASI 0.2 component host for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+cap-std.workspace = true
+getrandom.workspace = true
+fs-set-times.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+url.workspace = true
+wasmd.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+wasmd-text.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "wasmd-wasi-test"
+description = "Upstream WASI Preview 1 conformance harness for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+wasmd.workspace = true
+
+[lints]
+workspace = true

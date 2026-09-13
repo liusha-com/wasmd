@@ -1,0 +1,40 @@
+{
+  "schema": "wasmd.wasi-upgrade/v1",
+  "milestone": "M28",
+  "target_version": "0.3.1",
+  "runtime_version_at_start": "0.3.0",
+  "compatibility_claim": false,
+  "required_component_features": ["baseline", "async", "future", "stream", "map", "implements", "external-id"],
+  "sources": {
+    "wasi": {
+      "repository": "https://github.com/WebAssembly/WASI.git",
+      "revision": "59e48bfe3fae9bf2480eb15abd8f55999eb3b395",
+      "objects": {
+        "docs/ComponentModelFeatures.md": "1fc39ee286cb3644cf5f3ec66a3e5e371a636042",
+        "proposals/cli/wit": "65304da849c8e378b9c5199f918cea651b59a438",
+        "proposals/clocks/wit": "77a06a1845078cc6aebc50279fb3126161b36c79",
+        "proposals/filesystem/wit": "e9cd4b65bbadbb84c832ec046585954569421263",
+        "proposals/http/wit": "44fcd54d67fc2f5707097ad382d1fa99c728858e",
+        "proposals/random/wit": "2874a89ec9c831d3728fcb060b328b6b55601608",
+        "proposals/sockets/wit": "2819c34387d82d11a598578eee53118a65b81289"
+      }
+    },
+    "component_model": {
+      "repository": "https://github.com/WebAssembly/component-model.git",
+      "revision": "d98a0c4553fba25d707810777a589bf17a068db6",
+      "objects": {
+        "design/mvp/Explainer.md": "8d7f139dc93cc9404ce0717fed861de3a862eaed",
+        "design/mvp/Binary.md": "3915bb756a9c795fabc81fb52b5aefb771eabc8a",
+        "design/mvp/WIT.md": "f7c58af7c6a56456fe10042e4cfaf23837a8ff8f",
+        "design/mvp/CanonicalABI.md": "1cb97a3f29bcc600536cf2c6b1d2e9d1ade30e96",
+        "test": "4741111e36a5a1212d6a00f7e4d5627454a8b8d5"
+      }
+    }
+  },
+  "scope": {
+    "stable_wit_only": true,
+    "implicit_network_grant": false,
+    "preserve_wasi_030": true,
+    "inherit_m17_disputes_automatically": false
+  }
+}

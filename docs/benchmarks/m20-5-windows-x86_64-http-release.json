@@ -1,0 +1,235 @@
+{
+    "schema_version":  1,
+    "module":  "D:\\code\\registry\\artifacts\\registry.wasm",
+    "module_sha256":  "289FC254772D0975AAB3F12B9D777179373C0956E29CEC5CFC1CEC4563675FAD",
+    "wasmd":  "D:\\code\\wasmd\\target\\release\\wasmd.exe",
+    "wasmd_sha256":  "A2F155D75EC69D579E437E4B1725E029A1405AB5C1D24476588ED123CD8DE18E",
+    "request_path":  "/",
+    "build_label":  "release, standard ThinLTO, final maintained transport identity",
+    "logs":  "D:\\code\\wasmd\\target\\m20-5-http-d7209b2d3fb14fa1a554318f9258f44a",
+    "notes":  "Loopback HTTP, fresh isolated data per process, no inherited secrets. Compile excluded from cold request. Closed-loop concurrent batches; not open-loop load, RSS or a production capacity claim. Logs/data retained under target. Body equality is required; choose a deterministic unauthenticated GET endpoint.",
+    "measurements":  [
+                         {
+                             "policy":  "fresh",
+                             "workers":  1,
+                             "warm_requests":  20,
+                             "cold_request_ms":  41.185900000000004,
+                             "p50_ms":  17.1323,
+                             "p95_ms":  48.052400000000006,
+                             "p99_ms":  275.2728,
+                             "requests_per_second":  30.692909308745044,
+                             "response_bytes":  11228,
+                             "response_sha256":  "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+                             "last_observed_metrics":  {
+                                                           "elapsed_us":  9827,
+                                                           "event":  "wasmd.serve.lifecycle",
+                                                           "policy":  "fresh",
+                                                           "pool":  {
+                                                                        "admitted":  0,
+                                                                        "failed":  0,
+                                                                        "idle_memory_bytes":  0,
+                                                                        "in_use":  0,
+                                                                        "peak_in_use":  0,
+                                                                        "peak_reserved_bytes":  0,
+                                                                        "rejected":  0,
+                                                                        "reserved_bytes":  0,
+                                                                        "reuse_hits":  0,
+                                                                        "reuse_misses":  0
+                                                                    },
+                                                           "snapshots":  {
+                                                                             "bytes":  0,
+                                                                             "captures":  0,
+                                                                             "entries":  0,
+                                                                             "fallbacks":  0,
+                                                                             "hits":  0
+                                                                         },
+                                                           "status":  200
+                                                       }
+                         },
+                         {
+                             "policy":  "pool",
+                             "workers":  1,
+                             "warm_requests":  20,
+                             "cold_request_ms":  16.038800000000002,
+                             "p50_ms":  15.7232,
+                             "p95_ms":  25.472,
+                             "p99_ms":  53.1197,
+                             "requests_per_second":  55.549738263520744,
+                             "response_bytes":  11228,
+                             "response_sha256":  "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+                             "last_observed_metrics":  {
+                                                           "elapsed_us":  9812,
+                                                           "event":  "wasmd.serve.lifecycle",
+                                                           "policy":  "pool",
+                                                           "pool":  {
+                                                                        "admitted":  63,
+                                                                        "failed":  0,
+                                                                        "idle_memory_bytes":  1310720,
+                                                                        "in_use":  0,
+                                                                        "peak_in_use":  3,
+                                                                        "peak_reserved_bytes":  268497056,
+                                                                        "rejected":  0,
+                                                                        "reserved_bytes":  0,
+                                                                        "reuse_hits":  20,
+                                                                        "reuse_misses":  18700
+                                                                    },
+                                                           "snapshots":  {
+                                                                             "bytes":  0,
+                                                                             "captures":  0,
+                                                                             "entries":  0,
+                                                                             "fallbacks":  0,
+                                                                             "hits":  0
+                                                                         },
+                                                           "status":  200
+                                                       }
+                         },
+                         {
+                             "policy":  "snapshot",
+                             "workers":  1,
+                             "warm_requests":  20,
+                             "cold_request_ms":  17.6627,
+                             "p50_ms":  18.5832,
+                             "p95_ms":  47.472300000000004,
+                             "p99_ms":  55.9855,
+                             "requests_per_second":  40.56065369171916,
+                             "response_bytes":  11228,
+                             "response_sha256":  "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+                             "last_observed_metrics":  {
+                                                           "elapsed_us":  10106,
+                                                           "event":  "wasmd.serve.lifecycle",
+                                                           "policy":  "snapshot",
+                                                           "pool":  {
+                                                                        "admitted":  63,
+                                                                        "failed":  0,
+                                                                        "idle_memory_bytes":  1310720,
+                                                                        "in_use":  0,
+                                                                        "peak_in_use":  3,
+                                                                        "peak_reserved_bytes":  268497056,
+                                                                        "rejected":  0,
+                                                                        "reserved_bytes":  0,
+                                                                        "reuse_hits":  20,
+                                                                        "reuse_misses":  18700
+                                                                    },
+                                                           "snapshots":  {
+                                                                             "bytes":  1184,
+                                                                             "captures":  1,
+                                                                             "entries":  3,
+                                                                             "fallbacks":  42,
+                                                                             "hits":  20
+                                                                         },
+                                                           "status":  200
+                                                       }
+                         },
+                         {
+                             "policy":  "fresh",
+                             "workers":  4,
+                             "warm_requests":  80,
+                             "cold_request_ms":  18.0501,
+                             "p50_ms":  18.5954,
+                             "p95_ms":  34.3346,
+                             "p99_ms":  65.7021,
+                             "requests_per_second":  123.90468260576505,
+                             "response_bytes":  11228,
+                             "response_sha256":  "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+                             "last_observed_metrics":  {
+                                                           "elapsed_us":  9738,
+                                                           "event":  "wasmd.serve.lifecycle",
+                                                           "policy":  "fresh",
+                                                           "pool":  {
+                                                                        "admitted":  0,
+                                                                        "failed":  0,
+                                                                        "idle_memory_bytes":  0,
+                                                                        "in_use":  0,
+                                                                        "peak_in_use":  0,
+                                                                        "peak_reserved_bytes":  0,
+                                                                        "rejected":  0,
+                                                                        "reserved_bytes":  0,
+                                                                        "reuse_hits":  0,
+                                                                        "reuse_misses":  0
+                                                                    },
+                                                           "snapshots":  {
+                                                                             "bytes":  0,
+                                                                             "captures":  0,
+                                                                             "entries":  0,
+                                                                             "fallbacks":  0,
+                                                                             "hits":  0
+                                                                         },
+                                                           "status":  200
+                                                       }
+                         },
+                         {
+                             "policy":  "pool",
+                             "workers":  4,
+                             "warm_requests":  80,
+                             "cold_request_ms":  30.3398,
+                             "p50_ms":  19.7786,
+                             "p95_ms":  41.595600000000005,
+                             "p99_ms":  84.043900000000008,
+                             "requests_per_second":  115.4195464444648,
+                             "response_bytes":  11228,
+                             "response_sha256":  "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+                             "last_observed_metrics":  {
+                                                           "elapsed_us":  8952,
+                                                           "event":  "wasmd.serve.lifecycle",
+                                                           "policy":  "pool",
+                                                           "pool":  {
+                                                                        "admitted":  243,
+                                                                        "failed":  0,
+                                                                        "idle_memory_bytes":  3932160,
+                                                                        "in_use":  0,
+                                                                        "peak_in_use":  9,
+                                                                        "peak_reserved_bytes":  805491168,
+                                                                        "rejected":  0,
+                                                                        "reserved_bytes":  0,
+                                                                        "reuse_hits":  78,
+                                                                        "reuse_misses":  71922
+                                                                    },
+                                                           "snapshots":  {
+                                                                             "bytes":  0,
+                                                                             "captures":  0,
+                                                                             "entries":  0,
+                                                                             "fallbacks":  0,
+                                                                             "hits":  0
+                                                                         },
+                                                           "status":  200
+                                                       }
+                         },
+                         {
+                             "policy":  "snapshot",
+                             "workers":  4,
+                             "warm_requests":  80,
+                             "cold_request_ms":  21.7664,
+                             "p50_ms":  18.6719,
+                             "p95_ms":  31.3263,
+                             "p99_ms":  72.4526,
+                             "requests_per_second":  130.76874038645434,
+                             "response_bytes":  11228,
+                             "response_sha256":  "5b5a77f2325aa200efabe63b32c568f663ddbe10d6d0714cdcfc6b8a09d445fc",
+                             "last_observed_metrics":  {
+                                                           "elapsed_us":  9300,
+                                                           "event":  "wasmd.serve.lifecycle",
+                                                           "policy":  "snapshot",
+                                                           "pool":  {
+                                                                        "admitted":  243,
+                                                                        "failed":  0,
+                                                                        "idle_memory_bytes":  3932160,
+                                                                        "in_use":  0,
+                                                                        "peak_in_use":  9,
+                                                                        "peak_reserved_bytes":  805491168,
+                                                                        "rejected":  0,
+                                                                        "reserved_bytes":  0,
+                                                                        "reuse_hits":  78,
+                                                                        "reuse_misses":  71922
+                                                                    },
+                                                           "snapshots":  {
+                                                                             "bytes":  1184,
+                                                                             "captures":  1,
+                                                                             "entries":  3,
+                                                                             "fallbacks":  162,
+                                                                             "hits":  80
+                                                                         },
+                                                           "status":  200
+                                                       }
+                         }
+                     ]
+}

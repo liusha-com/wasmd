@@ -1,0 +1,57 @@
+{
+  "schema": "wasmd.wasi-02-inventory/v1",
+  "locked_release": "0.2.12",
+  "supported_versions": ["0.2.0", "0.2.4", "0.2.9", "0.2.12"],
+  "interface_families": [
+    "wasi:io/error",
+    "wasi:io/poll",
+    "wasi:io/streams",
+    "wasi:cli/environment",
+    "wasi:cli/exit",
+    "wasi:cli/stdin",
+    "wasi:cli/stdout",
+    "wasi:cli/stderr",
+    "wasi:cli/terminal-input",
+    "wasi:cli/terminal-output",
+    "wasi:cli/terminal-stdin",
+    "wasi:cli/terminal-stdout",
+    "wasi:cli/terminal-stderr",
+    "wasi:clocks/wall-clock",
+    "wasi:clocks/monotonic-clock",
+    "wasi:filesystem/types",
+    "wasi:filesystem/preopens",
+    "wasi:random/random",
+    "wasi:random/insecure",
+    "wasi:random/insecure-seed",
+    "wasi:http/types",
+    "wasi:http/outgoing-handler",
+    "wasi:sockets/tcp",
+    "wasi:sockets/udp"
+  ],
+  "incoming_handler_exports": [
+    "wasi:http/incoming-handler@0.2.0",
+    "wasi:http/incoming-handler@0.2.4",
+    "wasi:http/incoming-handler@0.2.9",
+    "wasi:http/incoming-handler@0.2.12"
+  ],
+  "default_capabilities": {
+    "environment": false,
+    "filesystem": false,
+    "secure_random": true,
+    "stdio": false,
+    "wall_clock": false,
+    "monotonic_clock": false,
+    "outgoing_http": false,
+    "tcp": false,
+    "udp": false
+  },
+  "service_limits": [
+    "fuel",
+    "wall_clock_timeout",
+    "request_header_bytes",
+    "request_body_bytes",
+    "response_header_bytes",
+    "response_body_bytes",
+    "component_resources"
+  ]
+}

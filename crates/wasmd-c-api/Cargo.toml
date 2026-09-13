@@ -1,0 +1,27 @@
+[package]
+name = "wasmd-c-api"
+description = "Versioned C embedding boundary for wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "wasmd_c_api"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = []
+cranelift = ["wasmd/cranelift"]
+
+[dependencies]
+wasmd.workspace = true
+
+# Match the existing native bridge: only ffi.rs may opt into audited unsafe.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

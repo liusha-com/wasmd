@@ -1,0 +1,6 @@
+package m28:composed;
+world command {
+  import left: interface { next: func() -> u32; }
+  import right: interface { next: func() -> u32; }
+  export wasi:cli/run@0.3.1;
+}

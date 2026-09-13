@@ -1,0 +1,625 @@
+{
+  "schema_version": 1,
+  "os": "windows",
+  "arch": "x86_64",
+  "backend": "Interpreter",
+  "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)\nbinary: rustc\ncommit-hash: 4eb161250e340c8f48f66e2b929ef4a5bed7c181\ncommit-date: 2025-03-15\nhost: x86_64-pc-windows-msvc\nrelease: 1.85.1\nLLVM version: 19.1.7\n",
+  "profile": "release",
+  "compile_us": 256.8,
+  "memory_bytes_per_instance": 1048576,
+  "notes": "Process-local Core microbenchmark, not HTTP/registry throughput or RSS. Cold excludes compilation; warm includes fresh linking, Store creation/drop, initialization and invocation. Snapshot first write copies the whole buffer. Logical live/idle/image budgets are distinct; thread scheduling affects tails. Fixed order, no universal speedup claim.",
+  "measurements": [
+    {
+      "policy": "fresh",
+      "workload": "read-only",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 371.8,
+      "warm_request": {
+        "p50_us": 274.8,
+        "p95_us": 379.40000000000003,
+        "p99_us": 553,
+        "max_us": 752.4
+      },
+      "warm_instantiate": {
+        "p50_us": 236.5,
+        "p95_us": 315.7,
+        "p99_us": 483.09999999999997,
+        "max_us": 618.8
+      },
+      "warm_invoke": {
+        "p50_us": 1.2,
+        "p95_us": 3.3000000000000003,
+        "p99_us": 7.5,
+        "max_us": 9.3
+      },
+      "requests_per_second": 3450.024667676374,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "read-only",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 281.1,
+      "warm_request": {
+        "p50_us": 32.8,
+        "p95_us": 34.5,
+        "p99_us": 42.6,
+        "max_us": 56.7
+      },
+      "warm_instantiate": {
+        "p50_us": 16.6,
+        "p95_us": 17,
+        "p99_us": 25.599999999999998,
+        "max_us": 36.900000000000006
+      },
+      "warm_invoke": {
+        "p50_us": 0.8999999999999999,
+        "p95_us": 0.8999999999999999,
+        "p99_us": 1.2,
+        "max_us": 3.5
+      },
+      "requests_per_second": 29642.36486786916,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 1048576,
+      "reuse_hits": 200,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "read-only",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 232,
+      "warm_request": {
+        "p50_us": 3.4,
+        "p95_us": 3.4,
+        "p99_us": 3.9,
+        "max_us": 8.7
+      },
+      "warm_instantiate": {
+        "p50_us": 1.7999999999999998,
+        "p95_us": 1.9,
+        "p99_us": 2,
+        "max_us": 4.300000000000001
+      },
+      "warm_invoke": {
+        "p50_us": 0.7999999999999999,
+        "p95_us": 0.7999999999999999,
+        "p99_us": 0.8999999999999999,
+        "max_us": 5.5
+      },
+      "requests_per_second": 246093.2693490833,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 200,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "read-only",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 289.5,
+      "warm_request": {
+        "p50_us": 407.8,
+        "p95_us": 662.1,
+        "p99_us": 844.1,
+        "max_us": 1542.2
+      },
+      "warm_instantiate": {
+        "p50_us": 341.8,
+        "p95_us": 461.8,
+        "p99_us": 640.3,
+        "max_us": 875.8000000000001
+      },
+      "warm_invoke": {
+        "p50_us": 1.1,
+        "p95_us": 2.6,
+        "p99_us": 4,
+        "max_us": 17.8
+      },
+      "requests_per_second": 8864.432903445273,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "read-only",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 245.9,
+      "warm_request": {
+        "p50_us": 32.7,
+        "p95_us": 51.3,
+        "p99_us": 143.7,
+        "max_us": 480.6
+      },
+      "warm_instantiate": {
+        "p50_us": 16.7,
+        "p95_us": 33.9,
+        "p99_us": 76.9,
+        "max_us": 425.59999999999997
+      },
+      "warm_invoke": {
+        "p50_us": 0.7,
+        "p95_us": 1.1,
+        "p99_us": 3.1,
+        "max_us": 15
+      },
+      "requests_per_second": 88009.76908436837,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 4194304,
+      "reuse_hits": 797,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "read-only",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 278.9,
+      "warm_request": {
+        "p50_us": 3.9,
+        "p95_us": 4.8,
+        "p99_us": 6.3999999999999995,
+        "max_us": 28.2
+      },
+      "warm_instantiate": {
+        "p50_us": 2.2,
+        "p95_us": 2.8,
+        "p99_us": 3.4,
+        "max_us": 23
+      },
+      "warm_invoke": {
+        "p50_us": 0.7999999999999999,
+        "p95_us": 1.2,
+        "p99_us": 1.5,
+        "max_us": 4.6
+      },
+      "requests_per_second": 517330.5742369374,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 800,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "read-only",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 297.2,
+      "warm_request": {
+        "p50_us": 558.8000000000001,
+        "p95_us": 980.8,
+        "p99_us": 1433.9,
+        "max_us": 2560.2
+      },
+      "warm_instantiate": {
+        "p50_us": 451.7,
+        "p95_us": 666,
+        "p99_us": 774,
+        "max_us": 1130.7
+      },
+      "warm_invoke": {
+        "p50_us": 1.7999999999999998,
+        "p95_us": 4.5,
+        "p99_us": 6.6000000000000005,
+        "max_us": 48.900000000000006
+      },
+      "requests_per_second": 12253.710002167374,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "read-only",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 572.6999999999999,
+      "warm_request": {
+        "p50_us": 44.5,
+        "p95_us": 218.8,
+        "p99_us": 235.8,
+        "max_us": 641.9000000000001
+      },
+      "warm_instantiate": {
+        "p50_us": 27.4,
+        "p95_us": 109.8,
+        "p99_us": 121.5,
+        "max_us": 502.90000000000003
+      },
+      "warm_invoke": {
+        "p50_us": 0.7,
+        "p95_us": 1.7,
+        "p99_us": 2.6,
+        "max_us": 200.6
+      },
+      "requests_per_second": 95189.36734766727,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 8388608,
+      "reuse_hits": 1593,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "read-only",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 283,
+      "warm_request": {
+        "p50_us": 7.8,
+        "p95_us": 14.600000000000001,
+        "p99_us": 24.7,
+        "max_us": 78.7
+      },
+      "warm_instantiate": {
+        "p50_us": 3.7,
+        "p95_us": 6.1,
+        "p99_us": 11.2,
+        "max_us": 70
+      },
+      "warm_invoke": {
+        "p50_us": 1.7,
+        "p95_us": 5.6,
+        "p99_us": 8.5,
+        "max_us": 55
+      },
+      "requests_per_second": 702463.0109320806,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 1600,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "first-write-cow",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 280.09999999999997,
+      "warm_request": {
+        "p50_us": 265.7,
+        "p95_us": 339.8,
+        "p99_us": 383.2,
+        "max_us": 432
+      },
+      "warm_instantiate": {
+        "p50_us": 222.6,
+        "p95_us": 267.7,
+        "p99_us": 323,
+        "max_us": 388
+      },
+      "warm_invoke": {
+        "p50_us": 1.3,
+        "p95_us": 2.0999999999999996,
+        "p99_us": 3.7,
+        "max_us": 6.3
+      },
+      "requests_per_second": 3638.9241156959533,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "first-write-cow",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 294.4,
+      "warm_request": {
+        "p50_us": 32.5,
+        "p95_us": 35.3,
+        "p99_us": 65,
+        "max_us": 165.4
+      },
+      "warm_instantiate": {
+        "p50_us": 16.3,
+        "p95_us": 17,
+        "p99_us": 30,
+        "max_us": 56.1
+      },
+      "warm_invoke": {
+        "p50_us": 0.8999999999999999,
+        "p95_us": 1.1,
+        "p99_us": 2.4,
+        "max_us": 3.4
+      },
+      "requests_per_second": 28182.11281299759,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 1048576,
+      "reuse_hits": 200,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "first-write-cow",
+      "workers": 1,
+      "warm_requests": 200,
+      "cold_request_us": 657.1,
+      "warm_request": {
+        "p50_us": 60,
+        "p95_us": 74.2,
+        "p99_us": 83.9,
+        "max_us": 121.39999999999999
+      },
+      "warm_instantiate": {
+        "p50_us": 2.0999999999999996,
+        "p95_us": 2.5,
+        "p99_us": 4.4,
+        "max_us": 8.2
+      },
+      "warm_invoke": {
+        "p50_us": 38.300000000000004,
+        "p95_us": 49.1,
+        "p99_us": 54.7,
+        "max_us": 57.7
+      },
+      "requests_per_second": 15905.457957898252,
+      "peak_instances": 1,
+      "peak_reserved_bytes": 1048576,
+      "idle_memory_bytes": 1048576,
+      "reuse_hits": 200,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 200,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "first-write-cow",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 274.8,
+      "warm_request": {
+        "p50_us": 436.2,
+        "p95_us": 681.3000000000001,
+        "p99_us": 942.9,
+        "max_us": 2054.7
+      },
+      "warm_instantiate": {
+        "p50_us": 367.2,
+        "p95_us": 534.5,
+        "p99_us": 665.9,
+        "max_us": 1546
+      },
+      "warm_invoke": {
+        "p50_us": 1.7,
+        "p95_us": 4.199999999999999,
+        "p99_us": 6.7,
+        "max_us": 17.900000000000002
+      },
+      "requests_per_second": 8289.236323019106,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "first-write-cow",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 263.1,
+      "warm_request": {
+        "p50_us": 32.7,
+        "p95_us": 78.39999999999999,
+        "p99_us": 169.5,
+        "max_us": 368.2
+      },
+      "warm_instantiate": {
+        "p50_us": 16.5,
+        "p95_us": 41.300000000000004,
+        "p99_us": 89.9,
+        "max_us": 333.3
+      },
+      "warm_invoke": {
+        "p50_us": 0.7999999999999999,
+        "p95_us": 1.5,
+        "p99_us": 3.1,
+        "max_us": 13.9
+      },
+      "requests_per_second": 84087.49303650449,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 4194304,
+      "reuse_hits": 797,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "first-write-cow",
+      "workers": 4,
+      "warm_requests": 800,
+      "cold_request_us": 479,
+      "warm_request": {
+        "p50_us": 53.4,
+        "p95_us": 67.60000000000001,
+        "p99_us": 109.1,
+        "max_us": 348.5
+      },
+      "warm_instantiate": {
+        "p50_us": 2.0999999999999996,
+        "p95_us": 2.8,
+        "p99_us": 4.8999999999999995,
+        "max_us": 8.8
+      },
+      "warm_invoke": {
+        "p50_us": 33.9,
+        "p95_us": 44.4,
+        "p99_us": 60.900000000000006,
+        "max_us": 304.9
+      },
+      "requests_per_second": 64844.00962933543,
+      "peak_instances": 4,
+      "peak_reserved_bytes": 4194304,
+      "idle_memory_bytes": 4194304,
+      "reuse_hits": 797,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 800,
+      "snapshot_captures": 1
+    },
+    {
+      "policy": "fresh",
+      "workload": "first-write-cow",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 307.6,
+      "warm_request": {
+        "p50_us": 548.6,
+        "p95_us": 940.1999999999999,
+        "p99_us": 1383.8999999999999,
+        "max_us": 2196.9
+      },
+      "warm_instantiate": {
+        "p50_us": 435.5,
+        "p95_us": 634.3,
+        "p99_us": 737,
+        "max_us": 881.7
+      },
+      "warm_invoke": {
+        "p50_us": 2,
+        "p95_us": 4.7,
+        "p99_us": 6.7,
+        "max_us": 131.6
+      },
+      "requests_per_second": 12705.511650954184,
+      "peak_instances": 0,
+      "peak_reserved_bytes": 0,
+      "idle_memory_bytes": 0,
+      "reuse_hits": 0,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "pool",
+      "workload": "first-write-cow",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 269.2,
+      "warm_request": {
+        "p50_us": 48.4,
+        "p95_us": 171.10000000000002,
+        "p99_us": 243.60000000000002,
+        "max_us": 701.0999999999999
+      },
+      "warm_instantiate": {
+        "p50_us": 29.7,
+        "p95_us": 91.89999999999999,
+        "p99_us": 125.4,
+        "max_us": 572.6999999999999
+      },
+      "warm_invoke": {
+        "p50_us": 0.8999999999999999,
+        "p95_us": 2.5,
+        "p99_us": 3.5,
+        "max_us": 62.199999999999996
+      },
+      "requests_per_second": 90427.15527472901,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 8388608,
+      "reuse_hits": 1593,
+      "rejected": 0,
+      "snapshot_bytes": 0,
+      "snapshot_hits": 0,
+      "snapshot_captures": 0
+    },
+    {
+      "policy": "snapshot",
+      "workload": "first-write-cow",
+      "workers": 8,
+      "warm_requests": 1600,
+      "cold_request_us": 525.4,
+      "warm_request": {
+        "p50_us": 60.6,
+        "p95_us": 193.6,
+        "p99_us": 218.1,
+        "max_us": 695.4
+      },
+      "warm_instantiate": {
+        "p50_us": 2.4,
+        "p95_us": 6.1,
+        "p99_us": 9.4,
+        "max_us": 57.7
+      },
+      "warm_invoke": {
+        "p50_us": 40.5,
+        "p95_us": 103.9,
+        "p99_us": 123.9,
+        "max_us": 570.6
+      },
+      "requests_per_second": 68739.74274151279,
+      "peak_instances": 8,
+      "peak_reserved_bytes": 8388608,
+      "idle_memory_bytes": 8388608,
+      "reuse_hits": 1593,
+      "rejected": 0,
+      "snapshot_bytes": 1048577,
+      "snapshot_hits": 1600,
+      "snapshot_captures": 1
+    }
+  ]
+}

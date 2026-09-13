@@ -1,0 +1,36 @@
+[package]
+name = "wasmd-cli"
+description = "Command-line interface for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "wasmd"
+path = "src/main.rs"
+
+[dependencies]
+hex.workspace = true
+reqwest.workspace = true
+rpassword.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+url.workspace = true
+tiny_http.workspace = true
+wasmd.workspace = true
+wasmd-observability.workspace = true
+wasmd-spec-test.workspace = true
+wasmd-text.workspace = true
+wasmd-wasi-test.workspace = true
+wasmd-wasi-02.workspace = true
+wasmd-wasi-03.workspace = true
+
+[dev-dependencies]
+wasmparser.workspace = true
+
+[lints]
+workspace = true

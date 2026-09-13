@@ -1,0 +1,343 @@
+{
+  "schema": 1,
+  "runtime": "1.0.0",
+  "cranelift": "0.116.1",
+  "backend_version": 3,
+  "os": "windows",
+  "arch": "x86_64",
+  "target": {
+    "triple": "x86_64-pc-windows-msvc",
+    "cpu": [
+      "has_avx2=1",
+      "has_avx512bitalg=0",
+      "has_avx512dq=0",
+      "has_avx512f=0",
+      "has_avx512vbmi=0",
+      "has_avx512vl=0",
+      "has_avx=1",
+      "has_bmi1=1",
+      "has_bmi2=1",
+      "has_cmpxchg16b=1",
+      "has_fma=1",
+      "has_lzcnt=1",
+      "has_popcnt=1",
+      "has_sse3=1",
+      "has_sse41=1",
+      "has_sse42=1",
+      "has_ssse3=1"
+    ],
+    "flags": "[shared]\nregalloc_algorithm = \"backtracking\"\nopt_level = \"none\"\ntls_model = \"none\"\nstack_switch_model = \"none\"\nlibcall_call_conv = \"isa_default\"\nprobestack_size_log2 = 12\nprobestack_strategy = \"outline\"\nbb_padding_log2_minus_one = 0\nregalloc_checker = false\nregalloc_verbose_logs = false\nenable_alias_analysis = true\nenable_verifier = true\nenable_pcc = false\nis_pic = true\nuse_colocated_libcalls = false\nenable_float = true\nenable_nan_canonicalization = false\nenable_pinned_reg = false\nenable_atomics = true\nenable_safepoints = false\nenable_llvm_abi_extensions = false\nenable_multi_ret_implicit_sret = false\nunwind_info = true\npreserve_frame_pointers = false\nmachine_code_cfg_info = false\nenable_probestack = false\nenable_jump_tables = true\nenable_heap_access_spectre_mitigation = true\nenable_table_access_spectre_mitigation = true\nenable_incremental_compilation_cache_checks = false\n"
+  },
+  "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)\nbinary: rustc\ncommit-hash: 4eb161250e340c8f48f66e2b929ef4a5bed7c181\ncommit-date: 2025-03-15\nhost: x86_64-pc-windows-msvc\nrelease: 1.85.1\nLLVM version: 19.1.7\n",
+  "compile_iterations": 30,
+  "invoke_iterations": 20000,
+  "samples": 5,
+  "profile": "release; workspace thin LTO; codegen-units=1",
+  "notes": "Nanoseconds per operation, includes result/module destruction. Cold means fresh Engine to first result, not OS process startup or cold filesystem. Source/cache bytes and signing keys already in memory. Fuel enabled (u64::MAX); yields and deadlines disabled. Signed-cache load may compile fixed kernels once per fresh Engine. Static coverage is not dynamic native coverage. Compare same host/build only.",
+  "rows": [
+    {
+      "workload": "pure-add",
+      "backend": "interpreter",
+      "native_functions": 0,
+      "hybrid_functions": 0,
+      "interpreted_functions": 1,
+      "native_sites": 0,
+      "wasm_bytes": 41,
+      "signed_cache_bytes": 0,
+      "warm_engine_compile_or_load": {
+        "median": 3143,
+        "min": 3143,
+        "max": 4363,
+        "samples": [
+          4363,
+          3143,
+          3143,
+          3143,
+          3150
+        ]
+      },
+      "cold_engine_first_result": {
+        "median": 5470,
+        "min": 5356,
+        "max": 5803,
+        "samples": [
+          5803,
+          5356,
+          5473,
+          5423,
+          5470
+        ]
+      },
+      "steady_invoke": {
+        "median": 427,
+        "min": 424,
+        "max": 696,
+        "samples": [
+          696,
+          425,
+          436,
+          427,
+          424
+        ]
+      },
+      "serialize_native": null
+    },
+    {
+      "workload": "pure-add",
+      "backend": "jit",
+      "native_functions": 1,
+      "hybrid_functions": 0,
+      "interpreted_functions": 0,
+      "native_sites": 1,
+      "wasm_bytes": 41,
+      "signed_cache_bytes": 0,
+      "warm_engine_compile_or_load": {
+        "median": 203876,
+        "min": 194746,
+        "max": 256260,
+        "samples": [
+          200480,
+          256260,
+          194746,
+          203876,
+          206006
+        ]
+      },
+      "cold_engine_first_result": {
+        "median": 1139140,
+        "min": 1100526,
+        "max": 1148773,
+        "samples": [
+          1139790,
+          1139140,
+          1100526,
+          1128850,
+          1148773
+        ]
+      },
+      "steady_invoke": {
+        "median": 241,
+        "min": 240,
+        "max": 272,
+        "samples": [
+          240,
+          241,
+          240,
+          272,
+          248
+        ]
+      },
+      "serialize_native": null
+    },
+    {
+      "workload": "pure-add",
+      "backend": "signed-native-cache",
+      "native_functions": 1,
+      "hybrid_functions": 0,
+      "interpreted_functions": 0,
+      "native_sites": 1,
+      "wasm_bytes": 41,
+      "signed_cache_bytes": 2316,
+      "warm_engine_compile_or_load": {
+        "median": 325140,
+        "min": 272743,
+        "max": 358516,
+        "samples": [
+          358516,
+          295760,
+          325870,
+          272743,
+          325140
+        ]
+      },
+      "cold_engine_first_result": {
+        "median": 1156543,
+        "min": 1133863,
+        "max": 1239693,
+        "samples": [
+          1239693,
+          1220290,
+          1137856,
+          1156543,
+          1133863
+        ]
+      },
+      "steady_invoke": {
+        "median": 276,
+        "min": 246,
+        "max": 299,
+        "samples": [
+          276,
+          292,
+          299,
+          276,
+          246
+        ]
+      },
+      "serialize_native": {
+        "median": 380163,
+        "min": 338043,
+        "max": 404350,
+        "samples": [
+          380163,
+          392320,
+          372106,
+          404350,
+          338043
+        ]
+      }
+    },
+    {
+      "workload": "hybrid-state",
+      "backend": "interpreter",
+      "native_functions": 0,
+      "hybrid_functions": 0,
+      "interpreted_functions": 1,
+      "native_sites": 0,
+      "wasm_bytes": 69,
+      "signed_cache_bytes": 0,
+      "warm_engine_compile_or_load": {
+        "median": 6976,
+        "min": 4866,
+        "max": 16313,
+        "samples": [
+          7003,
+          16313,
+          5793,
+          6976,
+          4866
+        ]
+      },
+      "cold_engine_first_result": {
+        "median": 9766,
+        "min": 8490,
+        "max": 10183,
+        "samples": [
+          9766,
+          8490,
+          8706,
+          10183,
+          9896
+        ]
+      },
+      "steady_invoke": {
+        "median": 606,
+        "min": 565,
+        "max": 630,
+        "samples": [
+          565,
+          606,
+          630,
+          615,
+          568
+        ]
+      },
+      "serialize_native": null
+    },
+    {
+      "workload": "hybrid-state",
+      "backend": "jit",
+      "native_functions": 0,
+      "hybrid_functions": 1,
+      "interpreted_functions": 0,
+      "native_sites": 2,
+      "wasm_bytes": 69,
+      "signed_cache_bytes": 0,
+      "warm_engine_compile_or_load": {
+        "median": 6430,
+        "min": 6196,
+        "max": 7633,
+        "samples": [
+          7633,
+          6526,
+          6430,
+          6206,
+          6196
+        ]
+      },
+      "cold_engine_first_result": {
+        "median": 871706,
+        "min": 802410,
+        "max": 1026786,
+        "samples": [
+          931156,
+          819363,
+          802410,
+          1026786,
+          871706
+        ]
+      },
+      "steady_invoke": {
+        "median": 746,
+        "min": 703,
+        "max": 803,
+        "samples": [
+          728,
+          703,
+          770,
+          746,
+          803
+        ]
+      },
+      "serialize_native": null
+    },
+    {
+      "workload": "hybrid-state",
+      "backend": "signed-native-cache",
+      "native_functions": 0,
+      "hybrid_functions": 1,
+      "interpreted_functions": 0,
+      "native_sites": 2,
+      "wasm_bytes": 69,
+      "signed_cache_bytes": 1527,
+      "warm_engine_compile_or_load": {
+        "median": 184006,
+        "min": 172896,
+        "max": 236733,
+        "samples": [
+          236733,
+          211710,
+          184006,
+          177786,
+          172896
+        ]
+      },
+      "cold_engine_first_result": {
+        "median": 1068766,
+        "min": 954353,
+        "max": 1101656,
+        "samples": [
+          1029583,
+          954353,
+          1101656,
+          1072460,
+          1068766
+        ]
+      },
+      "steady_invoke": {
+        "median": 726,
+        "min": 695,
+        "max": 773,
+        "samples": [
+          733,
+          726,
+          718,
+          695,
+          773
+        ]
+      },
+      "serialize_native": {
+        "median": 143280,
+        "min": 137526,
+        "max": 171260,
+        "samples": [
+          143280,
+          147886,
+          171260,
+          140820,
+          137526
+        ]
+      }
+    }
+  ]
+}

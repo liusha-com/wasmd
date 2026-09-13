@@ -1,0 +1,18 @@
+[package]
+name = "wasmd-runtime"
+description = "MVP WebAssembly runtime and reference interpreter for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+wasmd-types.workspace = true
+wasmd-validation.workspace = true
+
+[dev-dependencies]
+wasmd-binary.workspace = true
+
+[lints]
+workspace = true

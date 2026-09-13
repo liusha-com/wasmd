@@ -1,0 +1,18 @@
+[package]
+name = "wasmd-component-binary"
+description = "Bounds-checked WebAssembly Component Model binary decoder for Wasmd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+wasmd-binary.workspace = true
+wasmd-component-types.workspace = true
+
+[dev-dependencies]
+wasmd-text.workspace = true
+
+[lints]
+workspace = true

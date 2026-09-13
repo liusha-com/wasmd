@@ -1,0 +1,96 @@
+#ifndef WASMD_V1_H
+#define WASMD_V1_H
+#include <stddef.h>
+#include <stdint.h>
+#if defined(_WIN32)
+#define WASMD_CALL __cdecl
+#else
+#define WASMD_CALL
+#endif
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ABI 1.1 Core embedding. Not the wasm-c-api standard. No Rust layout is exposed.
+ * Handles belong to their creating OS thread/library load, never cross to free().
+ * Delete exactly once with wasmd_v1_handle_delete; deleting zero is a no-op.
+ * Stale/wrong-kind/foreign-thread handles fail; IDs are never reused within a load.
+ * Keep the library loaded for the process lifetime in this initial subset;
+ * live unload/reload and thread-local destructor ordering are not yet supported.
+ * Calls on one thread are non-reentrant. Different threads own separate registries.
+ * Foreign buffers must be valid, aligned, initialized (inputs), writable (outputs),
+ * disjoint, and not concurrently accessed for the full call. Null is permitted ONLY
+ * for zero-length buffers, never for scalar output pointers. Dangling/random pointers
+ * are caller UB: the library cannot validate address accessibility or catch faults.
+ * Initialize outputs before calling; do not use outputs after an error except the
+ * explicitly documented BUFFER size query. No borrowed Rust memory is returned.
+ * A caught Rust unwind returns PANIC and quarantines this thread (cleanup allowed).
+ * Abort/OOM, invalid pointers and foreign exceptions are not recoverable errors.
+ */
+typedef uint64_t wasmd_handle_t;
+typedef uint32_t wasmd_status_t;
+#define WASMD_ABI_V1 UINT32_C(0x00010000)
+#define WASMD_BACKEND_INTERPRETER UINT32_C(0)
+#define WASMD_BACKEND_CRANELIFT UINT32_C(1)
+#define WASMD_I32 UINT32_C(1)
+#define WASMD_I64 UINT32_C(2)
+#define WASMD_F32 UINT32_C(3)
+#define WASMD_F64 UINT32_C(4)
+
+wasmd ABI 1.1; 64-bit host; CValue size=16 align=8 offsets=0,4,8
+typedef struct wasmd_val_t {
+    uint32_t tag;
+    uint32_t reserved;
+    uint64_t bits;
+} wasmd_val_t;
+#define WASMD_OK UINT32_C(0)
+#define WASMD_ERROR_ARGUMENT UINT32_C(1)
+#define WASMD_ERROR_HANDLE UINT32_C(2)
+#define WASMD_ERROR_OWNER UINT32_C(3)
+#define WASMD_ERROR_LIMIT UINT32_C(4)
+#define WASMD_ERROR_COMPILE UINT32_C(5)
+#define WASMD_ERROR_LINK UINT32_C(6)
+#define WASMD_ERROR_TRAP UINT32_C(7)
+#define WASMD_ERROR_FUEL UINT32_C(8)
+#define WASMD_ERROR_UNSUPPORTED UINT32_C(9)
+#define WASMD_ERROR_BUFFER UINT32_C(10)
+#define WASMD_ERROR_BUSY UINT32_C(11)
+#define WASMD_ERROR_PANIC UINT32_C(12)
+#define WASMD_ERROR_POISONED UINT32_C(13)
+typedef uint32_t (WASMD_CALL *wasmd_host_callback_t)(uint64_t, const wasmd_val_t *, size_t, wasmd_val_t *, size_t);
+#define WASMD_ABI_CURRENT UINT32_C(65537)
+uint32_t WASMD_CALL wasmd_v1_abi_version(void);
+uint32_t WASMD_CALL wasmd_v1_engine_new(uint32_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_engine_new_limits(uint32_t, uint32_t, uint32_t, uint32_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_handle_delete(uint64_t);
+uint32_t WASMD_CALL wasmd_v1_instance_call(uint64_t, uint64_t, const uint8_t *, size_t, const wasmd_val_t *, size_t, wasmd_val_t *, size_t, size_t *);
+uint32_t WASMD_CALL wasmd_v1_instance_new(uint64_t, uint64_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_instance_new_linked(uint64_t, uint64_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_instance_signature(uint64_t, uint64_t, const uint8_t *, size_t, uint32_t *, size_t, size_t *, uint32_t *, size_t, size_t *);
+uint32_t WASMD_CALL wasmd_v1_last_error_code(void);
+uint32_t WASMD_CALL wasmd_v1_last_error_message(uint8_t *, size_t, size_t *);
+uint32_t WASMD_CALL wasmd_v1_memory_grow(uint64_t, uint64_t, const uint8_t *, size_t, uint64_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_memory_read(uint64_t, uint64_t, const uint8_t *, size_t, uint64_t, uint8_t *, size_t);
+uint32_t WASMD_CALL wasmd_v1_memory_size(uint64_t, uint64_t, const uint8_t *, size_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_memory_write(uint64_t, uint64_t, const uint8_t *, size_t, uint64_t, const uint8_t *, size_t);
+uint32_t WASMD_CALL wasmd_v1_module_compile(uint64_t, const uint8_t *, size_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_store_define_host(uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint32_t *, size_t, const uint32_t *, size_t, wasmd_host_callback_t, uint64_t);
+uint32_t WASMD_CALL wasmd_v1_store_new(uint64_t, uint64_t, uint64_t *);
+uint32_t WASMD_CALL wasmd_v1_store_set_fuel(uint64_t, uint64_t);
+
+#ifdef __cplusplus
+}
+#define WASMD_ASSERT(c) static_assert(c, "wasmd ABI layout")
+#define WASMD_ALIGN(t) alignof(t)
+#else
+#define WASMD_ASSERT(c) _Static_assert(c, "wasmd ABI layout")
+#define WASMD_ALIGN(t) _Alignof(t)
+#endif
+WASMD_ASSERT(sizeof(void*) == 8);
+WASMD_ASSERT(sizeof(wasmd_val_t) == 16);
+WASMD_ASSERT(WASMD_ALIGN(wasmd_val_t) == 8);
+WASMD_ASSERT(offsetof(wasmd_val_t, tag) == 0);
+WASMD_ASSERT(offsetof(wasmd_val_t, reserved) == 4);
+WASMD_ASSERT(offsetof(wasmd_val_t, bits) == 8);
+#undef WASMD_ALIGN
+#undef WASMD_ASSERT

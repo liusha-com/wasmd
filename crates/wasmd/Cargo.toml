@@ -1,0 +1,31 @@
+[package]
+name = "wasmd"
+description = "Stable embedding API for the Wasmd WebAssembly runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[features]
+default = []
+cranelift = ["dep:wasmd-cranelift"]
+
+[dependencies]
+gimli = { version = "=0.31.1", default-features = false, features = ["read", "std"] }
+sha2.workspace = true
+wasmd-binary.workspace = true
+wasmd-canonical-abi.workspace = true
+wasmd-component-binary.workspace = true
+wasmd-component-types.workspace = true
+wasmd-component-validation.workspace = true
+wasmd-cranelift = { workspace = true, optional = true }
+wasmd-runtime.workspace = true
+wasmd-text.workspace = true
+wasmd-types.workspace = true
+wasmd-validation.workspace = true
+wasmd-wasi.workspace = true
+wasmd-wit.workspace = true
+
+[lints]
+workspace = true

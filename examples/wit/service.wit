@@ -1,0 +1,16 @@
+package wasmd:example-service@1.0.0;
+
+interface handler {
+    use wasmd:example-types/types@1.0.0.{request, response};
+
+    handle: func(request: request) -> result<response, string>;
+}
+
+world base {
+    import handler;
+}
+
+world service {
+    include base;
+    export run: func();
+}
