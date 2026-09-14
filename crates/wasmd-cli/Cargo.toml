@@ -28,6 +28,10 @@ wasmd-text.workspace = true
 wasmd-wasi-test.workspace = true
 wasmd-wasi-02.workspace = true
 wasmd-wasi-03.workspace = true
+self-replace = "1.5"
+tempfile = "3"
+flate2 = "1"
+tar = "0.4"
 
 [dev-dependencies]
 wasmparser.workspace = true

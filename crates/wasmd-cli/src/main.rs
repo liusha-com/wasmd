@@ -7,6 +7,7 @@ mod launch;
 mod metrics;
 mod registry;
 mod server;
+mod upgrade;
 mod volumes;
 
 use serde::Serialize;
@@ -173,6 +174,7 @@ fn execute(arguments: Vec<OsString>) -> Result<String, CliError> {
         "pull" => registry::pull_command(&arguments),
         "namespace" => registry::namespace_command(&arguments),
         "volume" => volumes::command(&arguments),
+        "upgrade" => upgrade::command(&arguments),
         "help" | "--help" | "-h" => Ok(usage()),
         "version" | "--version" | "-V" => Ok(format!("wasmd {}", env!("CARGO_PKG_VERSION"))),
         _ if looks_like_module(&command) => {
@@ -252,6 +254,18 @@ fn write_human_output(output: &str) -> io::Result<()> {
             value["host_limited"].as_u64().unwrap_or(0),
             value["unsupported"].as_u64().unwrap_or(0)
         )?,
+        Some("upgrade") => {
+            let current = value["current_version"].as_str().unwrap_or("unknown");
+            let latest = value["latest_version"].as_str().unwrap_or("unknown");
+            if value["updated"].as_bool() == Some(true) {
+                writeln!(io::stdout(), "Upgraded Wasmd {current} -> {latest}")?;
+            } else {
+                writeln!(
+                    io::stdout(),
+                    "Wasmd {current} is up to date (latest stable: {latest})."
+                )?;
+            }
+        }
         Some("login") => writeln!(
             io::stdout(),
             "Login Succeeded: {}",
@@ -1935,6 +1949,7 @@ fn usage() -> String {
         "  wasmd validate <module-component-or-wit> [--json]\n",
         "  wasmd inspect <module-component-or-wit> [--json]\n",
         "  wasmd bind <component> <wit-package> --world <WORLD> [--json]\n",
+        "  wasmd upgrade [--json]\n",
         "  wasmd login [REGISTRY] [--token-stdin]\n",
         "  wasmd logout [REGISTRY]\n",
         "  wasmd namespace create <NAME> [--description TEXT] [--registry URL]\n",
@@ -1965,7 +1980,7 @@ fn usage() -> String {
         "  --snapshot-max-entries N   Cached module identities, including fallbacks (128)\n",
         "  --lifecycle-metrics on|off Per-completed-request JSON counters to stderr (off)\n\n",
         "Registry options:\n",
-        "  --registry URL             Override the configured registry\n",
+        "  --registry URL             Select a registry (default: https://hub.wasmd.com)\n",
         "  --token-stdin              Read login token from standard input\n",
         "                             Pull stores images in WASMD_CONFIG/images (default: ~/.wasmd/images)\n",
         "  --artifact NAME            Artifact name (default: module or first Wasm artifact)\n",

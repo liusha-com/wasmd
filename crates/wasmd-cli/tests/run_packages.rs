@@ -79,13 +79,16 @@ fn pull_and_run_share_verified_image_cache() {
             fs::write(path, b"corrupted cache").unwrap();
         }
         let mut command = fixture.command();
-        command.current_dir(&fixture.root).args([
-            if round == 2 { "run" } else { "pull" },
-            "--registry",
-            &url,
-            "test/answer:0.1.0",
-            "--json",
-        ]);
+        command.current_dir(&fixture.root);
+        if round == 2 {
+            command.args([
+                "run",
+                &format!("{}/test/answer:0.1.0", url.strip_prefix("http://").unwrap()),
+                "--json",
+            ]);
+        } else {
+            command.args(["pull", "--registry", &url, "test/answer:0.1.0", "--json"]);
+        }
         if round == 2 {
             command.args(["--invoke", "answer"]);
         }

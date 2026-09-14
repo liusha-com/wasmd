@@ -23,15 +23,12 @@ use url::Url;
 
 use crate::{CliError, EXIT_REGISTRY};
 
-const DEFAULT_REGISTRY: &str = "https://registry.wasmd.com";
+const DEFAULT_REGISTRY: &str = "https://hub.wasmd.com";
 const CONFIG_DIRECTORY_ENV: &str = "WASMD_CONFIG";
-const REGISTRY_ENV: &str = "WASMD_REGISTRY_URL";
 const TOKEN_ENV: &str = "WASMD_REGISTRY_TOKEN";
 
 #[derive(Default, Deserialize, Serialize)]
 struct RegistryConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    default_registry: Option<String>,
     #[serde(default)]
     auths: BTreeMap<String, RegistryAuth>,
 }
@@ -154,7 +151,6 @@ pub(crate) fn login_command(arguments: &[OsString]) -> Result<String, CliError> 
     }
 
     let mut config = load_config()?;
-    config.default_registry = Some(registry.clone());
     config
         .auths
         .insert(registry.clone(), RegistryAuth { token });
@@ -171,15 +167,12 @@ pub(crate) fn login_command(arguments: &[OsString]) -> Result<String, CliError> 
 
 pub(crate) fn logout_command(arguments: &[OsString]) -> Result<String, CliError> {
     let registry = match arguments {
-        [] => selected_registry(None, None, &load_config()?)?,
+        [] => selected_registry(None, None)?,
         [registry] => normalize_registry(&registry.to_string_lossy())?,
         _ => return Err(CliError::usage("usage: wasmd logout [REGISTRY]")),
     };
     let mut config = load_config()?;
     config.auths.remove(&registry);
-    if config.default_registry.as_deref() == Some(&registry) {
-        config.default_registry = None;
-    }
     save_config(&config)?;
     Ok(json!({"ok":true,"command":"logout","registry":registry}).to_string())
 }
@@ -234,7 +227,7 @@ pub(crate) fn namespace_command(arguments: &[OsString]) -> Result<String, CliErr
         ));
     }
     let config = load_config()?;
-    let registry = selected_registry(registry.as_deref(), None, &config)?;
+    let registry = selected_registry(registry.as_deref(), None)?;
     let token = selected_token(&registry, &config);
     let client = RegistryClient::new(registry.clone(), token)?;
     let namespace: Value = match action {
@@ -280,11 +273,7 @@ pub(crate) fn push_command(arguments: &[OsString]) -> Result<String, CliError> {
     Version::parse(version)
         .map_err(|error| CliError::usage(format!("version must be SemVer: {error}")))?;
     let config = load_config()?;
-    let registry = selected_registry(
-        options.registry.as_deref(),
-        reference.registry.as_deref(),
-        &config,
-    )?;
+    let registry = selected_registry(options.registry.as_deref(), reference.registry.as_deref())?;
     let token = selected_token(&registry, &config).ok_or_else(|| {
         registry_message(format!(
             "not logged in to {registry}; run `wasmd login {registry}`"
@@ -490,11 +479,7 @@ pub(crate) fn pull_command(arguments: &[OsString]) -> Result<String, CliError> {
     let options = parse_pull_options(arguments)?;
     let reference = parse_reference(&options.reference, false)?;
     let config = load_config()?;
-    let registry = selected_registry(
-        options.registry.as_deref(),
-        reference.registry.as_deref(),
-        &config,
-    )?;
+    let registry = selected_registry(options.registry.as_deref(), reference.registry.as_deref())?;
     let client = RegistryClient::new(registry.clone(), selected_token(&registry, &config))?;
     let envelope: ManifestEnvelope = if let Some(version) = &reference.version {
         client.get_json(&format!(
@@ -539,7 +524,7 @@ pub(crate) fn resolve_run(
 ) -> Result<(PathBuf, String), CliError> {
     let reference = parse_reference(reference, false)?;
     let config = load_config()?;
-    let registry = selected_registry(registry, reference.registry.as_deref(), &config)?;
+    let registry = selected_registry(registry, reference.registry.as_deref())?;
     let identity = format!("{}/{}", registry, reference.package());
     let client = RegistryClient::new(registry.clone(), selected_token(&registry, &config))?;
     let route = reference.version.as_ref().map_or_else(
@@ -840,11 +825,7 @@ fn validate_manifest_identity(
     Ok(())
 }
 
-fn selected_registry(
-    explicit: Option<&str>,
-    reference: Option<&str>,
-    config: &RegistryConfig,
-) -> Result<String, CliError> {
+fn selected_registry(explicit: Option<&str>, reference: Option<&str>) -> Result<String, CliError> {
     if let (Some(explicit), Some(reference)) = (explicit, reference) {
         let explicit = normalize_registry(explicit)?;
         let reference = normalize_registry(reference)?;
@@ -858,15 +839,7 @@ fn selected_registry(
     if let Some(registry) = explicit.or(reference) {
         return normalize_registry(registry);
     }
-    if let Ok(registry) = env::var(REGISTRY_ENV) {
-        return normalize_registry(&registry);
-    }
-    normalize_registry(
-        config
-            .default_registry
-            .as_deref()
-            .unwrap_or(DEFAULT_REGISTRY),
-    )
+    normalize_registry(DEFAULT_REGISTRY)
 }
 
 fn selected_token(registry: &str, config: &RegistryConfig) -> Option<String> {
@@ -1078,7 +1051,51 @@ fn integrity_error(message: impl Into<String>) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_registry, parse_reference, validate_digest};
+    use super::{
+        RegistryConfig, normalize_registry, parse_reference, selected_registry, validate_digest,
+    };
+
+    #[test]
+    fn unqualified_packages_always_use_the_public_hub() {
+        let config: RegistryConfig = serde_json::from_str(
+            r#"{"default_registry":"https://old.example","auths":{"https://old.example":{"token":"saved-token"}}}"#,
+        ).unwrap();
+        assert!(config.auths.contains_key("https://old.example"));
+        assert!(
+            !serde_json::to_value(config)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("default_registry")
+        );
+        let reference = parse_reference("demo/hello:0.1.0", false).unwrap();
+        assert_eq!(
+            selected_registry(None, reference.registry.as_deref()).unwrap(),
+            "https://hub.wasmd.com"
+        );
+    }
+
+    #[test]
+    fn other_registries_require_an_explicit_origin_and_conflicts_are_rejected() {
+        let reference = parse_reference("packages.example/demo/hello:0.1.0", false).unwrap();
+        assert_eq!(
+            selected_registry(None, reference.registry.as_deref()).unwrap(),
+            "https://packages.example"
+        );
+        assert_eq!(
+            selected_registry(Some("localhost:8080"), None).unwrap(),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            selected_registry(
+                Some("https://packages.example/"),
+                reference.registry.as_deref()
+            )
+            .unwrap(),
+            "https://packages.example"
+        );
+        assert!(selected_registry(Some("other.example"), reference.registry.as_deref()).is_err());
+    }
 
     #[test]
     fn parses_docker_style_and_native_references() {

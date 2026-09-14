@@ -3,7 +3,7 @@
 Wasmd is a native WebAssembly runtime written in Rust, fully implementing the locked WebAssembly Core 3.0 specification baseline. The project does not integrate Kubernetes or treat existing container orchestration interfaces as the de facto standard for a future Wasm-native ecosystem.
 
 - Website: <https://wasmd.com>
-- Current stable version: 0.1.0
+- Current stable version: 0.1.1
 - Specification baseline: `WebAssembly/spec@fc209c5ed8afc4dfeb9252024d217da3376c7a6f`
 - Conformance: 258 Core WAST files, 65,294 directives, zero failures and zero skips
 
@@ -23,7 +23,7 @@ After installation, follow the instructions to refresh your current terminal or 
 
 ```bash
 # Pin a version; run again to reinstall or upgrade
-curl -fsSL https://wasmd.com/install | bash -s -- v0.1.0
+curl -fsSL https://wasmd.com/install | bash -s -- v0.1.1
 # Use a custom installation directory without modifying shell configuration
 curl -fsSL https://wasmd.com/install | WASMD_INSTALL="$HOME/.local/wasmd" WASMD_NO_MODIFY_PATH=1 bash
 ```
@@ -34,6 +34,22 @@ High-assurance environments should also use `scripts/verify-release.sh` to verif
 attestations, the source tag, and commit. To uninstall the CLI, delete only `/usr/local/bin/wasmd`
 and remove any custom PATH entry. Preserve Registry configuration, image caches, and persistent volumes
 under your Wasmd data directory.
+
+## Upgrading the CLI
+
+Run `wasmd upgrade` to check the latest stable release in `liusha-com/wasmd` and
+install it if its semantic version is newer. Use `wasmd upgrade --json` for structured
+status. Equal or older releases leave the current installation unchanged.
+
+The command chooses the matching Windows, Linux (GNU/musl), or macOS archive,
+verifies SHA-256, extracts only the CLI, checks its version, and replaces the current
+executable in place. Registry settings, cached packages, volumes, and PATH are unchanged.
+It uses native Rust download/extraction code; no shell installer or system tar is required.
+For a system installation such as `/usr/local/bin/wasmd`, run `sudo wasmd upgrade`
+if your account cannot write the executable directory.
+
+The upgrade command is available starting with v0.1.1. Users of v0.1.0 must run the
+Linux or Windows installer once to obtain it.
 
 ## Implemented capabilities
 
@@ -316,7 +332,6 @@ without an exchange-directory ABI. Core Preview 1 services explicitly enable the
 profile with `-p`; ordinary Core/CLI programs retain their existing execution behavior.
 
 ```powershell
-$env:WASMD_REGISTRY_URL = "https://registry.onebitbank.workers.dev"
 wasmd run -p 8080:8080 -v registry-data:/data liusha/registry:0.1.0 `
   --env WASMD_REGISTRY_PUBLIC_URL=http://127.0.0.1:8080 `
   --fuel 100000000000 `
@@ -324,7 +339,8 @@ wasmd run -p 8080:8080 -v registry-data:/data liusha/registry:0.1.0 `
 ```
 
 You can also run `wasmd run liusha/registry:0.1.0`; HTTP services listen on `0.0.0.0:8080` by default.
-`--registry URL` overrides environment variables and login configuration. Each run first queries the manifest.
+Unqualified packages use `https://hub.wasmd.com`. Other registries require a host prefix in the package
+reference or `--registry URL`. Each run first queries the manifest.
 Downloaded Wasm is cached by SHA-256 under `%USERPROFILE%\.wasmd\images`; cached files are reused after digest
 and size verification. Local files are also supported: `wasmd run -p 8080:8080 ./registry.wasm`.
 
@@ -394,7 +410,7 @@ credentials in `%USERPROFILE%\.wasmd\config.json`. Automation can use `WASMD_CON
 directory and `--token-stdin` to keep tokens out of command history.
 
 ```powershell
-$env:WASMD_REGISTRY_TOKEN | wasmd login http://127.0.0.1:8080 --token-stdin
+$env:WASMD_REGISTRY_TOKEN | wasmd login --token-stdin
 
 # Create the namespace once; requires admin or namespace:create scope
 wasmd namespace create demo --description "Demo packages"
@@ -405,14 +421,19 @@ wasmd push examples\hello.wasm demo/hello:1.0.0 `
 
 wasmd pull demo/hello:1.0.0
 wasmd run demo/hello:1.0.0
-wasmd logout http://127.0.0.1:8080
+wasmd logout
 ```
 
-Registry addresses can also be included in references:
+Unqualified references use `https://hub.wasmd.com` for pulling, running, and publishing. Login stores
+credentials per registry without changing the default. Legacy `default_registry` configuration and
+`WASMD_REGISTRY_URL` no longer select a source. For other registries, specify a prefix or `--registry`;
+if both are supplied, they must identify the same origin:
 
 ```powershell
 wasmd push examples\hello.wasm localhost:8080/demo/hello:1.0.0
 wasmd pull localhost:8080/demo/hello:1.0.0
+wasmd pull demo/hello:1.0.0 --registry http://localhost:8080
+wasmd run demo/hello:1.0.0 --registry http://localhost:8080
 ```
 
 By default, push reads `README.md` from the root of the Git repository containing the `.wasm` file and publishes
