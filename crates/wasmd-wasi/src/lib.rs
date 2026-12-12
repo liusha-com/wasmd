@@ -2,7 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+mod dns;
 mod host;
+mod tls;
 
 use cap_std::{
     ambient_authority,
@@ -17,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 use wasmd_runtime::Linker;
+
+/// Import namespace for outbound TCP, TLS and DNS operations in core Wasm.
+pub const NETWORK_MODULE: &str = "wasmd_net_v1";
 
 /// Hard limits applied to one WASI context.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,8 +176,8 @@ enum Descriptor {
     Preopen { directory: Dir, guest: String },
     Directory { directory: Dir },
     File(File),
-    TcpListener(TcpListener),
-    TcpStream(TcpStream),
+    TcpListener(host::network::Listener),
+    TcpStream(host::network::Stream),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -249,6 +254,7 @@ struct WasiState {
 /// Immutable capabilities plus synchronized per-instance WASI state.
 #[derive(Debug)]
 pub struct WasiCtx {
+    network: host::network::Network,
     inherit_output: bool,
     arguments: Vec<Vec<u8>>,
     environment: Vec<Vec<u8>>,
@@ -291,11 +297,24 @@ impl WasiCtx {
             .map(|state| state.audit.clone())
             .unwrap_or_default()
     }
+
+    /// Discards captured output between invocations of a long-lived guest.
+    /// Open descriptors, capabilities and the bounded audit log are retained.
+    pub fn clear_output(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.stdout.clear();
+            state.stderr.clear();
+        }
+    }
 }
 
 /// Builder that grants WASI capabilities explicitly.
 #[derive(Clone, Debug)]
 pub struct WasiCtxBuilder {
+    tcp: Vec<String>,
+    dns: Vec<String>,
+    tls: Vec<String>,
+    tls_ca: Option<PathBuf>,
     inherit_output: bool,
     arguments: Vec<Vec<u8>>,
     environment: Vec<Vec<u8>>,
@@ -338,6 +357,10 @@ impl WasiCtxBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            tcp: Vec::new(),
+            dns: Vec::new(),
+            tls: Vec::new(),
+            tls_ca: None,
             inherit_output: false,
             arguments: Vec::new(),
             environment: Vec::new(),
@@ -435,6 +458,37 @@ impl WasiCtxBuilder {
         self
     }
 
+    /// Allows address, TXT and `MongoDB` SRV queries for one name. Returned
+    /// endpoints still require independent TCP or TLS grants.
+    #[must_use]
+    pub fn allow_dns(mut self, name: impl Into<String>) -> Self {
+        self.dns.push(name.into());
+        self
+    }
+
+    /// Allows plaintext TCP and DNS lookup for one exact `HOST:PORT` endpoint.
+    /// Use `[IPv6]:PORT` for an IPv6 literal.
+    #[must_use]
+    pub fn allow_tcp(mut self, authority: impl Into<String>) -> Self {
+        self.tcp.push(authority.into());
+        self
+    }
+
+    /// Allows verified TLS and DNS lookup for one exact `HOST:PORT` endpoint.
+    /// This permission does not grant a plaintext TCP connection.
+    #[must_use]
+    pub fn allow_tls(mut self, authority: impl Into<String>) -> Self {
+        self.tls.push(authority.into());
+        self
+    }
+
+    /// Replaces the system TLS roots with a host-supplied PEM trust bundle.
+    #[must_use]
+    pub fn tls_ca_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.tls_ca = Some(path.into());
+        self
+    }
+
     /// Grants a host-created TCP listener at an explicit guest file descriptor.
     #[must_use]
     pub fn preopened_tcp_listener(self, fd: u32, listener: TcpListener) -> Self {
@@ -502,10 +556,12 @@ impl WasiCtxBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when a preopened directory cannot be canonicalized.
+    /// Returns an I/O error for invalid grants, preopens or TLS trust roots.
     pub fn build(self) -> std::io::Result<WasiCtx> {
         validate_preopens(&self.preopens, self.limits)?;
         validate_sockets(&self.sockets, self.preopens.len(), self.limits)?;
+        let network =
+            host::network::Network::new(&self.tcp, &self.tls, &self.dns, self.tls_ca.as_deref())?;
         let mut descriptors = HashMap::new();
         descriptors.insert(0, DescriptorEntry::new_stdio(StdioKind::Stdin));
         descriptors.insert(1, DescriptorEntry::new_stdio(StdioKind::Stdout));
@@ -513,9 +569,11 @@ impl WasiCtxBuilder {
         for socket in self.sockets {
             let resource = match socket.resource {
                 SocketResource::Listener(listener) => {
-                    Descriptor::TcpListener(listener.try_clone()?)
+                    Descriptor::TcpListener(host::network::Listener::new(&listener)?)
                 }
-                SocketResource::Stream(stream) => Descriptor::TcpStream(stream.try_clone()?),
+                SocketResource::Stream(stream) => {
+                    Descriptor::TcpStream(host::network::Stream::new(&stream)?)
+                }
             };
             descriptors.insert(
                 socket.fd,
@@ -556,6 +614,7 @@ impl WasiCtxBuilder {
             .unwrap_or(2)
             .saturating_add(1);
         Ok(WasiCtx {
+            network,
             inherit_output: self.inherit_output,
             arguments: self.arguments,
             environment: self.environment,
@@ -664,9 +723,17 @@ fn invalid_preopen(message: &'static str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message)
 }
 
-/// Defines supported `wasi_snapshot_preview1` imports in a linker.
+/// Defines supported Preview 1 and sandboxed `wasmd_net_v1` imports.
 pub fn add_to_linker(linker: &mut Linker, context: &std::sync::Arc<WasiCtx>) {
     host::add_to_linker(linker, context);
+    host::network::add_to_linker(linker, context, false);
+}
+
+/// Defines the same imports with asynchronous DNS, connect, polling and socket
+/// operations. Drive the instance using the runtime's asynchronous executor.
+pub fn add_to_linker_async(linker: &mut Linker, context: &Arc<WasiCtx>) {
+    host::add_to_linker(linker, context);
+    host::network::add_to_linker(linker, context, true);
 }
 
 fn safe_relative(path: &Path) -> bool {

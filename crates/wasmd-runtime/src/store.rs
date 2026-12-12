@@ -314,6 +314,19 @@ impl Store {
         self.cooperative_yield_count
     }
 
+    /// Drive asynchronous imports on the calling worker for the duration of an operation.
+    /// Useful for start functions and borrowed stores in bounded HTTP worker pools.
+    /// The worker waits for the guest to finish. Use an `AsyncExecutor` to return a future.
+    pub fn with_async_support<T>(&mut self, operation: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = std::mem::replace(&mut self.async_execution, true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(self)));
+        self.async_execution = previous;
+        match result {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
     pub(crate) const fn set_async_execution(&mut self, enabled: bool) {
         self.async_execution = enabled;
     }
@@ -435,15 +448,20 @@ impl Store {
         self.failed_instances.push(instance);
     }
 
+    // A constructor rejected before reservation still counts as a failed attempt.
+    pub(crate) fn record_gc_rejection(&self) {
+        self.gc_accounting.failed();
+    }
+
     pub(crate) fn allocate_gc(
         &mut self,
         type_index: TypeIndex,
-        supertypes: Vec<TypeIndex>,
+        gc_type: Arc<crate::value::GcType>,
         kind: GcKind,
         slots: usize,
         initialize: impl FnOnce(&mut Vec<Value>) -> Result<(), Trap>,
     ) -> Result<GcReference, Trap> {
-        let Some(bytes) = crate::gc::allocation_bytes(slots, supertypes.len()) else {
+        let Some(bytes) = crate::gc::allocation_bytes(slots, gc_type.supertypes.len()) else {
             self.gc_accounting.failed();
             return Err(Trap::GcBytesExhausted);
         };
@@ -492,7 +510,7 @@ impl Store {
         charge.commit();
         let object = Arc::new(GcObject {
             type_index,
-            supertypes,
+            gc_type,
             kind: std::sync::Mutex::new(kind),
             pool: self.gc_pool.clone(),
             _charge: charge,

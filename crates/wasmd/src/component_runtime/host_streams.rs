@@ -10,8 +10,7 @@ type Consume = dyn FnMut(&[Option<CanonicalValue>]) -> Result<(), CanonicalValue
 
 pub(super) struct HostConsumer {
     consume: Box<Consume>,
-    future: ComponentFutureTable,
-    writer: Option<(u32, u32)>,
+    completion: HostCompletion,
     reader: u32,
     success: CanonicalValue,
     limit_error: CanonicalValue,
@@ -19,7 +18,20 @@ pub(super) struct HostConsumer {
     count: usize,
 }
 
-impl Drop for HostConsumer {
+pub(super) struct HostProducer {
+    source: Box<dyn std::io::Read + Send>,
+    completion: HostCompletion,
+    success: CanonicalValue,
+    failure: CanonicalValue,
+    chunk_limit: usize,
+}
+
+struct HostCompletion {
+    future: ComponentFutureTable,
+    writer: Option<(u32, u32)>,
+}
+
+impl Drop for HostCompletion {
     fn drop(&mut self) {
         // Abrupt component teardown must not retain a producer/table cycle.
         if let Some((writer, ty)) = self.writer.take() {
@@ -42,7 +54,9 @@ impl HostConsumer {
         self.count = count;
         Ok(())
     }
+}
 
+impl HostCompletion {
     fn complete(
         &mut self,
         store: &mut Store,
@@ -121,8 +135,10 @@ impl ComponentHostContext {
         let pair = self.futures.new_pair(ty)?;
         let consumer = HostConsumer {
             consume: Box::new(consume),
-            future: self.futures.clone(),
-            writer: Some(((pair >> 32) as u32, ty)),
+            completion: HostCompletion {
+                future: self.futures.clone(),
+                writer: Some(((pair >> 32) as u32, ty)),
+            },
             reader: *reader,
             success,
             limit_error,
@@ -137,9 +153,160 @@ impl ComponentHostContext {
         }
         Ok(CanonicalValue::Future(pair as u32))
     }
+
+    /// Returns a byte stream and completion future backed by a nonblocking reader.
+    /// The reader is polled only while a guest read is pending. `WouldBlock` leaves
+    /// that operation suspended. EOF and read errors resolve the completion future.
+    ///
+    /// # Errors
+    /// Returns an error for an incompatible result signature, an empty read budget
+    /// or an exhausted handle table.
+    pub fn new_polled_byte_stream(
+        &self,
+        source: impl std::io::Read + Send + 'static,
+        chunk_limit: usize,
+        success: CanonicalValue,
+        failure: CanonicalValue,
+    ) -> Result<(CanonicalValue, CanonicalValue), ComponentExecutionError> {
+        let result = self
+            .function
+            .result
+            .ok_or_else(|| resource_error("host stream producer has no result"))?;
+        let stream = nested_async_type(&self.types, convert_value_to_wit(result), false, 0)?;
+        let future = nested_async_type(&self.types, convert_value_to_wit(result), true, 0)?;
+        if chunk_limit == 0 || self.types.stream_payload(stream)? != Some(super::WitType::U8) {
+            return Err(resource_error(
+                "expected stream<u8> and nonzero read budget",
+            ));
+        }
+        let payload = self.types.future_payload(future)?;
+        self.validate_host_payload(payload, Some(&success))?;
+        self.validate_host_payload(payload, Some(&failure))?;
+        let stream_ty =
+            self.streams
+                .intern_type(async_type_fingerprint(&self.types, stream, false)?)?;
+        let future_ty =
+            self.futures
+                .intern_type(async_type_fingerprint(&self.types, future, true)?)?;
+        let stream_pair = self.streams.new_pair(stream_ty)?;
+        let reader = stream_pair as u32;
+        let writer = (stream_pair >> 32) as u32;
+        let entry = self
+            .streams
+            .remove(writer, stream_ty, StreamEndKind::Writable)?;
+        let pair = match self.futures.new_pair(future_ty) {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.streams
+                    .remove(reader, stream_ty, StreamEndKind::Readable)?;
+                return Err(error);
+            }
+        };
+        entry
+            .shared
+            .state
+            .lock()
+            .map_err(|_| resource_error("stream state lock is poisoned"))?
+            .producer = Some(HostProducer {
+            source: Box::new(source),
+            completion: HostCompletion {
+                future: self.futures.clone(),
+                writer: Some(((pair >> 32) as u32, future_ty)),
+            },
+            success,
+            failure,
+            chunk_limit: chunk_limit.min(64 * 1024),
+        });
+        Ok((
+            CanonicalValue::Stream(reader),
+            CanonicalValue::Future(pair as u32),
+        ))
+    }
 }
 
 impl ComponentStreamTable {
+    pub(super) fn progress_host_read(
+        &self,
+        store: &mut Store,
+        handle: u32,
+    ) -> Result<(), ComponentExecutionError> {
+        use std::io::ErrorKind;
+        let entry = self.entry_any(handle)?;
+        let mut state = entry
+            .shared
+            .state
+            .lock()
+            .map_err(|_| resource_error("stream state lock is poisoned"))?;
+        let Some(PendingStreamCopy::Read(read)) = &state.pending else {
+            return Ok(());
+        };
+        let capacity = read.capacity as usize;
+        let Some(producer) = &mut state.producer else {
+            return Ok(());
+        };
+        let mut bytes = vec![0; capacity.min(producer.chunk_limit)];
+        let result = producer.source.read(&mut bytes);
+        let progress = match result {
+            Err(ref e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                return Ok(());
+            }
+            Ok(0) if capacity == 0 => 0,
+            Ok(count) if count != 0 => {
+                let data = bytes
+                    .get(..count)
+                    .ok_or_else(|| resource_error("host read exceeded capacity"))?;
+                let Some(PendingStreamCopy::Read(read)) = &state.pending else {
+                    unreachable!()
+                };
+                let memory = read
+                    .memory
+                    .as_ref()
+                    .ok_or_else(|| resource_error("byte stream requires memory"))?;
+                super::write_bytes(memory, read.pointer, data)?;
+                count as u32
+            }
+            _ => {
+                let value = if result.is_ok() {
+                    producer.success.clone()
+                } else {
+                    producer.failure.clone()
+                };
+                producer.completion.complete(store, value)?;
+                state.producer = None;
+                state.writable_dropped = true;
+                0
+            }
+        };
+        state.pending = None;
+        state.readable_event = Some(packed_copy_result(
+            ComponentFutureStatus::Completed,
+            progress,
+        )?);
+        self.signal.notify();
+        Ok(())
+    }
+
+    pub(super) fn close_host_producer(
+        &self,
+        store: &mut Store,
+        reader: u32,
+        ty: u32,
+    ) -> Result<(), ComponentExecutionError> {
+        let entry = self.entry(reader, ty, StreamEndKind::Readable)?;
+        let mut state = entry
+            .shared
+            .state
+            .lock()
+            .map_err(|_| resource_error("stream state lock is poisoned"))?;
+        if state.readable != FutureEndState::Copying {
+            if let Some(mut producer) = state.producer.take() {
+                producer.completion.complete(store, producer.success)?;
+                state.writable_dropped = true;
+            }
+        }
+        Ok(())
+    }
+
     fn attach_consumer(
         &self,
         store: &mut Store,
@@ -156,7 +323,10 @@ impl ComponentStreamTable {
                 .state
                 .lock()
                 .map_err(|_| resource_error("stream state lock is poisoned"))?;
-            if state.readable != FutureEndState::Idle || state.consumer.is_some() {
+            if state.readable != FutureEndState::Idle
+                || state.consumer.is_some()
+                || state.producer.is_some()
+            {
                 return Err(resource_error("cannot consume busy stream"));
             }
             if matches!(state.pending, Some(PendingStreamCopy::Read(_))) {
@@ -204,7 +374,7 @@ impl ComponentStreamTable {
         };
         if error.is_some() || closed {
             let value = error.unwrap_or_else(|| consumer.success.clone());
-            consumer.complete(store, value)?;
+            consumer.completion.complete(store, value)?;
             self.drop_end(reader, entry.ty, StreamEndKind::Readable)?;
         } else {
             entry
@@ -246,7 +416,7 @@ impl ComponentStreamTable {
             Err(error) => Err(error),
         };
         if let Err(value) = result {
-            consumer.complete(store, value)?;
+            consumer.completion.complete(store, value)?;
             let mut state = entry
                 .shared
                 .state
@@ -287,7 +457,9 @@ impl ComponentStreamTable {
             state.consumer.take()
         };
         if let Some(mut consumer) = consumer {
-            consumer.complete(store, consumer.success.clone())?;
+            consumer
+                .completion
+                .complete(store, consumer.success.clone())?;
             entry
                 .shared
                 .state

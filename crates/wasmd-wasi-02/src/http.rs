@@ -1052,9 +1052,9 @@ fn add_incoming(linker: &mut ComponentLinker, interface: &str) {
             }
             let bytes = lock_result(&body.bytes)?.clone().unwrap_or_default();
             *taken = true;
-            Ok(Some(ok(Some(host.new_owned_result_payload(Arc::new(
-                Mutex::new(InputStream { bytes, cursor: 0 }),
-            ))?))))
+            Ok(Some(ok(Some(host.new_owned_result_payload(
+                InputStream::buffered(bytes),
+            )?))))
         },
     );
     linker.define_instance_resource_func(

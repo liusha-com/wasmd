@@ -13,6 +13,11 @@ cap-std.workspace = true
 fs-set-times.workspace = true
 fs4.workspace = true
 getrandom.workspace = true
+hickory-resolver = { version = "0.25.2", default-features = false, features = ["tokio", "system-config"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls-native-certs = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "io-util", "net", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 wasmd-runtime.workspace = true
 wasmd-types.workspace = true
 

@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.2.0**. If the latest release is older, or you use
+This guide covers **0.2.1**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -31,10 +31,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.2.0 after publication, pass its tag to the installer.
+To pin v0.2.1 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.2.0/install.sh | bash -s -- v0.2.0
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.2.1/install.sh | bash -s -- v0.2.1
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -95,6 +95,50 @@ See `wasmd run --help` for common options and `wasmd run --help-all` for
 advanced options. Use `wasmd validate FILE` to check a module and
 `wasmd inspect FILE` to see its imports and exports.
 
+### Connect to MongoDB from Rust in Wasm
+
+For an HTTP service, build the [Rust jobs API](examples/mongodb-http/) and
+start it from the repository root. The sample expects a local MongoDB on
+`localhost:27017` and binds HTTP to loopback.
+
+```sh
+rustup target add wasm32-wasip1
+python3 bindings/rust/wasmd-mongodb/prepare.py
+cargo build --release --locked --target wasm32-wasip1 --manifest-path examples/mongodb-http/Cargo.toml
+wasmd compose -f examples/mongodb-http/wasmd.yaml up -d
+curl -f http://127.0.0.1:8080/ping
+wasmd compose -f examples/mongodb-http/wasmd.yaml down
+```
+
+The sample uses the [Rust HTTP API](bindings/rust/wasmd-http/) and the
+[WASI port of MongoDB Rust Driver 2.8.2](bindings/rust/wasmd-mongodb/).
+With [`lifecycle: persistent`](docs/compose.md#persistent-http-workers),
+each worker retains one Wasm instance, Tokio runtime and MongoDB client
+across requests. The first authenticated connection can take tens of
+seconds. See the [HTTP and database measurements](docs/mongodb-http-benchmark.md)
+for cold starts, connection reuse and negotiated zlib compression.
+
+#### Run a one-shot command
+
+The [MongoDB example](examples/mongodb-official/) compiles a WASI port of
+MongoDB's Rust driver into the guest. The driver runs queries, authenticates
+and manages connections inside Wasm. Wasmd supplies DNS, TCP and verified TLS.
+
+```sh
+rustup target add wasm32-wasip1
+python3 examples/mongodb-official/prepare.py
+cargo build --manifest-path examples/mongodb-official/Cargo.toml --target wasm32-wasip1 --locked --release
+wasmd run --async --allow-tls localhost:27017 --tls-ca ca.pem \
+  --inherit-env MONGO_USERNAME --inherit-env MONGO_PASSWORD \
+  examples/mongodb-official/target/wasm32-wasip1/release/wasmd-mongodb-official.wasm
+```
+
+This example expects a TLS server with a certificate for `localhost`.
+Use `--allow-tcp localhost:27017 -e MONGO_TLS=false` for a local plaintext
+database. Omit both credential options for a database without authentication.
+See [network permissions](docs/network.md) for DNS discovery, embedding,
+async execution and connection limits.
+
 `wasmd ps` lists running standalone instances and Compose services across all
 projects using the same `WASMD_CONFIG`. `wasmd compose ps` limits the list to
 the selected project. Both show the instance ID, name, module, PID, status
@@ -138,6 +182,7 @@ wasmd volume inspect echo-demo_history
 - **Configuration** reads `.env` beside the manifest. Use `environment` or `env_file` to pass values to guests.
 - **Volumes** keep data across project restarts. Use `wasmd compose down --remove` for unused volumes the project created and owns. To preview cleanup across projects, run `wasmd volume prune --dry-run`.
 - **Networks** let WASI HTTP services reach peers by name or alias on shared networks.
+- **Outbound access** uses per-service [`allow_tcp`, `allow_tls`, `allow_dns` and `tls_ca`](docs/compose.md#outbound-network-permissions) settings.
 
 See the [Compose guide](docs/compose.md) for a complete manifest, service
 discovery, port mappings and log streaming. For systemd supervision, readiness
@@ -165,9 +210,13 @@ cargo test --workspace --all-features --locked
 
 ## Runtime and embedding
 
-Wasmd implements WebAssembly Core 3.0 and runs WASI Preview 1 programs
+Wasmd implements [WebAssembly Core 3.0](https://webassembly.github.io/spec/core/)
+and runs WASI Preview 1 programs
 and versioned WASI 0.2 and 0.3 components. The [WASI capability profile](spec/wasi-031-support.json)
 describes supported interfaces and limits through WASI 0.3.3.
+
+The [Core conformance matrix](docs/COMPLIANCE_MATRIX.md) records the exact
+upstream revision and how to run all 260 WAST files on both execution backends.
 
 | Topic | Documentation |
 | --- | --- |

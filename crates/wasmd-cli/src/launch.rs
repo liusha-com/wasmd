@@ -19,6 +19,11 @@ Run a command to completion or serve a WASI HTTP handler automatically.
   -e, --env KEY=VALUE            Set a guest environment variable
       --inherit-env [GUEST=]HOST Pass one host environment variable
       --allow-http AUTHORITY     Allow outgoing HTTP from a service (repeatable)
+      --allow-tcp HOST:PORT      Allow DNS and outbound TCP to this endpoint (repeatable)
+      --allow-dns NAME           Allow address, TXT and MongoDB SRV lookups (Core)
+      --allow-tls HOST:PORT      Allow DNS and verified TLS for a Core guest (repeatable)
+      --tls-ca PATH              Use this PEM CA bundle instead of system roots
+      --async                    Enable async execution (automatic for wasmd_net_v1)
       --invoke NAME              Run a specific export instead of auto-detection
       --arg TYPE:VALUE           Pass a typed argument to an export
       --fuel N                   Instruction budget per command or HTTP request
@@ -58,7 +63,8 @@ HTTP tuning:
   --max-header-bytes N       Maximum aggregate HTTP header bytes
   --workers N                Concurrent request workers, 1..256 (default: 1)
   --queue-capacity N         Pending request capacity (default: 16, full: 503)
-  --lifecycle MODE           fresh (default), pool, or snapshot (pool fallback)
+  --lifecycle MODE           fresh (default), pool, snapshot, or persistent
+                             persistent retains one wasmd_http_handle guest per worker
   --pool-max-instances N     Live Core reservations, including Component internals (128)
   --pool-max-bytes N         Aggregate defined memory/table growth capacity (1 GiB)
   --pool-idle-memory-bytes N Scrubbed idle linear-memory capacity (64 MiB)
@@ -74,6 +80,7 @@ pub(crate) fn is_flag(option: &str) -> bool {
         option,
         "-h" | "--help"
             | "--help-all"
+            | "--async"
             | "--wasi"
             | "--wasi-02"
             | "--wasi-03"
@@ -83,7 +90,59 @@ pub(crate) fn is_flag(option: &str) -> bool {
 }
 
 #[derive(Default)]
+pub(crate) struct NetworkOptions {
+    tcp: Vec<String>,
+    dns: Vec<String>,
+    tls: Vec<String>,
+    ca: Option<PathBuf>,
+    pub(crate) asynchronous: bool,
+}
+
+impl NetworkOptions {
+    pub(crate) fn is_async(&self, module: &wasmd::Module) -> bool {
+        self.asynchronous
+            || module
+                .core()
+                .imports
+                .iter()
+                .any(|i| i.module == wasmd::NETWORK_MODULE)
+    }
+
+    pub(crate) fn core(&self, mut builder: wasmd::WasiCtxBuilder) -> wasmd::WasiCtxBuilder {
+        for name in &self.dns {
+            builder = builder.allow_dns(name);
+        }
+        for endpoint in &self.tcp {
+            builder = builder.allow_tcp(endpoint);
+        }
+        for endpoint in &self.tls {
+            builder = builder.allow_tls(endpoint);
+        }
+        if let Some(path) = &self.ca {
+            builder = builder.tls_ca_file(path);
+        }
+        builder
+    }
+
+    pub(crate) fn component(
+        &self,
+        mut builder: wasmd_wasi_02::Wasi02CtxBuilder,
+    ) -> Result<wasmd_wasi_02::Wasi02CtxBuilder, CliError> {
+        if !self.tls.is_empty() || !self.dns.is_empty() {
+            return Err(CliError::usage(
+                "--allow-tls and --allow-dns require a Core wasmd_net_v1 guest",
+            ));
+        }
+        for endpoint in &self.tcp {
+            builder = builder.allow_tcp_to(endpoint);
+        }
+        Ok(builder)
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Options {
+    pub(crate) network: NetworkOptions,
     pub(crate) module: PathBuf,
     pub(crate) detach: bool,
     pub(crate) arguments: Vec<String>,
@@ -123,6 +182,7 @@ impl Options {
             }
             match option.as_ref() {
                 "-d" | "--detach" => options.detach = true,
+                "--async" => options.network.asynchronous = true,
                 "-h" | "--help" | "--help-all" => {
                     options.help = Some(if option == "--help-all" {
                         format!("{HELP}\n\n{ADVANCED}")
@@ -146,6 +206,9 @@ impl Options {
             }
         }
         options.module = module.ok_or_else(|| CliError::usage(HELP))?;
+        if options.network.ca.is_some() && options.network.tls.is_empty() {
+            return Err(CliError::usage("--tls-ca requires --allow-tls"));
+        }
         if options.invoke.is_some() && options.publish.is_some() {
             return Err(CliError::usage(
                 "--invoke cannot be combined with --publish",
@@ -166,6 +229,10 @@ impl Options {
                 self.publish = Some(crate::server::parse_publish(&value)?);
             }
             "-v" | "--volume" => self.mounts.push(crate::volumes::parse(&value)?),
+            "--allow-tcp" => self.network.tcp.push(value.into_owned()),
+            "--allow-dns" => self.network.dns.push(value.into_owned()),
+            "--allow-tls" => self.network.tls.push(value.into_owned()),
+            "--tls-ca" => self.network.ca = Some(PathBuf::from(raw)),
             "-e" | "--env" | "--inherit-env" => self
                 .environment
                 .push(crate::environment_entry(flag, &value)?),
@@ -233,24 +300,23 @@ pub(crate) fn run(arguments: &[OsString], child: bool) -> Result<String, CliErro
     }
 }
 
-fn startup_error(error: io::Error) -> CliError {
+fn startup_error(error: &io::Error) -> CliError {
     CliError::input(format!("cannot start background service: {error}"))
 }
 
 fn detach(arguments: &[OsString]) -> Result<String, CliError> {
-    let mut command = Command::new(std::env::current_exe().map_err(startup_error)?);
+    let mut command = Command::new(std::env::current_exe().map_err(|e| startup_error(&e))?);
     command
         .args(["--json", "__serve"])
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    crate::deployment::processes::prepare_detached_launcher(&mut command)
-        .map_err(CliError::input)?;
-    let mut child = command.spawn().map_err(startup_error)?;
+    let mut child = crate::deployment::processes::spawn_detached(&mut command)
+        .map_err(|e| startup_error(&e))?;
     let mut line = String::new();
     let mut reader = io::BufReader::new(child.stdout.take().expect("piped stdout"));
-    reader.read_line(&mut line).map_err(startup_error)?;
+    reader.read_line(&mut line).map_err(|e| startup_error(&e))?;
     let reply: serde_json::Value = serde_json::from_str(&line)
         .map_err(|_| CliError::input("background service startup interrupted"))?;
     if let Some(message) = reply["error"].as_str() {
@@ -269,7 +335,7 @@ fn detach(arguments: &[OsString]) -> Result<String, CliError> {
         .take()
         .expect("piped stdin")
         .write_all(&[1])
-        .map_err(startup_error)?;
+        .map_err(|e| startup_error(&e))?;
     Ok(
         serde_json::json!({"ok":true,"command":"run","detached":true,"id":id,"pid":child.id()})
             .to_string(),
@@ -278,9 +344,11 @@ fn detach(arguments: &[OsString]) -> Result<String, CliError> {
 
 // Abort startup if the launcher disappeared before receiving the instance ID.
 pub(crate) fn detached_ready(id: &str) -> Result<(), CliError> {
-    writeln!(io::stdout(), "{}", serde_json::json!({"id":id})).map_err(startup_error)?;
+    writeln!(io::stdout(), "{}", serde_json::json!({"id":id})).map_err(|e| startup_error(&e))?;
     let mut ack = [0];
-    io::stdin().read_exact(&mut ack).map_err(startup_error)?;
+    io::stdin()
+        .read_exact(&mut ack)
+        .map_err(|e| startup_error(&e))?;
     if ack != [1] {
         return Err(CliError::input("background service startup cancelled"));
     }

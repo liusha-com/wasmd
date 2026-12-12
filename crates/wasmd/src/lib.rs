@@ -75,8 +75,9 @@ pub use wasmd_types::{
     ReferenceType, TableType, ValueType, WasmFeature, WasmFeatures,
 };
 pub use wasmd_wasi::{
-    AuditEvent, WasiCtx, WasiCtxBuilder, WasiDirPerms, WasiFilePerms, WasiLimits, WasiSocketPerms,
-    add_to_linker as add_wasi_to_linker,
+    AuditEvent, NETWORK_MODULE, WasiCtx, WasiCtxBuilder, WasiDirPerms, WasiFilePerms, WasiLimits,
+    WasiSocketPerms, add_to_linker as add_wasi_to_linker,
+    add_to_linker_async as add_wasi_to_linker_async,
 };
 pub use wasmd_wit::{
     WitCase, WitConfig, WitDocument, WitError, WitErrorKind, WitField, WitFunction,

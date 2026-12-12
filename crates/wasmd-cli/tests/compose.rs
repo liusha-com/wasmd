@@ -40,8 +40,15 @@ services:
   front:
     source: https://github.com/acme/project/releases/download/v1/front.wasm
     ports: ['127.0.0.1:${WASMD_DEMO_PORT}:8080']
+    lifecycle: persistent
+    workers: 2
+    queue_capacity: '${WASMD_TEST_QUEUE:-16}'
     environment: ['URL=http://payments:8081']
     env_file: service.env
+    allow_tcp: ['localhost:${WASMD_DEMO_PORT}', '[::1]:9000']
+    allow_tls: ['db.example.org:27017']
+    allow_dns: ['${WASMD_TEST_SEED:-cluster.example.org}']
+    tls_ca: 'certs/db root.pem'
     networks: [edge, data]
     depends_on: [api]
   api:
@@ -70,6 +77,19 @@ networks:
     let services = &config["config"]["services"];
     assert_eq!(services["api"]["volumes"][0], "shop_db:/data");
     assert_eq!(services["front"]["ports"][0], "127.0.0.1:8200:8080");
+    assert_eq!(services["front"]["lifecycle"], "persistent");
+    assert_eq!(services["front"]["workers"], "2");
+    assert_eq!(services["front"]["queue_capacity"], "16");
+    assert_eq!(
+        services["front"]["allow_tcp"],
+        serde_json::json!(["localhost:8200", "[::1]:9000"])
+    );
+    assert_eq!(services["front"]["allow_tls"][0], "db.example.org:27017");
+    assert_eq!(services["front"]["allow_dns"][0], "cluster.example.org");
+    assert_eq!(services["front"]["tls_ca"], "certs/db root.pem");
+    for field in ["allow_tcp", "allow_tls", "allow_dns", "tls_ca"] {
+        assert!(services["api"].get(field).is_none());
+    }
     assert_eq!(
         services["api"]["networks"]["data"]["aliases"][0],
         "payments"
@@ -105,6 +125,29 @@ fn invalid_dependencies_or_networks_fail_before_launch() {
             "a: {source: a.wasm, networks: [private], allow_http: [localhost]}",
             "internal",
         ),
+        (
+            "a: {source: a.wasm, network_mode: none, allow_tcp: ['db:27017']}",
+            "network_mode",
+        ),
+        (
+            "a: {source: a.wasm, networks: [private], allow_tls: ['db:27017']}",
+            "internal",
+        ),
+        (
+            "a: {source: a.wasm, networks: [private], allow_dns: [db]}",
+            "internal",
+        ),
+        ("a: {source: a.wasm, tls_ca: root.pem}", "allow_tls"),
+        ("a: {source: a.wasm, lifecycle: keep}", "--lifecycle"),
+        ("a: {source: a.wasm, workers: 0}", "--workers"),
+        ("a: {source: a.wasm, queue_capacity: 0}", "--queue-capacity"),
+        (
+            "a: {source: a.wasm, allow_tls: ['db:27017'], tls_ca: ''}",
+            "tls_ca",
+        ),
+        ("a: {source: a.wasm, allow_tcp: ['db:0']}", "HOST:PORT"),
+        ("a: {source: a.wasm, allow_tls: ['*:443']}", "HOST:PORT"),
+        ("a: {source: a.wasm, allow_dns: ['bad..name']}", "DNS name"),
         (
             "a: {source: a.wasm, expose: [80], ports: ['8000:81']}",
             "guest port",

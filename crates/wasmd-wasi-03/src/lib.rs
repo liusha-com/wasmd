@@ -76,9 +76,8 @@ pub const WASI_03_OPERATIONAL_FAMILIES: &[&str] = &[
     "wasi:http/handler",
 ];
 
-/// Interfaces intentionally denied by the built-in WASI host capability profile.
-/// Their constructors/DNS entry point return typed access-denied errors; embedders cannot
-/// accidentally acquire ambient network access.
+/// Socket interfaces denied by default. Explicit `allow_tcp_to` grants enable
+/// outbound TCP and lookup of the granted names. UDP remains unavailable.
 pub const WASI_03_ASYNC_TRANSFER_FAMILIES: &[&str] =
     &["wasi:sockets/types", "wasi:sockets/ip-name-lookup"];
 

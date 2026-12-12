@@ -40,7 +40,7 @@ PY
 }
 for backend in interpreter cranelift; do
     record "core-$backend" "$binary_root/wasmd-spec-test" "$core" "$output/core-$backend.md" "$backend"
-    grep -q 'files=258 passed=65294 failed=0 skipped=0' "$output/core-$backend.log"
+    python3 "$project_root/scripts/check-core-report.py" "$output/core-$backend.md"
     for profile in sync async; do
         name="component-$profile-$backend"
         record "$name" "$binary_root/wasmd-component-spec-test" "$component" "$output/$name.md" "$backend" "$profile"

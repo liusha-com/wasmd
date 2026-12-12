@@ -4,10 +4,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 fn node(store: &mut Store, slots: usize) -> GcReference {
     store
-        .allocate_gc(TypeIndex::new(0), vec![], GcKind::Struct, slots, |values| {
-            values.resize(slots, Value::GcRef(None));
-            Ok(())
-        })
+        .allocate_gc(
+            TypeIndex::new(0),
+            Arc::default(),
+            GcKind::Struct,
+            slots,
+            |values| {
+                values.resize(slots, Value::GcRef(None));
+                Ok(())
+            },
+        )
         .unwrap()
 }
 

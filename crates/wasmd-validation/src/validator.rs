@@ -749,6 +749,9 @@ fn validate_sub_type(
     types: &[SubType],
     type_ids: &[String],
 ) -> core::result::Result<(), ValidationErrorKind> {
+    if sub_type.supertypes.len() > 1 {
+        return Err(ValidationErrorKind::InvalidSubtype);
+    }
     for supertype in &sub_type.supertypes {
         let Some(parent) = types.get(to_usize(supertype.as_u32())) else {
             return Err(ValidationErrorKind::UnknownIndex {
@@ -938,17 +941,12 @@ fn field_subtype(
     actual: FieldType,
     expected: FieldType,
 ) -> bool {
-    if actual.mutable != expected.mutable {
-        return false;
-    }
-    match (actual.storage_type, expected.storage_type) {
-        (StorageType::Value(actual_value), StorageType::Value(expected_value))
-            if !actual.mutable =>
-        {
-            value_subtype(types, type_ids, actual_value, expected_value)
-        }
-        (actual, expected) => actual == expected,
-    }
+    // Mutable storage is invariant under type matching, including equivalent
+    // definitions with different module-local indices (Core §3.3.9).
+    actual.mutable == expected.mutable
+        && storage_subtype(types, type_ids, actual.storage_type, expected.storage_type)
+        && (!actual.mutable
+            || storage_subtype(types, type_ids, expected.storage_type, actual.storage_type))
 }
 
 fn storage_subtype(
@@ -1111,6 +1109,8 @@ impl<'a> LocalContext<'a> {
 #[derive(Clone, Copy)]
 enum OperandType {
     Known(ValueType),
+    // (ref bot) matches every reference, but never numeric or vector types.
+    BottomReference,
     Unknown,
 }
 
@@ -1208,7 +1208,9 @@ impl<'a> InstructionValidator<'a> {
                 self.pop_expected(I32)?;
                 let signature = self.block_signature(*block_type)?;
                 self.pop_types(&signature.parameters)?;
-                if else_instructions.is_empty() && signature.parameters != signature.results {
+                if else_instructions.is_empty()
+                    && signature.parameters.len() != signature.results.len()
+                {
                     return self.error(ValidationErrorKind::MissingElse);
                 }
                 let base_operands = self.operands.clone();
@@ -1543,13 +1545,8 @@ impl<'a> InstructionValidator<'a> {
                 self.push(ValueType::Reference(reference));
             }
             Instruction::ReferenceIsNull => {
-                let operand = self.pop_any()?;
-                if let OperandType::Known(ValueType::Reference(_)) | OperandType::Unknown = operand
-                {
-                    self.push(I32);
-                } else {
-                    return self.error(ValidationErrorKind::UnsupportedInstruction);
-                }
+                self.pop_non_null_reference()?;
+                self.push(I32);
             }
             Instruction::ReferenceFunction(index) => {
                 self.function_type(index.as_u32())?;
@@ -1578,79 +1575,59 @@ impl<'a> InstructionValidator<'a> {
                 self.pop_expected(eq)?;
                 self.push(I32);
             }
-            Instruction::ReferenceAsNonNull => match self.pop_any()? {
-                OperandType::Known(ValueType::Reference(reference)) => self.push(
-                    ValueType::Reference(ReferenceType::new(false, reference.heap_type())),
-                ),
-                OperandType::Unknown => self.operands.push(OperandType::Unknown),
-                OperandType::Known(actual) => {
-                    return self.error(ValidationErrorKind::TypeMismatch {
-                        expected: ValueType::Reference(ReferenceType::FUNC_REF),
-                        actual: Some(actual),
-                    });
-                }
-            },
+            Instruction::ReferenceAsNonNull => {
+                let reference = self.pop_non_null_reference()?;
+                self.operands.push(reference);
+            }
             Instruction::BranchOnNull(label) | Instruction::BranchOnNonNull(label) => {
-                let operand = self.pop_any()?;
-                let reference = match operand {
-                    OperandType::Known(ValueType::Reference(reference)) => Some(reference),
-                    OperandType::Unknown => None,
-                    OperandType::Known(actual) => {
-                        return self.error(ValidationErrorKind::TypeMismatch {
-                            expected: ValueType::Reference(ReferenceType::FUNC_REF),
-                            actual: Some(actual),
-                        });
-                    }
-                };
+                let reference = self.pop_non_null_reference()?;
                 let label_types = self.label_types(label.as_u32())?;
                 if matches!(instruction, Instruction::BranchOnNull(_)) {
                     self.pop_types(&label_types)?;
                     self.push_types(&label_types);
-                    if let Some(reference) = reference {
-                        self.push(ValueType::Reference(ReferenceType::new(
-                            false,
-                            reference.heap_type(),
-                        )));
-                    } else {
-                        self.operands.push(OperandType::Unknown);
-                    }
+                    self.operands.push(reference);
                 } else {
                     let Some((branch_reference, prefix)) = label_types.split_last() else {
                         return self.error(ValidationErrorKind::TypeMismatch {
-                            expected: ValueType::Reference(
-                                reference.unwrap_or(ReferenceType::FUNC_REF),
-                            ),
+                            expected: ValueType::Reference(ReferenceType::FUNC_REF),
                             actual: None,
                         });
                     };
-                    if let Some(reference) = reference {
-                        let required =
-                            ValueType::Reference(ReferenceType::new(false, reference.heap_type()));
-                        if !value_subtype(
-                            &self.module.types,
-                            &self.module.type_ids,
-                            required,
-                            *branch_reference,
-                        ) {
-                            return self.error(ValidationErrorKind::TypeMismatch {
-                                expected: *branch_reference,
-                                actual: Some(required),
-                            });
-                        }
-                    }
+                    self.check_operand(reference, *branch_reference)?;
                     self.pop_types(prefix)?;
                     self.push_types(prefix);
                 }
             }
-            Instruction::ReferenceTest(target) => {
+            Instruction::ReferenceTest(target) | Instruction::ReferenceCast(target) => {
                 self.validate_reference_type(*target)?;
-                self.pop_reference()?;
-                self.push(I32);
-            }
-            Instruction::ReferenceCast(target) => {
-                self.validate_reference_type(*target)?;
-                self.pop_reference()?;
-                self.push(ValueType::Reference(*target));
+                // Both types must belong to one heap hierarchy. Sibling types
+                // are valid even if the cast can only succeed on null.
+                let top = match target.heap_type() {
+                    HeapType::Concrete(index)
+                        if function_type_at(&self.module.types, index.as_u32()).is_some() =>
+                    {
+                        AbstractHeapType::Func
+                    }
+                    HeapType::Abstract(AbstractHeapType::Func | AbstractHeapType::NoFunc) => {
+                        AbstractHeapType::Func
+                    }
+                    HeapType::Abstract(AbstractHeapType::Extern | AbstractHeapType::NoExtern) => {
+                        AbstractHeapType::Extern
+                    }
+                    HeapType::Abstract(AbstractHeapType::Exn | AbstractHeapType::NoExn) => {
+                        AbstractHeapType::Exn
+                    }
+                    _ => AbstractHeapType::Any,
+                };
+                self.pop_expected(ValueType::Reference(ReferenceType::new(
+                    true,
+                    HeapType::Abstract(top),
+                )))?;
+                self.push(if matches!(instruction, Instruction::ReferenceTest(_)) {
+                    I32
+                } else {
+                    ValueType::Reference(*target)
+                });
             }
             Instruction::BranchOnCast {
                 label,
@@ -1784,7 +1761,10 @@ impl<'a> InstructionValidator<'a> {
                 self.pop_expected(nullable_concrete_reference(*type_index))?;
             }
             Instruction::ArrayLength => {
-                self.pop_reference()?;
+                self.pop_expected(ValueType::Reference(ReferenceType::new(
+                    true,
+                    HeapType::Abstract(AbstractHeapType::Array),
+                )))?;
                 self.push(I32);
             }
             Instruction::ArrayFill(type_index) => {
@@ -1906,18 +1886,10 @@ impl<'a> InstructionValidator<'a> {
                 I32,
             )?,
             Instruction::AnyConvertExtern => {
-                self.pop_expected(ValueType::Reference(ReferenceType::EXTERN_REF))?;
-                self.push(ValueType::Reference(ReferenceType::new(
-                    true,
-                    HeapType::Abstract(AbstractHeapType::Any),
-                )));
+                self.convert_reference(AbstractHeapType::Extern, AbstractHeapType::Any)?;
             }
             Instruction::ExternConvertAny => {
-                self.pop_expected(ValueType::Reference(ReferenceType::new(
-                    true,
-                    HeapType::Abstract(AbstractHeapType::Any),
-                )))?;
-                self.push(ValueType::Reference(ReferenceType::EXTERN_REF));
+                self.convert_reference(AbstractHeapType::Any, AbstractHeapType::Extern)?;
             }
             Instruction::I32Constant(_) => self.push(I32),
             Instruction::I64Constant(_) => self.push(I64),
@@ -1991,13 +1963,23 @@ impl<'a> InstructionValidator<'a> {
             {
                 OperandType::Known(left)
             }
-            (OperandType::Known(left), OperandType::Unknown)
-            | (OperandType::Unknown, OperandType::Known(left)) => OperandType::Known(left),
+            (OperandType::Known(value), OperandType::Unknown)
+            | (OperandType::Unknown, OperandType::Known(value))
+                if !matches!(value, ValueType::Reference(_)) =>
+            {
+                OperandType::Known(value)
+            }
             (OperandType::Unknown, OperandType::Unknown) => OperandType::Unknown,
             (OperandType::Known(expected), OperandType::Known(actual)) => {
                 return self.error(ValidationErrorKind::TypeMismatch {
                     expected,
                     actual: Some(actual),
+                });
+            }
+            _ => {
+                return self.error(ValidationErrorKind::TypeMismatch {
+                    expected: I32,
+                    actual: None,
                 });
             }
         };
@@ -2361,29 +2343,52 @@ impl<'a> InstructionValidator<'a> {
     }
 
     fn pop_expected(&mut self, expected: ValueType) -> Result<()> {
-        if let OperandType::Known(actual) = self.pop_any()? {
-            if !value_subtype(&self.module.types, &self.module.type_ids, actual, expected) {
-                return self.error(ValidationErrorKind::TypeMismatch {
-                    expected,
-                    actual: Some(actual),
-                });
-            }
-        }
-        Ok(())
+        let actual = self.pop_any()?;
+        self.check_operand(actual, expected)
     }
 
-    fn pop_reference(&mut self) -> Result<ReferenceType> {
+    fn check_operand(&self, operand: OperandType, expected: ValueType) -> Result<()> {
+        let actual = match operand {
+            OperandType::Known(actual) => {
+                if value_subtype(&self.module.types, &self.module.type_ids, actual, expected) {
+                    return Ok(());
+                }
+                Some(actual)
+            }
+            OperandType::BottomReference if !matches!(expected, ValueType::Reference(_)) => None,
+            OperandType::BottomReference | OperandType::Unknown => return Ok(()),
+        };
+        self.error(ValidationErrorKind::TypeMismatch { expected, actual })
+    }
+
+    // Pop a possibly nullable reference and refine it for a non-null path.
+    fn pop_non_null_reference(&mut self) -> Result<OperandType> {
         match self.pop_any()? {
-            OperandType::Known(ValueType::Reference(reference)) => Ok(reference),
-            OperandType::Unknown => Ok(ReferenceType::FUNC_REF),
+            OperandType::Known(ValueType::Reference(reference)) => Ok(OperandType::Known(
+                ValueType::Reference(ReferenceType::new(false, reference.heap_type())),
+            )),
+            OperandType::Unknown | OperandType::BottomReference => Ok(OperandType::BottomReference),
             OperandType::Known(actual) => self.error(ValidationErrorKind::TypeMismatch {
-                expected: ValueType::Reference(ReferenceType::new(
-                    true,
-                    HeapType::Abstract(AbstractHeapType::Any),
-                )),
+                expected: ValueType::Reference(ReferenceType::FUNC_REF),
                 actual: Some(actual),
             }),
         }
+    }
+
+    fn convert_reference(
+        &mut self,
+        source: AbstractHeapType,
+        target: AbstractHeapType,
+    ) -> Result<()> {
+        let expected = ValueType::Reference(ReferenceType::new(true, HeapType::Abstract(source)));
+        let actual = self.pop_any()?;
+        self.check_operand(actual, expected)?;
+        let nullable = matches!(actual, OperandType::Known(ValueType::Reference(reference)) if reference.is_nullable());
+        self.push(ValueType::Reference(ReferenceType::new(
+            nullable,
+            HeapType::Abstract(target),
+        )));
+        Ok(())
     }
 
     fn validate_reference_type(&self, reference: ReferenceType) -> Result<()> {
@@ -2435,19 +2440,7 @@ impl<'a> InstructionValidator<'a> {
         let mut values = Vec::with_capacity(types.len());
         for expected in types.iter().rev() {
             let actual = self.pop_any()?;
-            if let OperandType::Known(actual_type) = actual {
-                if !value_subtype(
-                    &self.module.types,
-                    &self.module.type_ids,
-                    actual_type,
-                    *expected,
-                ) {
-                    return self.error(ValidationErrorKind::TypeMismatch {
-                        expected: *expected,
-                        actual: Some(actual_type),
-                    });
-                }
-            }
+            self.check_operand(actual, *expected)?;
             values.push(actual);
         }
         values.reverse();
@@ -2637,7 +2630,9 @@ const fn storage_defaultable(storage: StorageType) -> bool {
 const fn storage_allows_data(storage: StorageType) -> bool {
     matches!(
         storage,
-        StorageType::I8 | StorageType::I16 | StorageType::Value(ValueType::Number(_))
+        StorageType::I8
+            | StorageType::I16
+            | StorageType::Value(ValueType::Number(_) | ValueType::Vector(_))
     )
 }
 
@@ -2799,7 +2794,8 @@ fn heap_subtype(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+// Core §3.4.13 restricts the instructions in a constant expression, but the
+// operand and result types follow the same rules as in a function body.
 fn validate_constant_expression(
     expression: &[Instruction],
     expected: ValueType,
@@ -2807,201 +2803,27 @@ fn validate_constant_expression(
     validation_context: ValidationContext,
     allowed_globals: usize,
 ) -> Result<()> {
-    let mut stack = Vec::new();
     for instruction in expression {
         match instruction {
-            Instruction::I32Constant(_) => stack.push(I32),
-            Instruction::I64Constant(_) => stack.push(I64),
-            Instruction::F32Constant(_) => stack.push(F32),
-            Instruction::F64Constant(_) => stack.push(F64),
-            Instruction::Vector {
+            Instruction::I32Constant(_)
+            | Instruction::I64Constant(_)
+            | Instruction::F32Constant(_)
+            | Instruction::F64Constant(_)
+            | Instruction::Vector {
                 opcode: 0x0c,
                 immediate: VectorImmediate::Bytes(_),
-            } => stack.push(V128),
-            Instruction::ReferenceNull(heap_type) => {
-                validate_value_type_in(
-                    ValueType::Reference(ReferenceType::new(true, *heap_type)),
-                    &context.types,
-                )
-                .map_err(|kind| ValidationError::new(validation_context.clone(), kind))?;
-                stack.push(ValueType::Reference(ReferenceType::new(true, *heap_type)));
             }
-            Instruction::ReferenceFunction(index) => {
-                require_index(
-                    context.functions.len(),
-                    index.as_u32(),
-                    IndexSpace::Function,
-                    validation_context.clone(),
-                )?;
-                if !context.declared_functions.contains(&index.as_u32()) {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                }
-                let type_index = context.function_type_indices[to_usize(index.as_u32())];
-                stack.push(ValueType::Reference(ReferenceType::new(
-                    false,
-                    HeapType::Concrete(type_index),
-                )));
-            }
-            Instruction::ExternConvertAny => {
-                let Some(ValueType::Reference(reference)) = stack.pop() else {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                };
-                if !heap_subtype(
-                    &context.types,
-                    &context.type_ids,
-                    reference.heap_type(),
-                    HeapType::Abstract(AbstractHeapType::Any),
-                ) {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                }
-                stack.push(ValueType::Reference(ReferenceType::new(
-                    reference.is_nullable(),
-                    HeapType::Abstract(AbstractHeapType::Extern),
-                )));
-            }
-            Instruction::ReferenceI31 => {
-                if stack.pop() != Some(I32) {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                }
-                stack.push(ValueType::Reference(ReferenceType::new(
-                    false,
-                    HeapType::Abstract(AbstractHeapType::I31),
-                )));
-            }
-            Instruction::StructNew(type_index) => {
-                let Some(SubType {
-                    composite_type: CompositeType::Struct(fields),
-                    ..
-                }) = context.types.get(to_usize(type_index.as_u32()))
-                else {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                };
-                for field in fields.iter().rev() {
-                    if stack.pop() != Some(storage_value_type(field.storage_type)) {
-                        return Err(ValidationError::new(
-                            validation_context,
-                            ValidationErrorKind::InvalidConstantExpression,
-                        ));
-                    }
-                }
-                stack.push(concrete_reference(*type_index));
-            }
-            Instruction::StructNewDefault(type_index) => {
-                let Some(SubType {
-                    composite_type: CompositeType::Struct(fields),
-                    ..
-                }) = context.types.get(to_usize(type_index.as_u32()))
-                else {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                };
-                if fields
-                    .iter()
-                    .any(|field| !storage_defaultable(field.storage_type))
-                {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                }
-                stack.push(concrete_reference(*type_index));
-            }
-            Instruction::ArrayNew(type_index) => {
-                let Some(SubType {
-                    composite_type: CompositeType::Array(field),
-                    ..
-                }) = context.types.get(to_usize(type_index.as_u32()))
-                else {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                };
-                if stack.pop() != Some(I32)
-                    || stack.pop() != Some(storage_value_type(field.storage_type))
-                {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                }
-                stack.push(concrete_reference(*type_index));
-            }
-            Instruction::ArrayNewDefault(type_index) => {
-                let Some(SubType {
-                    composite_type: CompositeType::Array(field),
-                    ..
-                }) = context.types.get(to_usize(type_index.as_u32()))
-                else {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                };
-                if !storage_defaultable(field.storage_type) || stack.pop() != Some(I32) {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                }
-                stack.push(concrete_reference(*type_index));
-            }
-            Instruction::ArrayNewFixed { type_index, length } => {
-                let Some(SubType {
-                    composite_type: CompositeType::Array(field),
-                    ..
-                }) = context.types.get(to_usize(type_index.as_u32()))
-                else {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                };
-                for _ in 0..*length {
-                    if stack.pop() != Some(storage_value_type(field.storage_type)) {
-                        return Err(ValidationError::new(
-                            validation_context,
-                            ValidationErrorKind::InvalidConstantExpression,
-                        ));
-                    }
-                }
-                stack.push(concrete_reference(*type_index));
-            }
-            Instruction::AnyConvertExtern => {
-                let Some(ValueType::Reference(reference)) = stack.pop() else {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                };
-                if reference.heap_type() != HeapType::Abstract(AbstractHeapType::Extern) {
-                    return Err(ValidationError::new(
-                        validation_context,
-                        ValidationErrorKind::InvalidConstantExpression,
-                    ));
-                }
-                stack.push(ValueType::Reference(ReferenceType::new(
-                    reference.is_nullable(),
-                    HeapType::Abstract(AbstractHeapType::Any),
-                )));
-            }
+            | Instruction::ReferenceNull(_)
+            | Instruction::ReferenceFunction(_)
+            | Instruction::ReferenceI31
+            | Instruction::StructNew(_)
+            | Instruction::StructNewDefault(_)
+            | Instruction::ArrayNew(_)
+            | Instruction::ArrayNewDefault(_)
+            | Instruction::ArrayNewFixed { .. }
+            | Instruction::AnyConvertExtern
+            | Instruction::ExternConvertAny => {}
+            Instruction::Simple(opcode) if matches!(opcode.byte(), 0x6a..=0x6c | 0x7c..=0x7e) => {}
             Instruction::GlobalGet(index) => {
                 let raw = index.as_u32();
                 let Some(global) = context.globals.get(to_usize(raw)) else {
@@ -3013,13 +2835,6 @@ fn validate_constant_expression(
                         ValidationErrorKind::InvalidConstantGlobal { index: raw },
                     ));
                 }
-                stack.push(global.value_type);
-            }
-            Instruction::Simple(opcode) if matches!(opcode.byte(), 0x6a..=0x6c) => {
-                constant_binary(&mut stack, I32, &validation_context)?;
-            }
-            Instruction::Simple(opcode) if matches!(opcode.byte(), 0x7c..=0x7e) => {
-                constant_binary(&mut stack, I64, &validation_context)?;
             }
             _ => {
                 return Err(ValidationError::new(
@@ -3029,33 +2844,13 @@ fn validate_constant_expression(
             }
         }
     }
-    if stack.len() != 1 || !value_subtype(&context.types, &context.type_ids, stack[0], expected) {
-        return Err(ValidationError::new(
-            validation_context,
-            ValidationErrorKind::TypeMismatch {
-                expected,
-                actual: stack.last().copied(),
-            },
-        ));
-    }
-    Ok(())
-}
-
-fn constant_binary(
-    stack: &mut Vec<ValueType>,
-    expected: ValueType,
-    context: &ValidationContext,
-) -> Result<()> {
-    let right = stack.pop();
-    let left = stack.pop();
-    if left != Some(expected) || right != Some(expected) {
-        return Err(ValidationError::new(
-            context.clone(),
-            ValidationErrorKind::InvalidConstantExpression,
-        ));
-    }
-    stack.push(expected);
-    Ok(())
+    let locals = LocalContext {
+        parameters: &[],
+        declarations: &[],
+    };
+    let mut validator = InstructionValidator::new(context, locals, &[expected], validation_context);
+    validator.validate_instructions(expression)?;
+    validator.finish_function()
 }
 
 fn validate_exports(module: &Module, context: &ModuleContext) -> Result<()> {

@@ -363,9 +363,13 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                store.allocate_gc(TypeIndex::new(0), vec![], GcKind::Array, slots, |_| panic!(
-                    "initializer must not run"
-                )),
+                store.allocate_gc(
+                    TypeIndex::new(0),
+                    Arc::default(),
+                    GcKind::Array,
+                    slots,
+                    |_| panic!("initializer must not run")
+                ),
                 Err(trap)
             );
         }
@@ -385,14 +389,20 @@ mod tests {
     fn initializer_errors_and_panics_refund_the_entire_reservation() {
         let mut store = Store::default();
         assert_eq!(
-            store.allocate_gc(TypeIndex::new(0), vec![], GcKind::Array, 2, |values| {
-                values.push(Value::I32(1));
-                Err(Trap::Unreachable)
-            }),
+            store.allocate_gc(
+                TypeIndex::new(0),
+                Arc::default(),
+                GcKind::Array,
+                2,
+                |values| {
+                    values.push(Value::I32(1));
+                    Err(Trap::Unreachable)
+                }
+            ),
             Err(Trap::Unreachable)
         );
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = store.allocate_gc(TypeIndex::new(0), vec![], GcKind::Array, 2, |_| {
+            let _ = store.allocate_gc(TypeIndex::new(0), Arc::default(), GcKind::Array, 2, |_| {
                 panic!("injected initializer panic")
             });
         }));
@@ -423,7 +433,10 @@ mod tests {
         let root = store
             .allocate_gc(
                 TypeIndex::new(0),
-                vec![TypeIndex::new(0); 3],
+                Arc::new(crate::value::GcType {
+                    supertypes: vec![TypeIndex::new(0); 3],
+                    ..Default::default()
+                }),
                 GcKind::Struct,
                 0,
                 |_| Ok(()),

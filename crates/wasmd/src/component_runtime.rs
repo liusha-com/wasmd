@@ -561,7 +561,7 @@ impl ComponentFunc {
             _ => return Err(resource_error("expected a component resource handle")),
         };
         self.resources
-            .host_payload(handle)?
+            .host_payload(handle, matches!(value, CanonicalValue::Borrow(_)))?
             .0
             .downcast::<T>()
             .map_err(|_| resource_error("component resource has the wrong host payload type"))
@@ -1449,7 +1449,30 @@ impl ComponentResourceTable {
         self.universe.export(object)
     }
 
-    fn host_payload(&self, handle: u32) -> Result<HostResourcePayload, ComponentExecutionError> {
+    fn host_payload(
+        &self,
+        handle: u32,
+        borrowed: bool,
+    ) -> Result<HostResourcePayload, ComponentExecutionError> {
+        // Direct host invocations can borrow the same owned transfer token many
+        // times. Guest transfers carry a scoped loan and are consumed once.
+        if borrowed {
+            let universe = self
+                .universe
+                .0
+                .lock()
+                .map_err(|_| resource_error("resource transfer registry lock is poisoned"))?;
+            if let Some(object) = universe
+                .transfers
+                .get(&handle)
+                .filter(|object| object.loan.is_none())
+            {
+                return object
+                    .host
+                    .clone()
+                    .ok_or_else(|| resource_error("resource has no host payload"));
+            }
+        }
         if self.universe.contains(handle)? {
             return self
                 .universe
@@ -1616,6 +1639,49 @@ impl ComponentHostContext {
         Ok(CanonicalValue::Own(token))
     }
 
+    /// Creates a typed owned handle for one element of a tuple returned directly
+    /// or in the success arm of a result, for example a TCP stream pair.
+    ///
+    /// # Errors
+    /// Returns an error if the selected element is not an owned resource.
+    pub fn new_owned_result_tuple_element<T>(
+        &self,
+        index: usize,
+        payload: Arc<T>,
+    ) -> Result<CanonicalValue, ComponentExecutionError>
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        let result = self
+            .function
+            .result
+            .ok_or_else(|| resource_error("host resource function has no result"))?;
+        let mut ty = convert_value_to_wit(result);
+        for _ in 0..100 {
+            let WitType::Id(id) = ty else { break };
+            match wit_definition(&self.types, id)? {
+                WitTypeDefinitionKind::Alias(inner)
+                | WitTypeDefinitionKind::Result {
+                    ok: Some(inner), ..
+                } => ty = *inner,
+                WitTypeDefinitionKind::Tuple(elements) => {
+                    let element = elements
+                        .get(index)
+                        .ok_or_else(|| resource_error("host tuple result index out of bounds"))?;
+                    let resource = direct_resource_type(&self.types, *element, true)?;
+                    let token = self
+                        .resources
+                        .new_host_transfer(resource, HostResourcePayload(payload))?;
+                    return Ok(CanonicalValue::Own(token));
+                }
+                _ => break,
+            }
+        }
+        Err(resource_error(
+            "host resource function does not return a tuple",
+        ))
+    }
+
     /// Resolves a borrowed or owned canonical handle to its typed host payload.
     pub fn resource<T>(&self, value: &CanonicalValue) -> Result<Arc<T>, ComponentExecutionError>
     where
@@ -1626,7 +1692,7 @@ impl ComponentHostContext {
             _ => return Err(resource_error("expected a component resource handle")),
         };
         self.resources
-            .host_payload(handle)?
+            .host_payload(handle, matches!(value, CanonicalValue::Borrow(_)))?
             .0
             .downcast::<T>()
             .map_err(|_| resource_error("component resource has the wrong host payload type"))
@@ -2971,6 +3037,7 @@ enum PendingStreamCopy {
 
 struct StreamSharedState {
     consumer: Option<host_streams::HostConsumer>,
+    producer: Option<host_streams::HostProducer>,
     pending_owner: std::sync::Weak<Mutex<WaitableSetInner>>,
     readable_dropped: bool,
     writable_dropped: bool,
@@ -3173,6 +3240,7 @@ impl ComponentStreamTable {
         let shared = Arc::new(StreamShared {
             state: Mutex::new(StreamSharedState {
                 consumer: None,
+                producer: None,
                 pending_owner: std::sync::Weak::new(),
                 readable_dropped: false,
                 writable_dropped: false,
@@ -3911,6 +3979,7 @@ impl ComponentWaitableSetTable {
 }
 
 fn take_waitable_event(
+    store: &mut Store,
     waitables: &ComponentWaitableSetTable,
     futures: &ComponentFutureTable,
     streams: &ComponentStreamTable,
@@ -3925,6 +3994,7 @@ fn take_waitable_event(
             } else {
                 3
             };
+            streams.progress_host_read(store, waitable)?;
             streams.take_ready(waitable)?.map(|payload| (code, payload))
         } else {
             let code = if futures.entry_any(waitable)?.kind == FutureEndKind::Readable {
@@ -5851,6 +5921,10 @@ impl InstantiationState {
                             streams
                                 .close_host_consumer(store, handle, ty)
                                 .map_err(component_host_trap)?;
+                        } else {
+                            streams
+                                .close_host_producer(store, handle, ty)
+                                .map_err(component_host_trap)?;
                         }
                         streams
                             .drop_end(handle, ty, kind)
@@ -5936,7 +6010,7 @@ impl InstantiationState {
                         ],
                         results: vec![core_value_type(CanonicalCoreType::I32)],
                     },
-                    move |_store, values| {
+                    move |store, values| {
                         let set = waitables
                             .resolve(expect_i32(values.first())?)
                             .map_err(component_host_trap)?;
@@ -5955,7 +6029,7 @@ impl InstantiationState {
                         }
                         drop(state);
                         if let Some((code, waitable, payload)) =
-                            take_waitable_event(&waitables, &futures, &streams, set)
+                            take_waitable_event(store, &waitables, &futures, &streams, set)
                                 .map_err(component_host_trap)?
                         {
                             store_waitable_event(
@@ -6032,7 +6106,7 @@ impl InstantiationState {
                                     .progress_subtasks(store)
                                     .map_err(component_host_trap)?;
                                 if let Some((code, waitable, payload)) =
-                                    take_waitable_event(&waitables, &futures, &streams, set)
+                                    take_waitable_event(store, &waitables, &futures, &streams, set)
                                         .map_err(component_host_trap)?
                                 {
                                     store_waitable_event(
@@ -7917,6 +7991,7 @@ fn drive_component_callback(
                     let signal = &callback.futures.signal;
                     let observed = signal.generation()?;
                     if let Some(event) = take_waitable_event(
+                        store,
                         &callback.waitables,
                         &callback.futures,
                         &callback.streams,

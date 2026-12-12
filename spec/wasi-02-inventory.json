@@ -25,6 +25,10 @@
     "wasi:random/insecure-seed",
     "wasi:http/types",
     "wasi:http/outgoing-handler",
+    "wasi:sockets/network",
+    "wasi:sockets/instance-network",
+    "wasi:sockets/ip-name-lookup",
+    "wasi:sockets/tcp-create-socket",
     "wasi:sockets/tcp",
     "wasi:sockets/udp"
   ],

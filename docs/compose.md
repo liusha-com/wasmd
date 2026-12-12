@@ -185,10 +185,84 @@ component without either field uses guest port 8080 on loopback. Local host
 processes can reach loopback listeners. Network membership controls WASI HTTP
 routing, without OS network namespaces or general TCP/UDP service discovery.
 
-Outgoing requests to external authorities require an explicit `allow_http`
-list. Services attached only to networks with `internal: true` cannot request
-external HTTP grants. Use `network_mode: none` for a command with no network
-access.
+### Persistent HTTP workers
+
+Use a Core module that exports `wasmd_http_handle` and set `ports` or
+`expose` to select HTTP execution. The [Rust HTTP bindings](../bindings/rust/wasmd-http/)
+generate this entry point for a `wasm32-wasip1` library.
+
+```yaml
+services:
+  api:
+    source: ./api.wasm
+    ports: ["127.0.0.1:8080:8080"]
+    lifecycle: persistent
+    workers: 2
+    queue_capacity: 16
+```
+
+| Service field | Default | Corresponding runtime flag |
+| --- | --- | --- |
+| `lifecycle` | `fresh` | `--lifecycle` accepts `fresh`, `pool`, `snapshot` or `persistent` |
+| `workers` | 1 | `--workers` accepts 1 through 256 |
+| `queue_capacity` | 16 | `--queue-capacity` accepts 1 through 65,536 pending requests |
+
+With `persistent`, a worker handles requests serially in one instance.
+The two workers above have separate memory and separate client pools.
+Any worker can receive any request. Keep user-specific state local to the
+request. Traps, exhausted fuel, execution timeouts and invalid responses
+discard that worker's instance. A full waiting queue returns HTTP 503.
+The default `fresh` policy creates a new instance per request. Legacy
+`_start` services and WASI HTTP components reject `persistent`.
+
+See the [jobs API manifest](../examples/mongodb-http/wasmd.yaml) for a
+database example. Allow enough time and fuel for initial authentication.
+The listener becomes ready before the first database connection. Check
+`/ping` on each worker to warm its pool and verify connectivity.
+
+### Outbound network permissions
+
+Grant each service only the destinations it needs. All lists default to
+empty. Compose passes each entry separately to the service's `wasmd run`
+process, before the guest arguments.
+
+| Service field | Value | Effect |
+| --- | --- | --- |
+| `allow_http` | List of authorities | External WASI HTTP requests |
+| `allow_tcp` | List of `HOST:PORT` strings | `--allow-tcp` for raw TCP and address lookup |
+| `allow_tls` | List of `HOST:PORT` strings | `--allow-tls` for verified TLS and address lookup |
+| `allow_dns` | List of hostnames | `--allow-dns` for address, TXT and MongoDB SRV queries |
+| `tls_ca` | One host path | `--tls-ca` replaces system roots with a PEM bundle. Requires `allow_tls` |
+
+For example, run the [MongoDB guest](../examples/mongodb-official/) against
+a TLS server using a private CA. Set the credentials in the parent environment
+or in the project's `.env` file.
+
+```yaml
+services:
+  probe:
+    source: ./wasmd-mongodb-official.wasm
+    allow_tls: ["${DB_HOST:-localhost}:27017"]
+    tls_ca: ./certs/ca.pem
+    environment:
+      MONGO_HOST: "${DB_HOST:-localhost}"
+      MONGO_USERNAME: "${MONGO_USERNAME}"
+      MONGO_PASSWORD: "${MONGO_PASSWORD}"
+```
+
+Relative CA paths use the directory containing the manifest, including when
+you select it with `-f`. The host reads the PEM file at startup. The guest
+needs no volume mount for it. Omit `tls_ca` to use system roots.
+
+For a local plaintext server, replace `allow_tls` with `allow_tcp`, remove
+`tls_ca` and set `MONGO_TLS: "false"` under `environment`. For a
+`mongodb+srv://` URI, use `allow_dns` for the seed name and `allow_tls`
+for every advertised node and port. Discovery alone grants no connection.
+
+`network_mode: none` and services attached only to `internal: true`
+networks reject outbound grants. Components can use `allow_tcp` for address
+lookup and TCP. Host TLS and independent DNS grants require a Core guest.
+See [guest networking](network.md) for the full permission model.
 
 ## Running a WASI HTTP service
 

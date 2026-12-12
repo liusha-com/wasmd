@@ -17,7 +17,7 @@ and added `proc_raise`; M14.8 adds the four socket calls, completing all 46 impo
 | process/environment/clock/random | `args_*`, `environ_*`, `clock_*`, `random_get`, `proc_exit`, `proc_raise`, `sched_yield`, `poll_oneoff` | none |
 | descriptor I/O and metadata | `fd_read`, `fd_write`, `fd_pread`, `fd_pwrite`, `fd_close`, `fd_renumber`, `fd_seek`, `fd_tell`, `fd_sync`, `fd_datasync`, `fd_advise`, `fd_allocate`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_fdstat_set_rights`, `fd_filestat_get`, `fd_filestat_set_size`, `fd_filestat_set_times`, `fd_readdir`, preopen metadata | none |
 | path operations | create/remove directory, open, rename, unlink, link, symlink, readlink, filestat get/set times | none |
-| sockets | `sock_accept`, `sock_recv`, `sock_send`, `sock_shutdown` over explicitly injected TCP descriptors | none |
+| sockets | `sock_accept`, `sock_recv`, `sock_send`, `sock_shutdown` over granted descriptors. [Wasmd extensions](network.md) add outbound TCP, TLS and DNS | none |
 
 Socket ABI registration does not grant network access. A default `WasiCtx` contains no
 socket descriptors, so missing fds return `BADF` and non-sockets return `NOTSOCK`.
@@ -260,8 +260,9 @@ negative-rights, hostile-memory, and cross-platform errno coverage, while the lo
 
 ## M14.8 explicit socket capabilities
 
-Preview 1 deliberately has no socket creation, bind, or connect call. Wasmd therefore
-does not expose ambient networking: the embedder must create a `TcpListener` or connected
+Standard Preview 1 has no socket creation, bind or connect call. The
+[`wasmd_net_v1` extension](network.md) supports outbound TCP, TLS and DNS
+under explicit grants. An embedder can also create a `TcpListener` or connected
 `TcpStream` and grant it at an explicit guest fd with `preopened_tcp_listener` or
 `preopened_tcp_stream`. Fine-grained grants use
 `preopened_tcp_*_with_permissions` and `WasiSocketPerms::{RECEIVE,SEND,ACCEPT,SHUTDOWN}`.

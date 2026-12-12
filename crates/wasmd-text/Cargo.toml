@@ -11,6 +11,7 @@ homepage.workspace = true
 wast.workspace = true
 wasmd-binary.workspace = true
 wasmd-types.workspace = true
+wasmparser.workspace = true
 
 [lints]
 workspace = true

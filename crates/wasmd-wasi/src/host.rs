@@ -1,3 +1,5 @@
+pub(crate) mod network;
+
 use crate::{
     AuditEvent, Descriptor, DescriptorEntry, StdioKind, WasiCtx, WasiDirPerms, WasiFilePerms,
     WasiSocketPerms, safe_relative,
@@ -7,9 +9,9 @@ use fs_set_times::{SetTimes, SystemTimeSpec};
 use std::{
     ffi::OsStr,
     io::{Read, Seek, SeekFrom, Write},
-    net::Shutdown,
     path::{Path, PathBuf},
     sync::Arc,
+    task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use wasmd_runtime::{Caller, Extern, FunctionHandle, Linker, MemoryHandle, Trap, Value};
@@ -22,16 +24,19 @@ const ERRNO_ACCES: u16 = 2;
 const ERRNO_AGAIN: u16 = 6;
 const ERRNO_BADF: u16 = 8;
 const ERRNO_CONNABORTED: u16 = 13;
+const ERRNO_CONNREFUSED: u16 = 14;
 const ERRNO_CONNRESET: u16 = 15;
 const ERRNO_EXIST: u16 = 20;
 const ERRNO_FAULT: u16 = 21;
 const ERRNO_FBIG: u16 = 22;
+const ERRNO_HOSTUNREACH: u16 = 23;
 const ERRNO_INVAL: u16 = 28;
 const ERRNO_IO: u16 = 29;
 const ERRNO_ISDIR: u16 = 31;
 const ERRNO_LOOP: u16 = 32;
 const ERRNO_INTR: u16 = 27;
 const ERRNO_NAMETOOLONG: u16 = 37;
+const ERRNO_NETUNREACH: u16 = 40;
 const ERRNO_NOENT: u16 = 44;
 const ERRNO_NOTDIR: u16 = 54;
 const ERRNO_NOTEMPTY: u16 = 55;
@@ -210,14 +215,6 @@ pub(super) fn add_to_linker(linker: &mut Linker, context: &Arc<WasiCtx>) {
     define_errno(
         linker,
         &context,
-        "fd_write",
-        &[I32, I32, I32, I32],
-        fd_write,
-    );
-    define_errno(linker, &context, "fd_read", &[I32, I32, I32, I32], fd_read);
-    define_errno(
-        linker,
-        &context,
         "fd_pread",
         &[I32, I32, I32, I64, I32],
         fd_pread,
@@ -229,7 +226,6 @@ pub(super) fn add_to_linker(linker: &mut Linker, context: &Arc<WasiCtx>) {
         &[I32, I32, I32, I64, I32],
         fd_pwrite,
     );
-    define_errno(linker, &context, "fd_close", &[I32], fd_close);
     define_errno(linker, &context, "fd_datasync", &[I32], fd_datasync);
     define_errno(
         linker,
@@ -381,41 +377,6 @@ pub(super) fn add_to_linker(linker: &mut Linker, context: &Arc<WasiCtx>) {
         "path_symlink",
         &[I32, I32, I32, I32, I32],
         path_symlink,
-    );
-    define_errno(
-        linker,
-        &context,
-        "poll_oneoff",
-        &[I32, I32, I32, I32],
-        poll_oneoff,
-    );
-    define_errno(
-        linker,
-        &context,
-        "sock_accept",
-        &[I32, I32, I32],
-        sock_accept,
-    );
-    define_errno(
-        linker,
-        &context,
-        "sock_recv",
-        &[I32, I32, I32, I32, I32, I32],
-        sock_recv,
-    );
-    define_errno(
-        linker,
-        &context,
-        "sock_send",
-        &[I32, I32, I32, I32, I32],
-        sock_send,
-    );
-    define_errno(
-        linker,
-        &context,
-        "sock_shutdown",
-        &[I32, I32],
-        sock_shutdown,
     );
     define_errno(linker, &context, "sched_yield", &[], |_, _, _| SUCCESS);
     let signal_context = context.clone();
@@ -893,22 +854,6 @@ fn fd_pwrite(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
     result.map_or_else(|errno| errno, |()| SUCCESS)
 }
 
-fn fd_close(context: &WasiCtx, _: &Caller, arguments: &[Value]) -> u16 {
-    let fd = i32_arg(arguments, 0);
-    let result = context
-        .state
-        .lock()
-        .map_err(|_| ERRNO_IO)
-        .and_then(|mut state| match state.descriptors.get(&fd) {
-            Some(_) => {
-                state.descriptors.remove(&fd);
-                Ok(())
-            }
-            None => Err(ERRNO_BADF),
-        });
-    result.map_or_else(|errno| errno, |()| SUCCESS)
-}
-
 fn fd_renumber(context: &WasiCtx, _: &Caller, arguments: &[Value]) -> u16 {
     let from = i32_arg(arguments, 0);
     let to = i32_arg(arguments, 1);
@@ -1156,14 +1101,12 @@ fn fd_fdstat_set_flags(context: &WasiCtx, _: &Caller, arguments: &[Value]) -> u1
             if entry.rights_base & RIGHT_FD_FDSTAT_SET_FLAGS == 0 {
                 return Err(ERRNO_NOTCAPABLE);
             }
-            match &entry.resource {
-                Descriptor::TcpListener(listener) => listener
-                    .set_nonblocking(flags & FDFLAG_NONBLOCK != 0)
-                    .map_err(socket_errno)?,
-                Descriptor::TcpStream(stream) => stream
-                    .set_nonblocking(flags & FDFLAG_NONBLOCK != 0)
-                    .map_err(socket_errno)?,
-                _ => {}
+            if matches!(
+                entry.resource,
+                Descriptor::TcpListener(_) | Descriptor::TcpStream(_)
+            ) && flags & !FDFLAG_NONBLOCK != 0
+            {
+                return Err(ERRNO_INVAL);
             }
             entry.fd_flags = flags;
             Ok(())
@@ -2029,326 +1972,137 @@ fn metadata_identity(metadata: &Metadata) -> u64 {
 }
 
 #[allow(clippy::too_many_lines)]
-fn sock_accept(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
-    let fd = i32_arg(arguments, 0);
-    let result = (|| {
-        let flags = u16::try_from(i32_arg(arguments, 1)).map_err(|_| ERRNO_INVAL)?;
-        if flags & !FDFLAGS_ALL != 0 {
-            return Err(ERRNO_INVAL);
-        }
-        let memory = memory(caller)?;
-        let result_fd_pointer = i32_arg(arguments, 2);
-        read_bytes(&memory, result_fd_pointer, 4, 4)?;
-        let (listener, accepted_rights) = {
-            let state = context.state.lock().map_err(|_| ERRNO_IO)?;
-            let entry = state.descriptors.get(&fd).ok_or(ERRNO_BADF)?;
-            let Descriptor::TcpListener(listener) = &entry.resource else {
-                return Err(ERRNO_NOTSOCK);
-            };
-            if entry.rights_base & RIGHT_SOCK_ACCEPT == 0 {
-                return Err(ERRNO_NOTCAPABLE);
-            }
-            (
-                listener.try_clone().map_err(socket_errno)?,
-                entry.rights_inheriting,
-            )
-        };
-        let (stream, _) = listener.accept().map_err(socket_errno)?;
-        stream
-            .set_nonblocking(flags & FDFLAG_NONBLOCK != 0)
-            .map_err(socket_errno)?;
-        let mut state = context.state.lock().map_err(|_| ERRNO_IO)?;
-        let open_files = state
-            .descriptors
-            .values()
-            .filter(|entry| !matches!(entry.resource, Descriptor::Stdio(_)))
-            .count();
-        if open_files >= context.limits.max_open_files {
-            return Err(ERRNO_NOTSUP);
-        }
-        let accepted_fd = state.next_fd;
-        state.next_fd = state.next_fd.checked_add(1).ok_or(ERRNO_NOTSUP)?;
-        let descriptor = DescriptorEntry {
-            resource: Descriptor::TcpStream(stream),
-            rights_base: accepted_rights,
-            rights_inheriting: 0,
-            fd_flags: flags,
-        };
-        state.descriptors.insert(accepted_fd, descriptor);
-        drop(state);
-        write_u32(&memory, result_fd_pointer, accepted_fd)
-    })();
-    let errno = result.as_ref().err().copied().unwrap_or(SUCCESS);
-    audit(context, "sock_accept", None, errno);
-    result.map_or_else(|errno| errno, |()| SUCCESS)
-}
+async fn poll_oneoff(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> Result<(), u16> {
+    let memory = memory(caller)?;
+    let count = usize::try_from(i32_arg(arguments, 2)).map_err(|_| ERRNO_INVAL)?;
+    if count == 0 || count > 1024 {
+        return Err(ERRNO_INVAL);
+    }
+    let input_length = count.checked_mul(48).ok_or(ERRNO_FAULT)?;
+    let output_length = count.checked_mul(32).ok_or(ERRNO_FAULT)?;
+    let subscriptions = read_bytes(
+        &memory,
+        i32_arg(arguments, 0),
+        u32::try_from(input_length).map_err(|_| ERRNO_FAULT)?,
+        input_length,
+    )?;
+    let _ = read_bytes(
+        &memory,
+        i32_arg(arguments, 1),
+        u32::try_from(output_length).map_err(|_| ERRNO_FAULT)?,
+        output_length,
+    )?;
+    let _ = read_bytes(&memory, i32_arg(arguments, 3), 4, 4)?;
 
-fn sock_recv(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
-    const RECV_PEEK: u16 = 1;
-    const RECV_WAITALL: u16 = 2;
-    let fd = i32_arg(arguments, 0);
-    let result = (|| {
-        let flags = u16::try_from(i32_arg(arguments, 3)).map_err(|_| ERRNO_INVAL)?;
-        if flags & !(RECV_PEEK | RECV_WAITALL) != 0 {
-            return Err(ERRNO_INVAL);
-        }
-        let memory = memory(caller)?;
-        let iovecs = read_iovecs(&memory, i32_arg(arguments, 1), i32_arg(arguments, 2), 1024)?;
-        read_bytes(&memory, i32_arg(arguments, 4), 4, 4)?;
-        read_bytes(&memory, i32_arg(arguments, 5), 2, 2)?;
-        let mut capacity = 0_usize;
-        for (pointer, length) in &iovecs {
-            read_bytes(&memory, *pointer, *length, context.limits.max_io_bytes)?;
-            capacity = capacity
-                .checked_add(usize::try_from(*length).map_err(|_| ERRNO_INVAL)?)
-                .filter(|total| *total <= context.limits.max_io_bytes)
-                .ok_or(ERRNO_INVAL)?;
-        }
-        let mut stream = {
-            let state = context.state.lock().map_err(|_| ERRNO_IO)?;
-            let entry = state.descriptors.get(&fd).ok_or(ERRNO_BADF)?;
-            let Descriptor::TcpStream(stream) = &entry.resource else {
-                return Err(ERRNO_NOTSOCK);
-            };
-            if entry.rights_base & RIGHT_FD_READ == 0 {
-                return Err(ERRNO_NOTCAPABLE);
+    let mut ready = Vec::with_capacity(count);
+    let mut pending_clocks = Vec::new();
+    let mut pending_fds = Vec::new();
+    for index in 0..count {
+        let start = index.checked_mul(48).ok_or(ERRNO_FAULT)?;
+        let subscription = &subscriptions[start..start + 48];
+        let userdata = u64::from_le_bytes(subscription[0..8].try_into().map_err(|_| ERRNO_FAULT)?);
+        let event_type = subscription[8];
+        match event_type {
+            0 => {
+                let clock_id =
+                    u32::from_le_bytes(subscription[16..20].try_into().map_err(|_| ERRNO_FAULT)?);
+                let timeout =
+                    u64::from_le_bytes(subscription[24..32].try_into().map_err(|_| ERRNO_FAULT)?);
+                let flags =
+                    u16::from_le_bytes(subscription[40..42].try_into().map_err(|_| ERRNO_FAULT)?);
+                let now = match clock_now_nanos(context, clock_id) {
+                    Ok(now) if flags & !1 == 0 => now,
+                    Ok(_) => {
+                        ready.push((index, poll_event(userdata, ERRNO_INVAL, 0, 0, 0)));
+                        continue;
+                    }
+                    Err(errno) => {
+                        ready.push((index, poll_event(userdata, errno, 0, 0, 0)));
+                        continue;
+                    }
+                };
+                let wait_nanos = if flags & 1 != 0 {
+                    timeout.saturating_sub(now)
+                } else {
+                    timeout
+                };
+                let wait = if context.deterministic_clock_nanos.is_some() {
+                    Duration::ZERO
+                } else {
+                    Duration::from_nanos(wait_nanos)
+                };
+                if wait > context.limits.max_poll_duration {
+                    ready.push((index, poll_event(userdata, ERRNO_INVAL, 0, 0, 0)));
+                } else if wait.is_zero() {
+                    ready.push((index, poll_event(userdata, SUCCESS, 0, 0, 0)));
+                } else {
+                    pending_clocks.push((index, userdata, wait));
+                }
             }
-            stream.try_clone().map_err(socket_errno)?
-        };
-        let mut bytes = vec![0_u8; capacity];
-        let received = if capacity == 0 {
-            0
-        } else if flags & RECV_PEEK != 0 {
-            stream.peek(&mut bytes).map_err(socket_errno)?
-        } else if flags & RECV_WAITALL != 0 {
-            read_socket_waitall(&mut stream, &mut bytes)?
-        } else {
-            stream.read(&mut bytes).map_err(socket_errno)?
-        };
-        let mut source = 0_usize;
-        for (pointer, length) in iovecs {
-            let count = usize::try_from(length)
-                .map_err(|_| ERRNO_INVAL)?
-                .min(received.saturating_sub(source));
-            write_bytes(&memory, pointer, &bytes[source..source + count])?;
-            source += count;
-            if source == received {
-                break;
+            1 | 2 => {
+                let fd =
+                    u32::from_le_bytes(subscription[16..20].try_into().map_err(|_| ERRNO_FAULT)?);
+                pending_fds.push((index, userdata, fd, event_type));
             }
-        }
-        write_u32(
-            &memory,
-            i32_arg(arguments, 4),
-            u32::try_from(received).map_err(|_| ERRNO_INVAL)?,
-        )?;
-        write_bytes(&memory, i32_arg(arguments, 5), &0_u16.to_le_bytes())
-    })();
-    let errno = result.as_ref().err().copied().unwrap_or(SUCCESS);
-    audit(context, "sock_recv", None, errno);
-    result.map_or_else(|errno| errno, |()| SUCCESS)
-}
-
-fn read_socket_waitall(stream: &mut std::net::TcpStream, bytes: &mut [u8]) -> Result<usize, u16> {
-    let mut received = 0;
-    while received < bytes.len() {
-        match stream.read(&mut bytes[received..]) {
-            Ok(0) => break,
-            Ok(count) => received += count,
-            Err(_) if received != 0 => break,
-            Err(error) => return Err(socket_errno(error)),
+            _ => return Err(ERRNO_INVAL),
         }
     }
-    Ok(received)
-}
 
-fn sock_send(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
-    let fd = i32_arg(arguments, 0);
-    let result = (|| {
-        if i32_arg(arguments, 3) != 0 {
-            return Err(ERRNO_INVAL);
-        }
-        let memory = memory(caller)?;
-        let iovecs = read_iovecs(&memory, i32_arg(arguments, 1), i32_arg(arguments, 2), 1024)?;
-        read_bytes(&memory, i32_arg(arguments, 4), 4, 4)?;
-        let mut bytes = Vec::new();
-        for (pointer, length) in iovecs {
-            let remaining = context.limits.max_io_bytes.saturating_sub(bytes.len());
-            let chunk = read_bytes(&memory, pointer, length, remaining)?;
-            bytes.extend_from_slice(&chunk);
-        }
-        let mut stream = {
-            let state = context.state.lock().map_err(|_| ERRNO_IO)?;
-            let entry = state.descriptors.get(&fd).ok_or(ERRNO_BADF)?;
-            let Descriptor::TcpStream(stream) = &entry.resource else {
-                return Err(ERRNO_NOTSOCK);
-            };
-            if entry.rights_base & RIGHT_FD_WRITE == 0 {
-                return Err(ERRNO_NOTCAPABLE);
-            }
-            stream.try_clone().map_err(socket_errno)?
-        };
-        let sent = stream.write(&bytes).map_err(socket_errno)?;
-        write_u32(
-            &memory,
-            i32_arg(arguments, 4),
-            u32::try_from(sent).map_err(|_| ERRNO_INVAL)?,
-        )
-    })();
-    let errno = result.as_ref().err().copied().unwrap_or(SUCCESS);
-    audit(context, "sock_send", None, errno);
-    result.map_or_else(|errno| errno, |()| SUCCESS)
-}
-
-fn sock_shutdown(context: &WasiCtx, _: &Caller, arguments: &[Value]) -> u16 {
-    let fd = i32_arg(arguments, 0);
-    let result = (|| {
-        let how = match i32_arg(arguments, 1) {
-            1 => Shutdown::Read,
-            2 => Shutdown::Write,
-            3 => Shutdown::Both,
-            _ => return Err(ERRNO_INVAL),
-        };
-        let stream = {
-            let state = context.state.lock().map_err(|_| ERRNO_IO)?;
-            let entry = state.descriptors.get(&fd).ok_or(ERRNO_BADF)?;
-            let Descriptor::TcpStream(stream) = &entry.resource else {
-                return Err(ERRNO_NOTSOCK);
-            };
-            if entry.rights_base & RIGHT_SOCK_SHUTDOWN == 0 {
-                return Err(ERRNO_NOTCAPABLE);
-            }
-            stream.try_clone().map_err(socket_errno)?
-        };
-        stream.shutdown(how).map_err(socket_errno)
-    })();
-    let errno = result.as_ref().err().copied().unwrap_or(SUCCESS);
-    audit(context, "sock_shutdown", None, errno);
-    result.map_or_else(|errno| errno, |()| SUCCESS)
-}
-
-#[allow(clippy::too_many_lines)]
-fn poll_oneoff(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
-    let result = (|| {
-        let memory = memory(caller)?;
-        let count = usize::try_from(i32_arg(arguments, 2)).map_err(|_| ERRNO_INVAL)?;
-        if count == 0 || count > 1024 {
-            return Err(ERRNO_INVAL);
-        }
-        let input_length = count.checked_mul(48).ok_or(ERRNO_FAULT)?;
-        let output_length = count.checked_mul(32).ok_or(ERRNO_FAULT)?;
-        let subscriptions = read_bytes(
-            &memory,
-            i32_arg(arguments, 0),
-            u32::try_from(input_length).map_err(|_| ERRNO_FAULT)?,
-            input_length,
-        )?;
-        let _ = read_bytes(
-            &memory,
-            i32_arg(arguments, 1),
-            u32::try_from(output_length).map_err(|_| ERRNO_FAULT)?,
-            output_length,
-        )?;
-        let _ = read_bytes(&memory, i32_arg(arguments, 3), 4, 4)?;
-
-        let mut ready = Vec::with_capacity(count);
-        let mut pending_clocks = Vec::new();
-        for index in 0..count {
-            let start = index.checked_mul(48).ok_or(ERRNO_FAULT)?;
-            let subscription = &subscriptions[start..start + 48];
-            let userdata =
-                u64::from_le_bytes(subscription[0..8].try_into().map_err(|_| ERRNO_FAULT)?);
-            let event_type = subscription[8];
-            match event_type {
-                0 => {
-                    let clock_id = u32::from_le_bytes(
-                        subscription[16..20].try_into().map_err(|_| ERRNO_FAULT)?,
-                    );
-                    let timeout = u64::from_le_bytes(
-                        subscription[24..32].try_into().map_err(|_| ERRNO_FAULT)?,
-                    );
-                    let flags = u16::from_le_bytes(
-                        subscription[40..42].try_into().map_err(|_| ERRNO_FAULT)?,
-                    );
-                    let now = match clock_now_nanos(context, clock_id) {
-                        Ok(now) if flags & !1 == 0 => now,
-                        Ok(_) => {
-                            ready.push((index, poll_event(userdata, ERRNO_INVAL, 0, 0, 0)));
-                            continue;
-                        }
-                        Err(errno) => {
-                            ready.push((index, poll_event(userdata, errno, 0, 0, 0)));
-                            continue;
-                        }
-                    };
-                    let wait_nanos = if flags & 1 != 0 {
-                        timeout.saturating_sub(now)
-                    } else {
-                        timeout
-                    };
-                    let wait = if context.deterministic_clock_nanos.is_some() {
-                        Duration::ZERO
-                    } else {
-                        Duration::from_nanos(wait_nanos)
-                    };
-                    if wait > context.limits.max_poll_duration {
-                        ready.push((index, poll_event(userdata, ERRNO_INVAL, 0, 0, 0)));
-                    } else if wait.is_zero() {
-                        ready.push((index, poll_event(userdata, SUCCESS, 0, 0, 0)));
-                    } else {
-                        pending_clocks.push((index, userdata, wait));
-                    }
-                }
-                1 | 2 => {
-                    let fd = u32::from_le_bytes(
-                        subscription[16..20].try_into().map_err(|_| ERRNO_FAULT)?,
-                    );
-                    let (errno, nbytes, flags) = fd_poll_result(context, fd, event_type);
-                    ready.push((
-                        index,
-                        poll_event(userdata, errno, event_type, nbytes, flags),
-                    ));
-                }
-                _ => return Err(ERRNO_INVAL),
+    let wait = pending_clocks
+        .iter()
+        .map(|(_, _, wait)| *wait)
+        .min()
+        .unwrap_or(context.limits.max_poll_duration);
+    let started = std::time::Instant::now();
+    let mut deadline = std::pin::pin!(tokio::time::sleep(wait));
+    std::future::poll_fn(|cx| {
+        for &(index, userdata, fd, event_type) in &pending_fds {
+            if let Poll::Ready((errno, nbytes, flags)) = fd_poll_result(context, fd, event_type, cx)
+            {
+                ready.push((
+                    index,
+                    poll_event(userdata, errno, event_type, nbytes, flags),
+                ));
             }
         }
-
-        if ready.is_empty() {
-            let wait = pending_clocks
-                .iter()
-                .map(|(_, _, wait)| *wait)
-                .min()
-                .ok_or(ERRNO_INVAL)?;
-            let started = std::time::Instant::now();
-            std::thread::sleep(wait);
-            let elapsed = started.elapsed();
-            for (index, userdata, deadline) in pending_clocks {
-                if deadline <= elapsed {
-                    ready.push((index, poll_event(userdata, SUCCESS, 0, 0, 0)));
-                }
-            }
+        if !ready.is_empty() || deadline.as_mut().poll(cx).is_ready() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
-
-        ready.sort_by_key(|(index, _)| *index);
-        for (output_index, (_, event)) in ready.iter().enumerate() {
-            let destination = i32_arg(arguments, 1)
-                .checked_add(
-                    u32::try_from(output_index)
-                        .map_err(|_| ERRNO_FAULT)?
-                        .checked_mul(32)
-                        .ok_or(ERRNO_FAULT)?,
-                )
-                .ok_or(ERRNO_FAULT)?;
-            write_bytes(&memory, destination, event)?;
+    })
+    .await;
+    let elapsed = if ready.is_empty() {
+        started.elapsed().max(wait)
+    } else {
+        started.elapsed()
+    };
+    for (index, userdata, interval) in pending_clocks {
+        if interval <= elapsed {
+            ready.push((index, poll_event(userdata, SUCCESS, 0, 0, 0)));
         }
-        write_u32(
-            &memory,
-            i32_arg(arguments, 3),
-            u32::try_from(ready.len()).map_err(|_| ERRNO_INVAL)?,
-        )
-    })();
-    let errno = result.as_ref().err().copied().unwrap_or(SUCCESS);
-    audit(context, "poll_oneoff", None, errno);
-    result.map_or_else(|errno| errno, |()| SUCCESS)
+    }
+    if ready.is_empty() {
+        return Err(ERRNO_TIMEDOUT);
+    }
+
+    ready.sort_by_key(|(index, _)| *index);
+    for (output_index, (_, event)) in ready.iter().enumerate() {
+        let destination = i32_arg(arguments, 1)
+            .checked_add(
+                u32::try_from(output_index)
+                    .map_err(|_| ERRNO_FAULT)?
+                    .checked_mul(32)
+                    .ok_or(ERRNO_FAULT)?,
+            )
+            .ok_or(ERRNO_FAULT)?;
+        write_bytes(&memory, destination, event)?;
+    }
+    write_u32(
+        &memory,
+        i32_arg(arguments, 3),
+        u32::try_from(ready.len()).map_err(|_| ERRNO_INVAL)?,
+    )
 }
 
 fn poll_event(userdata: u64, errno: u16, event_type: u8, nbytes: u64, flags: u16) -> [u8; 32] {
@@ -2361,23 +2115,30 @@ fn poll_event(userdata: u64, errno: u16, event_type: u8, nbytes: u64, flags: u16
     event
 }
 
-fn fd_poll_result(context: &WasiCtx, fd: u32, event_type: u8) -> (u16, u64, u16) {
+fn fd_poll_result(
+    context: &WasiCtx,
+    fd: u32,
+    event_type: u8,
+    cx: &mut Context<'_>,
+) -> Poll<(u16, u64, u16)> {
     let Ok(mut state) = context.state.lock() else {
-        return (ERRNO_IO, 0, 0);
+        return Poll::Ready((ERRNO_IO, 0, 0));
     };
     let Some(entry) = state.descriptors.get_mut(&fd) else {
-        return (ERRNO_BADF, 0, 0);
+        return Poll::Ready((ERRNO_BADF, 0, 0));
     };
     let required_rights = RIGHT_POLL_FD_READWRITE
-        | if event_type == 1 {
-            RIGHT_FD_READ
-        } else {
-            RIGHT_FD_WRITE
+        | match (event_type, &entry.resource) {
+            (1, Descriptor::TcpListener(_)) => RIGHT_SOCK_ACCEPT,
+            (1, _) => RIGHT_FD_READ,
+            _ => RIGHT_FD_WRITE,
         };
     if entry.rights_base & required_rights != required_rights {
-        return (ERRNO_NOTCAPABLE, 0, 0);
+        return Poll::Ready((ERRNO_NOTCAPABLE, 0, 0));
     }
-    match (event_type, &mut entry.resource) {
+    Poll::Ready(match (event_type, &mut entry.resource) {
+        (1, Descriptor::TcpListener(listener)) => return listener.poll_ready(cx),
+        (_, Descriptor::TcpStream(stream)) => return stream.poll_ready(cx, event_type),
         (1, Descriptor::File(file)) => {
             let result = file.metadata().and_then(|metadata| {
                 file.stream_position()
@@ -2393,7 +2154,7 @@ fn fd_poll_result(context: &WasiCtx, fd: u32, event_type: u8) -> (u16, u64, u16)
             (SUCCESS, 0, 0)
         }
         _ => (ERRNO_BADF, 0, 0),
-    }
+    })
 }
 
 fn audit(context: &WasiCtx, operation: &'static str, path: Option<String>, errno: u16) {
@@ -2445,6 +2206,9 @@ fn socket_errno(error: std::io::Error) -> u16 {
     match error.kind() {
         std::io::ErrorKind::WouldBlock => ERRNO_AGAIN,
         std::io::ErrorKind::ConnectionAborted => ERRNO_CONNABORTED,
+        std::io::ErrorKind::ConnectionRefused => ERRNO_CONNREFUSED,
+        std::io::ErrorKind::HostUnreachable => ERRNO_HOSTUNREACH,
+        std::io::ErrorKind::NetworkUnreachable => ERRNO_NETUNREACH,
         std::io::ErrorKind::ConnectionReset => ERRNO_CONNRESET,
         std::io::ErrorKind::Interrupted => ERRNO_INTR,
         std::io::ErrorKind::NotConnected => ERRNO_NOTCONN,

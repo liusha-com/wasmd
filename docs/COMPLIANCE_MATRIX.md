@@ -1,6 +1,9 @@
 # WebAssembly Core 3.0 Conformance Matrix
 
-The specification baseline is `WebAssembly/spec@fc209c5ed8afc4dfeb9252024d217da3376c7a6f`. `spec/baseline.json` also locks path and content digests for 258 WAST files.
+The December 11, 2026 edition of [Core 3.0](https://webassembly.github.io/spec/core/)
+is tested against [WebAssembly/spec at c92c47a](https://github.com/WebAssembly/spec/tree/c92c47aa986f7e88a1bf355a17aaeeaa401f23ca/test/core).
+[`spec/baseline.json`](../spec/baseline.json) pins the full commit, file and directive
+counts, and SHA-256 digests of the paths and contents.
 
 | Specification area | Primary implementation | Primary acceptance | Status |
 |---|---|---|---|
@@ -11,11 +14,43 @@ The specification baseline is `WebAssembly/spec@fc209c5ed8afc4dfeb9252024d217da3
 | SIMD and Relaxed SIMD | runtime portable scalar backend | SIMD/relaxed-SIMD complete opcode matrix | Passed |
 | memory64, multi-memory, tail calls, exceptions | binary/validation/runtime | proposal Core suites | Passed |
 | GC, recursive types, function references | types/validation/runtime | GC/function-references Core suites | Passed |
-| WAT and WAST directives | `wasmd-text`, `wasmd-spec-test` | 258 files, 65,294 directives | Passed: zero failures, zero skips |
+| WAT and WAST directives | `wasmd-text`, `wasmd-spec-test` | 260 files, 65,535 directives | Passed on both backends |
 
 WASI Preview 1 and planned Wasm-native ecosystem specifications are excluded from Core conformance percentages. Core 3.0 release decisions require complete run reports for the locked suite; sampled unit tests are not a substitute.
 
-M19.5 ran the complete Core suite on Windows x86_64 with the interpreter and optional Cranelift hybrid backend.
+## December 2026 verification
+
+On Ubuntu 24.04 x86_64 under WSL 2 with Rust 1.85.1, the interpreter and
+Cranelift hybrid backend each passed all 65,535 directives. Both reports
+recorded zero failures, skips, disputes and deferrals. Cranelift used
+interpreter fallback. Its compilation counts were 2,449 native, 274 hybrid
+and 6,195 interpreted functions.
+
+The new cases exercise mixed-width memory copies, exception references,
+GC aggregate initialization, cross-module imports, tail calls and relaxed
+SIMD arithmetic. The runner now checks the execution trap category and
+separates linking failures from start-function traps.
+
+The Core binary version, feature bits and public engine configuration are
+unchanged. Portable caches store the Wasm bytes and revalidate them at load
+time. Validation now rejects unrelated reference hierarchies and multiple
+supertypes, including in previously cached modules.
+
+To reproduce the run, set `SPEC` to a checkout of the pinned commit.
+
+```sh
+bash scripts/check-spec.sh --spec-root "$SPEC"
+for backend in interpreter cranelift; do
+  report="target/core-$backend.md"
+  cargo run --locked -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- \
+    "$SPEC/test/core" "$report" "$backend" core
+  python3 scripts/check-core-report.py "$report"
+done
+```
+
+## Historical baseline
+
+M19.5 ran the August baseline (`fc209c5ed8afc4dfeb9252024d217da3376c7a6f`, 258 files) on Windows x86_64 with the interpreter and optional Cranelift hybrid backend.
 Both produced 65,294 passed and zero failed/skipped. Native-backend compilation-event coverage was 2,442 fully native,
 269 hybrid, and 6,127 interpreted functions. This is not dynamic execution coverage or a claim that every Core
 instruction has native lowering. Cross-platform CI awaits remote results; see [M19 acceptance](M19_CRANELIFT_BACKEND.md).
@@ -58,4 +93,4 @@ or service-limit categories requires updating the inventory, Rust constants, tes
 | Cooperative guest threads | M17.8 checkpoint | deep-stack switch/resume, isolated contexts, shared outcomes, rotating ready queue | Limited scheduling implemented; general admission and implicit-thread promotion boundaries remain pending |
 | Resource loans and poisoning | M17.8 checkpoint | cross-task borrow/drop, loan retention through post-return, trap poisoning | Relevant regressions passed; not acceptance of all cancellation/partial-failure paths |
 | WASI 0.3 stdio/filesystem streams | M17.8 | canonical stream/future tuples, multi-batch output, retained descriptors, denied/quota cases | Passed; reads use bounded snapshots and append uses OS append handles |
-| WASI 0.3 sockets | M17.8 capability profile | TCP/UDP constructors and DNS return typed access-denied errors | Passed: the current host profile explicitly grants no network capabilities |
+| WASI 0.2 and 0.3 sockets | [Network grants](network.md) | Outbound TCP, address lookup, streams and denied destinations | Loopback tests cover endpoint isolation, asynchronous receive and EOF. UDP and listeners remain unavailable. |

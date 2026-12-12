@@ -1028,6 +1028,40 @@ fn bind_command(arguments: &[OsString]) -> Result<String, CliError> {
     .to_string())
 }
 
+struct CommandDeadline {
+    completed: mpsc::Sender<()>,
+    timer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CommandDeadline {
+    fn start(engine: &Engine, store: &mut wasmd::Store, milliseconds: u64) -> Self {
+        store.set_epoch_deadline(1);
+        let (completed, receiver) = mpsc::channel();
+        let engine = engine.clone();
+        let timer = std::thread::spawn(move || {
+            if matches!(
+                receiver.recv_timeout(Duration::from_millis(milliseconds)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                let _ = engine.increment_epoch();
+            }
+        });
+        Self {
+            completed,
+            timer: Some(timer),
+        }
+    }
+}
+
+impl Drop for CommandDeadline {
+    fn drop(&mut self) {
+        let _ = self.completed.send(());
+        if let Some(timer) = self.timer.take() {
+            let _ = timer.join();
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_command(options: launch::Options) -> Result<String, CliError> {
     let runtime = options.runtime(false);
@@ -1036,6 +1070,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
         arguments: wasi_arguments,
         environment: wasi_environment,
         mounts: mut preopens,
+        network,
         fuel,
         timeout_ms,
         invoke,
@@ -1156,6 +1191,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                 for argument in &wasi_arguments {
                     builder = builder.argument(argument);
                 }
+                builder = network.component(builder)?;
                 for (key, value) in &wasi_environment {
                     builder = builder.environment(key, value);
                 }
@@ -1189,6 +1225,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                 wasi_context.as_ref(),
                 wasi_02,
                 wasi_03,
+                network.asynchronous,
             );
         }
         let invoke = invoke.unwrap_or_else(|| "_start".to_owned());
@@ -1197,12 +1234,13 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
             .iter()
             .map(|value| parse_value(value))
             .collect::<Result<Vec<_>, _>>()?;
-        if module
-            .core()
-            .imports
-            .iter()
-            .any(|import| import.module == "wasi_snapshot_preview1")
-        {
+        let asynchronous = network.is_async(&module);
+        if module.core().imports.iter().any(|import| {
+            matches!(
+                import.module.as_str(),
+                "wasi_snapshot_preview1" | wasmd::NETWORK_MODULE
+            )
+        }) {
             wasi = true;
         }
         let mut store = engine.new_store();
@@ -1212,7 +1250,9 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
         }
         let mut linker = Linker::new();
         let wasi_context = if wasi {
-            let mut builder = WasiCtx::builder().arg(path.to_string_lossy().as_bytes());
+            let mut builder = network
+                .core(WasiCtx::builder())
+                .arg(path.to_string_lossy().as_bytes());
             if deployment::is_child() {
                 builder = builder.inherit_output();
             }
@@ -1233,46 +1273,47 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                     .build()
                     .map_err(|error| CliError::input(error.to_string()))?,
             );
-            add_wasi_to_linker(&mut linker, &context);
+            if asynchronous {
+                wasmd::add_wasi_to_linker_async(&mut linker, &context);
+            } else {
+                add_wasi_to_linker(&mut linker, &context);
+            }
             Some(context)
         } else {
             None
         };
         let _instance = instances::track(&path, None, None);
-        let instance = engine
-            .instantiate(&module, &linker, &mut store)
-            .map_err(|error| {
-                diagnostics.attach(
-                    CliError::new(
-                        "WASMD_CLI_LINK",
-                        "instantiation",
-                        error.to_string(),
-                        EXIT_LINK,
-                    ),
-                    &module,
-                    &store,
-                )
-            })?;
-        deployment::processes::service_ready(None).map_err(CliError::input)?;
-        let timeout = timeout_ms.map(|milliseconds| {
-            store.set_epoch_deadline(1);
-            let (completed, receiver) = mpsc::channel();
-            let timer_engine = engine.clone();
-            let timer = std::thread::spawn(move || {
-                if receiver
-                    .recv_timeout(Duration::from_millis(milliseconds))
-                    .is_err()
-                {
-                    let _ = timer_engine.increment_epoch();
-                }
-            });
-            (completed, timer)
-        });
-        let invocation = instance.invoke(&mut store, &invoke, &values);
-        if let Some((completed, timer)) = timeout {
-            let _ = completed.send(());
-            let _ = timer.join();
+        let timeout = timeout_ms.map(|ms| CommandDeadline::start(&engine, &mut store, ms));
+        let instantiate = |store: &mut wasmd::Store| engine.instantiate(&module, &linker, store);
+        let instance = if asynchronous {
+            store.with_async_support(instantiate)
+        } else {
+            instantiate(&mut store)
         }
+        .map_err(|error| {
+            diagnostics.attach(
+                CliError::new(
+                    "WASMD_CLI_LINK",
+                    "instantiation",
+                    error.to_string(),
+                    EXIT_LINK,
+                ),
+                &module,
+                &store,
+            )
+        })?;
+        deployment::processes::service_ready(None).map_err(CliError::input)?;
+        let invocation = if asynchronous {
+            let (returned, result) = wasmd::AsyncExecutor::default()
+                .invoke(store, instance, invoke.clone(), values)
+                .wait()
+                .into_parts();
+            store = returned;
+            result
+        } else {
+            instance.invoke(&mut store, &invoke, &values)
+        };
+        drop(timeout);
         let results = match invocation {
             Ok(results) => results,
             Err(Trap::ProcessExit(0)) => Vec::new(),
@@ -1344,6 +1385,7 @@ fn run_component(
     wasi_context: Option<&Arc<Wasi02Ctx>>,
     wasi_02: bool,
     wasi_03: bool,
+    asynchronous: bool,
 ) -> Result<String, CliError> {
     let arguments = arguments
         .iter()
@@ -1362,9 +1404,15 @@ fn run_component(
             add_wasi_03_to_linker(&mut linker, context);
         }
     }
-    let instance = engine
-        .instantiate_component(component, &linker, &mut store)
-        .map_err(|error| component_execution_error(&error))?;
+    let timeout = timeout_ms.map(|ms| CommandDeadline::start(engine, &mut store, ms));
+    let instantiate =
+        |store: &mut wasmd::Store| engine.instantiate_component(component, &linker, store);
+    let instance = if asynchronous {
+        store.with_async_support(instantiate)
+    } else {
+        instantiate(&mut store)
+    }
+    .map_err(|error| component_execution_error(&error))?;
     if command_export == wasi_03_command_export_name(component) {
         if let Some(export) = command_export {
             let run = instance
@@ -1376,21 +1424,7 @@ fn run_component(
         }
     }
     deployment::processes::service_ready(None).map_err(CliError::input)?;
-    let timeout = timeout_ms.map(|milliseconds| {
-        store.set_epoch_deadline(1);
-        let (completed, receiver) = mpsc::channel();
-        let timer_engine = engine.clone();
-        let timer = std::thread::spawn(move || {
-            if receiver
-                .recv_timeout(Duration::from_millis(milliseconds))
-                .is_err()
-            {
-                let _ = timer_engine.increment_epoch();
-            }
-        });
-        (completed, timer)
-    });
-    let invocation = if let Some(export) = command_export {
+    let (target, function) = if let Some(export) = command_export {
         let command = instance.get_instance(export).ok_or_else(|| {
             CliError::new(
                 "WASMD_CLI_COMPONENT_LINK",
@@ -1399,14 +1433,22 @@ fn run_component(
                 EXIT_LINK,
             )
         })?;
-        command.invoke(&mut store, "run", &arguments)
+        (command, "run")
     } else {
-        instance.invoke(&mut store, invoke, &arguments)
+        (instance, invoke)
     };
-    if let Some((completed, timer)) = timeout {
-        let _ = completed.send(());
-        let _ = timer.join();
-    }
+    let invocation = if asynchronous {
+        let (returned, result) = target
+            .invoke_async(&wasmd::AsyncExecutor::default(), store, function, arguments)
+            .map_err(|e| component_execution_error(&e.into_parts().1))?
+            .wait()
+            .into_parts();
+        store = returned;
+        result
+    } else {
+        target.invoke(&mut store, function, &arguments)
+    };
+    drop(timeout);
     let stdout = wasi_context
         .and_then(|context| context.stdout_bytes())
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());

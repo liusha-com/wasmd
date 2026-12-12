@@ -292,11 +292,11 @@ fn detach_console(command: &mut Command) {
     std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000); // CREATE_NO_WINDOW
 }
 
-pub(crate) fn prepare_detached_launcher(command: &mut Command) -> Result<(), String> {
+pub(crate) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
     detach_console(command);
     #[cfg(windows)]
-    isolate_stdio()?;
-    Ok(())
+    isolate_stdio().map_err(io::Error::other)?;
+    command.spawn()
 }
 
 #[cfg(windows)]
@@ -344,9 +344,7 @@ pub(super) fn detach(manifest: &Path) -> Result<(), String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log);
-    prepare_detached_launcher(&mut command)?;
-    let mut child = command
-        .spawn()
+    let mut child = spawn_detached(&mut command)
         .map_err(|e| format!("cannot start deployment supervisor: {e}"))?;
     let output = child.stdout.take().expect("piped supervisor stdout");
     let (tx, rx) = mpsc::channel();

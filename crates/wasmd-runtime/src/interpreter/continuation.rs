@@ -177,7 +177,11 @@ impl CoreContinuation {
     /// # Errors
     /// Returns a trap if argument types do not match or the instance was dropped.
     pub fn new(function: FunctionHandle, arguments: Vec<Value>) -> Result<Self, Trap> {
-        check_values(&arguments, &function.function_type().parameters)?;
+        check_values(
+            &arguments,
+            &function.function_type().parameters,
+            Some(&function),
+        )?;
         let entry = if let FunctionKind::Defined { instance, .. } = function.kind() {
             Some(
                 instance
@@ -366,7 +370,11 @@ impl CoreContinuation {
                                     native.call(store, &arguments)
                                 }))
                                 .map_err(|_| Trap::Host("native function panicked".into()))??;
-                            check_values(&results, &function.function_type().results)?;
+                            check_values(
+                                &results,
+                                &function.function_type().results,
+                                Some(&function),
+                            )?;
                             return self.return_values(store, results);
                         }
                         let mut locals = arguments;
@@ -476,7 +484,7 @@ impl CoreContinuation {
                         Ok(Step::Pending)
                     }
                     Poll::Ready(Ok(values)) => {
-                        check_values(&values, &function.function_type().results)?;
+                        check_values(&values, &function.function_type().results, Some(&function))?;
                         self.finish_host_observation(None);
                         self.return_values(store, values)
                     }
@@ -498,9 +506,11 @@ impl CoreContinuation {
                         Ok(Step::Continue)
                     }
                     Ok(WasmStep::Return(values)) => {
-                        if let Err(trap) =
-                            check_values(&values, &frame.function.function_type().results)
-                        {
+                        if let Err(trap) = check_values(
+                            &values,
+                            &frame.function.function_type().results,
+                            Some(&frame.function),
+                        ) {
                             self.frames.push(Activation::Wasm(frame));
                             return Err(trap);
                         }
@@ -511,9 +521,11 @@ impl CoreContinuation {
                         arguments,
                         tail,
                     }) => {
-                        if let Err(trap) =
-                            check_values(&arguments, &function.function_type().parameters)
-                        {
+                        if let Err(trap) = check_values(
+                            &arguments,
+                            &function.function_type().parameters,
+                            Some(&function),
+                        ) {
                             self.frames.push(Activation::Wasm(frame));
                             return Err(trap);
                         }
@@ -695,7 +707,7 @@ impl WasmFrame {
                 native.call(store, &[left, right])
             }))
             .map_err(|_| Trap::Host("native instruction panicked".into()))??;
-            check_values(&results, &[expected])?;
+            check_values(&results, &[expected], None)?;
             self.values.push_values(&results)?;
             return Ok(WasmStep::Continue);
         }

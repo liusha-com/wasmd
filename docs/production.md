@@ -1,4 +1,4 @@
-# Running Wasmd 0.2.0 on a Linux host
+# Running Wasmd 0.2.1 on a Linux host
 
 Use one unprivileged account and a persistent `WASMD_CONFIG` directory per trust
 boundary. The directory contains deployment state, control tokens, logs, cached
@@ -14,7 +14,7 @@ same account, directory and absolute manifest path for operational commands.
    previously tested executable and application files for rollback.
 
    ```sh
-   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.2.0 "$TRUSTED_COMMIT"
+   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.2.1 "$TRUSTED_COMMIT"
    ```
 
 2. Put the manifest and reviewed Wasm artifacts in a directory writable only

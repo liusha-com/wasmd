@@ -58,6 +58,20 @@ pub(super) struct Service {
     args: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_http: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_tcp: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_tls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_dns: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls_ca: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lifecycle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workers: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_capacity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fuel: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -409,9 +423,33 @@ impl Service {
             .chain(&mut self.volumes)
             .chain(&mut self.args)
             .chain(&mut self.allow_http)
+            .chain(&mut self.allow_tcp)
+            .chain(&mut self.allow_tls)
+            .chain(&mut self.allow_dns)
+            .chain(&mut self.tls_ca)
+            .chain(&mut self.lifecycle)
+            .chain(&mut self.workers)
+            .chain(&mut self.queue_capacity)
             .chain(&mut self.depends_on)
         {
             *value = expand(value, vars)?;
+        }
+        if let Some(value) = &self.lifecycle {
+            crate::server::Lifecycle::parse(value)?;
+        }
+        if let Some(value) = &self.workers {
+            crate::server::parse_workers(value)?;
+        }
+        if let Some(value) = &self.queue_capacity {
+            crate::server::parse_queue_capacity(value)?;
+        }
+        if let Some(path) = &self.tls_ca {
+            if self.allow_tls.is_empty() {
+                return Err(CliError::usage("tls_ca requires allow_tls"));
+            }
+            if path.trim().is_empty() || path.contains('\0') {
+                return Err(CliError::usage("tls_ca requires a PEM file path"));
+            }
         }
         for value in &mut self.ports {
             if !value.contains(':') {
@@ -489,12 +527,26 @@ impl Service {
                 .arg("-p")
                 .arg(format!("127.0.0.1:0:{}", network::guest_port(self)?));
         }
-        for (flag, values) in [("-p", &self.ports), ("-v", &self.volumes)] {
+        for (flag, values) in [
+            ("-p", &self.ports),
+            ("-v", &self.volumes),
+            ("--allow-tcp", &self.allow_tcp),
+            ("--allow-tls", &self.allow_tls),
+            ("--allow-dns", &self.allow_dns),
+        ] {
             for value in values {
                 command.arg(flag).arg(value);
             }
         }
-        for (flag, value) in [("--fuel", &self.fuel), ("--timeout-ms", &self.timeout_ms)] {
+        // The child runs in the manifest directory, including for compose -f.
+        for (flag, value) in [
+            ("--tls-ca", &self.tls_ca),
+            ("--lifecycle", &self.lifecycle),
+            ("--workers", &self.workers),
+            ("--queue-capacity", &self.queue_capacity),
+            ("--fuel", &self.fuel),
+            ("--timeout-ms", &self.timeout_ms),
+        ] {
             if let Some(value) = value {
                 command.arg(flag).arg(value);
             }

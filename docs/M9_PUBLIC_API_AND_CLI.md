@@ -61,13 +61,25 @@ controlled thread with a large stack so complex valid modules do not exhaust the
 
 `run` recognizes WASI HTTP components and serves them on `0.0.0.0:8080` by
 default. `-p [IP:]HOST:GUEST` publishes an explicit port and also selects HTTP
-serving for legacy Core HTTP modules. `--invoke NAME` selects command execution.
+serving for Core HTTP modules. `--invoke NAME` selects command execution.
 HTTP services run in the foreground by default. `-d` or `--detach` starts an HTTP
 service in the background and prints its instance ID once it is listening.
 With `--json`, the response includes `id`, `pid` and `detached: true`.
 Use `wasmd stop ID` to stop the service.
 `--allow-http AUTHORITY` grants outbound HTTP access to a service. This grant
 and HTTP tuning flags apply after the execution mode has been selected.
+
+Core modules can use the [Rust HTTP reactor ABI](../bindings/rust/wasmd-http/#abi)
+to accept a request in memory. With `--lifecycle persistent`, each worker
+retains its own instance between successful handler invocations. See
+[lifetime and error handling](M20_INSTANCE_LIFECYCLE.md#persistent-core-http-workers)
+and the [Compose service options](compose.md#persistent-http-workers).
+
+Use `--allow-tcp HOST:PORT` for TCP, `--allow-tls HOST:PORT` for verified
+TLS and `--allow-dns NAME` for discovery. Each grant is repeatable.
+`--tls-ca PATH` selects a PEM trust bundle. `--async` enables asynchronous
+execution and is automatic for Core guests importing `wasmd_net_v1`.
+The [network guide](network.md) covers ABI and component support.
 
 Commands and HTTP services share `-v` / `--volume`, `-e` / `--env`, `--inherit-env`,
 `--fuel`, `--timeout-ms`, `--max-memory-pages` and `--json`. Mount a named volume

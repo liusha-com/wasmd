@@ -477,7 +477,7 @@ is complete. No GitHub submission or remote platform run is performed by this ch
 
 ### Explicit policy and ownership
 
-`serve` retains **fresh**, single-worker execution by default. `--lifecycle pool` enables
+`wasmd run` serves HTTP with **fresh**, single-worker execution by default. `--lifecycle pool` enables
 shared admission and scrubbed memory reuse. `--lifecycle snapshot` adds a bounded,
 process-local initialization-image cache with **pool fallback**, not live-instance reset.
 This works for both the Core `/exchange` command service and WASI 0.2/0.3 HTTP Components.
@@ -488,7 +488,7 @@ including nested Component Core modules. `InstanceAllocator::bind` optionally cr
 ordinary `InstancePool` sharing the same accounting. Explicit pool instantiation and explicit
 snapshot restore retain their existing policies; these APIs do not silently change behavior.
 
-Every request rebinds its own WASI imports and creates its own context, Store identity, fuel,
+In these three policies every request rebinds its own WASI imports and creates its own context, Store identity, fuel,
 cancellation handle, files/streams/HTTP resources and live guest state. Only prepared code,
 scrubbed buffers and eligible initialized images are retained. A negative snapshot entry stores
 prepared **code**, never an import-bound plan or request context. Keys compare compiled/module/
@@ -503,11 +503,42 @@ There is no eviction loop or unbounded negative cache. First mutation copies the
 using a scrubbed pooled buffer when one fits. A snapshot-restored exported memory/function still
 retains its live reservation after the instance wrapper is dropped.
 
+### Persistent Core HTTP workers
+
+Choose `--lifecycle persistent` explicitly to preserve application state.
+A Core HTTP module selected with `-p` can export `wasmd_http_handle() -> ()`.
+This export takes precedence over `_start`. Each worker instantiates lazily
+and calls the optional `_initialize() -> ()` once before its first handler.
+The host checks import types and entry point signatures before reporting
+readiness. Only these reactors support persistence. CLI commands, the
+legacy `/exchange` protocol and WASI HTTP components keep their own lifetimes.
+
+Each worker serializes requests and owns a separate Store, instance,
+WASI context, memory and open descriptors. The [Rust binding](../bindings/rust/wasmd-http/)
+holds a Tokio current-thread runtime and application state there. Tokio
+tasks progress during calls and pause between requests. The
+[MongoDB service](../examples/mongodb-http/) reuses one client per worker.
+Requests have no worker affinity. A process restart loses all in-memory state.
+
+The host provides a fresh [request and response exchange](../bindings/rust/wasmd-http/#abi),
+fuel allowance and cooperative deadline on each call. The guest must send
+one valid response and return normally. A guest-selected HTTP error status
+is a valid response. A trap, timeout, missing or duplicate response, invalid
+metadata or oversized output discards the instance and any staged response.
+The next request on that worker starts a new instance. Rejections before
+handler entry, including a full queue or an oversized request, preserve it.
+External writes made by the guest may already have committed.
+
+Persistent guest memory, cached values, file offsets and connection pools
+span requests, even across users. Keep credentials and user-specific buffers
+out of long-lived state. Use the default fresh policy when requests require
+separate guest state.
+
 ### Serve configuration
 
 | Option | Default | Contract |
 |---|---:|---|
-| `--lifecycle fresh\|pool\|snapshot` | fresh | Explicit opt-in; snapshot includes safe pool fallback |
+| `--lifecycle fresh\|pool\|snapshot\|persistent` | fresh | Persistent mode requires a Core HTTP reactor |
 | `--workers N` | 1 | 1–256 concurrent request workers, not guest cooperative tasks |
 | `--queue-capacity N` | 16 | 1–65,536 pending application requests; excess returns 503 `WASMD_SERVE_BUSY` |
 | `--pool-max-instances N` | 128 | Outstanding **Core** reservations across all requests/nested Components |
@@ -517,7 +548,7 @@ retains its live reservation after the instance wrapper is dropped.
 | `--snapshot-max-entries N` | 128 | 1–65,536 retained module identities, including unsupported ones |
 | `--lifecycle-metrics on\|off` | off | JSON counters/timing on stderr after handled requests |
 
-Byte budgets accept zero; counts must be positive. Pool budget options with fresh mode, and
+Byte budgets accept zero. Counts must be positive. Pool budget options with fresh or persistent mode, and
 snapshot budget options outside snapshot mode, are rejected instead of silently ignored. CLI
 reuse enables memory caching only; the embedding `PoolReuseConfig` still exposes independent
 table, operand, GC tracking and GC payload budgets.
@@ -531,8 +562,10 @@ There is no forced termination of a blocking native host callback.
 
 `wasmd.serve.lifecycle` reports status, handled-request microseconds, live/peak admission, idle
 memory, allocation hit/miss/failure counts and snapshot capture/hit/fallback/entry/payload counts.
-Counters are process-wide cumulative observations, so concurrent logs need not arrive in counter
-order. Timer latency excludes application queue wait; use the external HTTP benchmark for
+Pool and snapshot counters are process-wide. The `reactor` object reports the
+zero-based `worker` index and its cumulative `starts`, `reused` and `discarded`
+counts. Concurrent logs can arrive out of order.
+Timer latency excludes application queue wait. Use the [external HTTP benchmark](mongodb-http-benchmark.md) for
 end-to-end latency. Queue-level rejections do not enter the guest lifecycle log.
 
 ```powershell

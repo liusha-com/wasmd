@@ -404,6 +404,7 @@ impl PendingSubtask {
                         callback.waitables.progress_subtasks(store)?;
                     }
                     let event = take_waitable_event(
+                        store,
                         &callback.waitables,
                         &callback.futures,
                         &callback.streams,

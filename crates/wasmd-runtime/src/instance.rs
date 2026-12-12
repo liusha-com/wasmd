@@ -1,11 +1,12 @@
 use crate::bytecode::CompiledFunction;
 use crate::interpreter::invoke_function;
 use crate::pool::Reservation;
+use crate::value::GcType;
 use crate::{InstantiationError, Store, Trap, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use wasmd_types::{
     AbstractHeapType, CompositeType, DataMode, ElementMode, ExportDescription, FieldType, Function,
     FunctionType, GlobalType, HeapType, ImportDescription, IndexType, Instruction, Limits,
@@ -51,6 +52,16 @@ fn canonical_supertypes(types: &[SubType], ids: &[String], actual: TypeIndex) ->
     result
 }
 
+pub(crate) fn concrete_id(expected: ValueType, ids: &[String]) -> Option<&str> {
+    let ValueType::Reference(reference) = expected else {
+        return None;
+    };
+    let HeapType::Concrete(index) = reference.heap_type() else {
+        return None;
+    };
+    ids.get(usize_index(index.as_u32())).map(String::as_str)
+}
+
 fn concrete_reference_metadata(
     value_type: ValueType,
     types: &[SubType],
@@ -82,12 +93,9 @@ fn runtime_value_type_matches(
     expected_id: Option<&str>,
     covariant: bool,
 ) -> bool {
-    if actual == expected {
-        return true;
-    }
     let (ValueType::Reference(actual_ref), ValueType::Reference(expected_ref)) = (actual, expected)
     else {
-        return false;
+        return actual == expected;
     };
     if actual_ref.is_nullable() && !expected_ref.is_nullable() {
         return false;
@@ -830,9 +838,20 @@ impl MemoryHandle {
 #[derive(Debug)]
 struct TableData {
     table_type: TableType,
+    concrete_id: Option<String>,
     elements: Vec<Value>,
     policy_maximum: u64,
     reservation: Option<Arc<Reservation>>,
+}
+
+impl TableData {
+    fn accepts(&self, value: &Value) -> bool {
+        value_matches_type(
+            value,
+            ValueType::Reference(self.table_type.element_type),
+            self.concrete_id.as_deref(),
+        )
+    }
 }
 
 impl Drop for TableData {
@@ -854,12 +873,13 @@ impl TableHandle {
     ///
     /// Returns an error when its minimum exceeds policy or allocation fails.
     pub fn new(table_type: TableType, store: &Store) -> Result<Self, InstantiationError> {
-        Self::new_reserved(table_type, store, None)
+        Self::new_reserved(table_type, store, None, None)
     }
 
     fn new_reserved(
         table_type: TableType,
         store: &Store,
+        concrete_id: Option<String>,
         reservation: Option<Arc<Reservation>>,
     ) -> Result<Self, InstantiationError> {
         let minimum = u32::try_from(table_type.limits.min).map_err(|_| {
@@ -896,6 +916,7 @@ impl TableHandle {
         elements.resize(length, initial);
         Ok(Self(Arc::new(Mutex::new(TableData {
             table_type,
+            concrete_id,
             elements,
             policy_maximum: u64::from(store.config().max_table_elements),
             reservation,
@@ -923,7 +944,7 @@ impl TableHandle {
     /// Returns a trap for a type mismatch, out-of-bounds index, or poisoned state.
     pub fn set(&self, index: u64, value: Value) -> Result<(), Trap> {
         let mut table = self.0.lock().map_err(|_| poisoned())?;
-        if !value_matches_type(&value, ValueType::Reference(table.table_type.element_type)) {
+        if !table.accepts(&value) {
             return Err(Trap::Host("table value type mismatch".into()));
         }
         let slot = table
@@ -953,7 +974,7 @@ impl TableHandle {
     /// Returns a trap for a type mismatch or poisoned state.
     pub fn grow(&self, delta: u64, value: Value) -> Result<Option<u64>, Trap> {
         let mut table = self.0.lock().map_err(|_| poisoned())?;
-        if !value_matches_type(&value, ValueType::Reference(table.table_type.element_type)) {
+        if !table.accepts(&value) {
             return Err(Trap::Host("table value type mismatch".into()));
         }
         let old = u64::try_from(table.elements.len()).map_err(|_| Trap::TableOutOfBounds)?;
@@ -976,7 +997,7 @@ impl TableHandle {
 
     pub(crate) fn fill(&self, destination: u64, value: Value, length: u64) -> Result<(), Trap> {
         let mut table = self.0.lock().map_err(|_| poisoned())?;
-        if !value_matches_type(&value, ValueType::Reference(table.table_type.element_type)) {
+        if !table.accepts(&value) {
             return Err(Trap::Host("table value type mismatch".into()));
         }
         let range = checked_range_u64(destination, length, table.elements.len())
@@ -1005,15 +1026,22 @@ impl TableHandle {
         Ok(())
     }
 
-    pub(crate) fn table_type(&self) -> Result<TableType, InstantiationError> {
-        self.0
-            .lock()
-            .map(|table| {
-                let mut table_type = table.table_type;
-                table_type.limits.min = u64::try_from(table.elements.len()).unwrap_or(u64::MAX);
-                table_type
-            })
-            .map_err(|_| InstantiationError::ResourceLimit("table lock poisoned".into()))
+    fn matches_import(&self, expected: TableType, expected_id: Option<&str>) -> bool {
+        self.0.lock().is_ok_and(|table| {
+            let mut actual = table.table_type;
+            actual.limits.min = u64::try_from(table.elements.len()).unwrap_or(u64::MAX);
+            let element_matches = match (table.concrete_id.as_deref(), expected_id) {
+                (Some(left), Some(right)) => {
+                    left == right
+                        && actual.element_type.is_nullable() == expected.element_type.is_nullable()
+                }
+                (None, None) => actual.element_type == expected.element_type,
+                _ => false,
+            };
+            actual.index_type == expected.index_type
+                && element_matches
+                && limits_match(actual.limits, expected.limits)
+        })
     }
 
     pub(crate) fn index_type(&self) -> Result<IndexType, Trap> {
@@ -1032,6 +1060,16 @@ struct GlobalData {
     _reservation: Option<Arc<Reservation>>,
 }
 
+impl GlobalData {
+    fn accepts(&self, value: &Value) -> bool {
+        value_matches_type(
+            value,
+            self.global_type.value_type,
+            self.concrete_type.as_ref().map(|(id, _, _)| id.as_str()),
+        )
+    }
+}
+
 /// A shared global handle.
 #[derive(Clone, Debug)]
 pub struct GlobalHandle(Arc<Mutex<GlobalData>>);
@@ -1043,7 +1081,7 @@ impl GlobalHandle {
     ///
     /// Returns an incompatible-import error for a type mismatch.
     pub fn new(global_type: GlobalType, value: Value) -> Result<Self, InstantiationError> {
-        if !value_matches_type(&value, global_type.value_type) {
+        if !value_matches_type(&value, global_type.value_type, None) {
             return Err(InstantiationError::IncompatibleImport {
                 module: "<host>".into(),
                 name: "<global>".into(),
@@ -1079,7 +1117,7 @@ impl GlobalHandle {
         if global.global_type.mutability != Mutability::Variable {
             return Err(Trap::Host("attempted to set immutable global".into()));
         }
-        if !value_matches_type(&value, global.global_type.value_type) {
+        if !global.accepts(&value) {
             return Err(Trap::Host("global value type mismatch".into()));
         }
         global.value = value;
@@ -1142,7 +1180,7 @@ impl GlobalHandle {
             .0
             .lock()
             .map_err(|_| InstantiationError::ResourceLimit("global lock poisoned".into()))?;
-        if !value_matches_type(&value, global.global_type.value_type) {
+        if !global.accepts(&value) {
             return Err(InstantiationError::InvalidValidatedModule(
                 "global initializer type mismatch".into(),
             ));
@@ -1244,9 +1282,27 @@ impl Linker {
     }
 }
 
+// Shared by instances created from the same plan. Resolve the supertype
+// chain once per allocated type, never per object or reference test.
+type GcTypes = Arc<[OnceLock<Arc<GcType>>]>;
+
+impl InstanceInner {
+    pub(crate) fn gc_type(&self, index: TypeIndex) -> Arc<GcType> {
+        self.gc_types[usize_index(index.as_u32())]
+            .get_or_init(|| {
+                Arc::new(GcType {
+                    type_ids: self.type_ids.clone(),
+                    supertypes: gc_supertypes(&self.types, index),
+                })
+            })
+            .clone()
+    }
+}
+
 pub(crate) struct InstanceInner {
     pub(crate) types: Vec<SubType>,
-    pub(crate) type_ids: Vec<String>,
+    pub(crate) type_ids: Arc<[String]>,
+    gc_types: GcTypes,
     pub(crate) functions: Vec<FunctionHandle>,
     pub(crate) tables: Vec<TableHandle>,
     pub(crate) memories: Vec<MemoryHandle>,
@@ -1445,7 +1501,8 @@ pub struct InstancePre(Arc<InstancePreInner>);
 #[derive(Debug)]
 struct InstancePreInner {
     prepared: PreparedModule,
-    type_ids: Vec<String>,
+    type_ids: Arc<[String]>,
+    gc_types: GcTypes,
     defined_function_types: Vec<FunctionType>,
     defined_supertypes: Vec<Vec<String>>,
     imports: ResolvedImports,
@@ -1489,22 +1546,15 @@ impl InstancePre {
                 (ImportDescription::Function(type_index), Extern::Function(function)) => type_ids
                     .get(usize_index(type_index.as_u32()))
                     .is_some_and(|expected| function.is_subtype_of(expected)),
-                (ImportDescription::Table(expected), Extern::Table(table)) => table
-                    .table_type()
-                    .is_ok_and(|actual| table_matches(actual, *expected)),
+                (ImportDescription::Table(expected), Extern::Table(table)) => table.matches_import(
+                    *expected,
+                    concrete_id(ValueType::Reference(expected.element_type), &type_ids),
+                ),
                 (ImportDescription::Memory(expected), Extern::Memory(memory)) => memory
                     .memory_type()
                     .is_ok_and(|actual| memory_matches(actual, *expected)),
                 (ImportDescription::Global(expected), Extern::Global(global)) => {
-                    let expected_id = match expected.value_type {
-                        ValueType::Reference(reference) => match reference.heap_type() {
-                            HeapType::Concrete(index) => type_ids
-                                .get(usize_index(index.as_u32()))
-                                .map(String::as_str),
-                            HeapType::Abstract(_) => None,
-                        },
-                        _ => None,
-                    };
+                    let expected_id = concrete_id(expected.value_type, &type_ids);
                     global
                         .matches_import(*expected, expected_id)
                         .unwrap_or(false)
@@ -1564,7 +1614,8 @@ impl InstancePre {
             .collect();
         Ok(Self(Arc::new(InstancePreInner {
             prepared,
-            type_ids,
+            gc_types: (0..type_ids.len()).map(|_| OnceLock::new()).collect(),
+            type_ids: type_ids.into(),
             defined_function_types,
             defined_supertypes,
             imports: ResolvedImports {
@@ -1684,6 +1735,8 @@ impl Instance {
             tables.push(TableHandle::new_reserved(
                 *table_type,
                 store,
+                concrete_id(ValueType::Reference(table_type.element_type), type_ids)
+                    .map(str::to_owned),
                 reservation.clone(),
             )?);
         }
@@ -1755,6 +1808,7 @@ impl Instance {
             InstanceInner {
                 types: module.types.clone(),
                 type_ids: type_ids.clone(),
+                gc_types: plan.gc_types.clone(),
                 functions,
                 tables: tables.clone(),
                 memories: memories.clone(),
@@ -1774,26 +1828,14 @@ impl Instance {
         }
         let initialization = (|| -> Result<(), InstantiationError> {
             for (index, global) in module.globals.iter().enumerate() {
-                let value = evaluate_constant(
-                    &global.initializer,
-                    &instance.0.globals,
-                    &instance.0.functions,
-                    &instance.0.types,
-                    store,
-                )?;
+                let value = evaluate_constant(&global.initializer, &instance.0, store)?;
                 instance.0.globals[imported_global_count + index].initialize(value)?;
             }
             for (index, initializer) in module.table_initializers.iter().enumerate() {
                 let Some(initializer) = initializer else {
                     continue;
                 };
-                let value = evaluate_constant(
-                    initializer,
-                    &instance.0.globals,
-                    &instance.0.functions,
-                    &instance.0.types,
-                    store,
-                )?;
+                let value = evaluate_constant(initializer, &instance.0, store)?;
                 let table = instance
                     .0
                     .tables
@@ -1870,15 +1912,7 @@ impl Instance {
             let values = element
                 .initializers
                 .iter()
-                .map(|initializer| {
-                    evaluate_constant(
-                        initializer,
-                        &self.0.globals,
-                        &self.0.functions,
-                        &self.0.types,
-                        store,
-                    )
-                })
+                .map(|initializer| evaluate_constant(initializer, &self.0, store))
                 .collect::<Result<Vec<_>, _>>()?;
             match &element.mode {
                 ElementMode::Active { table, offset } => {
@@ -1887,14 +1921,8 @@ impl Instance {
                         .tables
                         .get(usize_index(table.as_u32()))
                         .ok_or(Trap::TableOutOfBounds)?;
-                    let destination = evaluate_address_offset(
-                        offset,
-                        table.index_type()?,
-                        &self.0.globals,
-                        &self.0.functions,
-                        &self.0.types,
-                        store,
-                    )?;
+                    let destination =
+                        evaluate_address_offset(offset, table.index_type()?, &self.0, store)?;
                     let length = u64::try_from(values.len()).map_err(|_| Trap::TableOutOfBounds)?;
                     let end = destination
                         .checked_add(length)
@@ -1928,9 +1956,7 @@ impl Instance {
                     let destination = evaluate_memory_offset(
                         offset,
                         memory.memory_type()?.index_type,
-                        &self.0.globals,
-                        &self.0.functions,
-                        &self.0.types,
+                        &self.0,
                         store,
                     )?;
                     memory.write(
@@ -1990,11 +2016,10 @@ fn build_exports(
 #[allow(clippy::too_many_lines)]
 fn evaluate_constant(
     expression: &[Instruction],
-    globals: &[GlobalHandle],
-    functions: &[FunctionHandle],
-    types: &[SubType],
+    instance: &InstanceInner,
     store: &mut Store,
 ) -> Result<Value, InstantiationError> {
+    let types = &instance.types;
     let mut stack = Vec::new();
     for instruction in expression {
         match instruction {
@@ -2007,7 +2032,8 @@ fn evaluate_constant(
                 immediate: wasmd_types::VectorImmediate::Bytes(value),
             } => stack.push(Value::V128(*value)),
             Instruction::GlobalGet(index) => stack.push(
-                globals
+                instance
+                    .globals
                     .get(usize_index(index.as_u32()))
                     .ok_or_else(|| {
                         InstantiationError::InvalidValidatedModule("missing constant global".into())
@@ -2025,7 +2051,8 @@ fn evaluate_constant(
             }
             Instruction::ReferenceNull(_) => stack.push(Value::GcRef(None)),
             Instruction::ReferenceFunction(index) => stack.push(Value::FuncRef(Some(
-                functions
+                instance
+                    .functions
                     .get(usize_index(index.as_u32()))
                     .cloned()
                     .ok_or(Trap::UndefinedElement)?,
@@ -2043,7 +2070,7 @@ fn evaluate_constant(
                 }
                 let reference = store.allocate_gc(
                     *type_index,
-                    constant_supertypes(types, *type_index),
+                    instance.gc_type(*type_index),
                     crate::GcKind::Struct,
                     fields.len(),
                     |values| {
@@ -2062,7 +2089,7 @@ fn evaluate_constant(
                 let fields = constant_struct_fields(types, *type_index)?;
                 stack.push(Value::GcRef(Some(store.allocate_gc(
                     *type_index,
-                    constant_supertypes(types, *type_index),
+                    instance.gc_type(*type_index),
                     crate::GcKind::Struct,
                     fields.len(),
                     |values| {
@@ -2086,7 +2113,7 @@ fn evaluate_constant(
                 let field = constant_array_field(types, *type_index)?;
                 stack.push(Value::GcRef(Some(store.allocate_gc(
                     *type_index,
-                    constant_supertypes(types, *type_index),
+                    instance.gc_type(*type_index),
                     crate::GcKind::Array,
                     usize_index(length),
                     |values| {
@@ -2106,7 +2133,7 @@ fn evaluate_constant(
                 let value = constant_default(field.storage_type)?;
                 stack.push(Value::GcRef(Some(store.allocate_gc(
                     *type_index,
-                    constant_supertypes(types, *type_index),
+                    instance.gc_type(*type_index),
                     crate::GcKind::Array,
                     usize_index(length),
                     |values| {
@@ -2123,7 +2150,7 @@ fn evaluate_constant(
                 }
                 let reference = store.allocate_gc(
                     *type_index,
-                    constant_supertypes(types, *type_index),
+                    instance.gc_type(*type_index),
                     crate::GcKind::Array,
                     length,
                     |values| {
@@ -2181,15 +2208,10 @@ fn evaluate_constant(
 fn evaluate_address_offset(
     expression: &[Instruction],
     index_type: IndexType,
-    globals: &[GlobalHandle],
-    functions: &[FunctionHandle],
-    types: &[SubType],
+    instance: &InstanceInner,
     store: &mut Store,
 ) -> Result<u64, InstantiationError> {
-    match (
-        index_type,
-        evaluate_constant(expression, globals, functions, types, store)?,
-    ) {
+    match (index_type, evaluate_constant(expression, instance, store)?) {
         (IndexType::I32, Value::I32(value)) => Ok(u64::from(value)),
         (IndexType::I64, Value::I64(value)) => Ok(value),
         _ => Err(InstantiationError::InvalidValidatedModule(
@@ -2244,7 +2266,7 @@ fn constant_pack(value: Value, storage: StorageType) -> Value {
     }
 }
 
-fn constant_supertypes(types: &[SubType], actual: TypeIndex) -> Vec<TypeIndex> {
+fn gc_supertypes(types: &[SubType], actual: TypeIndex) -> Vec<TypeIndex> {
     let mut result = Vec::new();
     let mut work = vec![actual];
     let mut seen = std::collections::HashSet::new();
@@ -2264,27 +2286,16 @@ fn constant_supertypes(types: &[SubType], actual: TypeIndex) -> Vec<TypeIndex> {
 fn evaluate_memory_offset(
     expression: &[Instruction],
     index_type: wasmd_types::IndexType,
-    globals: &[GlobalHandle],
-    functions: &[FunctionHandle],
-    types: &[SubType],
+    instance: &InstanceInner,
     store: &mut Store,
 ) -> Result<u64, InstantiationError> {
-    match (
-        index_type,
-        evaluate_constant(expression, globals, functions, types, store)?,
-    ) {
+    match (index_type, evaluate_constant(expression, instance, store)?) {
         (wasmd_types::IndexType::I32, Value::I32(value)) => Ok(u64::from(value)),
         (wasmd_types::IndexType::I64, Value::I64(value)) => Ok(value),
         _ => Err(InstantiationError::InvalidValidatedModule(
             "memory offset expression has wrong address type".into(),
         )),
     }
-}
-
-fn table_matches(actual: TableType, expected: TableType) -> bool {
-    actual.index_type == expected.index_type
-        && actual.element_type == expected.element_type
-        && limits_match(actual.limits, expected.limits)
 }
 
 fn memory_matches(actual: MemoryType, expected: MemoryType) -> bool {
@@ -2356,7 +2367,19 @@ fn checked_range_u64(start: u64, length: u64, total: usize) -> Option<core::ops:
     (end <= total).then_some(start..end)
 }
 
-pub(crate) fn value_matches_type(value: &Value, expected: ValueType) -> bool {
+pub(crate) fn value_matches_type(
+    value: &Value,
+    expected: ValueType,
+    expected_id: Option<&str>,
+) -> bool {
+    if let (Some(id), ValueType::Reference(reference)) = (expected_id, expected) {
+        return match value {
+            Value::GcRef(Some(object)) => object.is_subtype_of(id),
+            Value::FuncRef(Some(function)) => function.is_subtype_of(id),
+            Value::FuncRef(None) | Value::GcRef(None) => reference.is_nullable(),
+            _ => false,
+        };
+    }
     match (value, expected) {
         (Value::I32(_), ValueType::Number(wasmd_types::NumberType::I32))
         | (Value::I64(_), ValueType::Number(wasmd_types::NumberType::I64))
@@ -2366,11 +2389,25 @@ pub(crate) fn value_matches_type(value: &Value, expected: ValueType) -> bool {
         (Value::FuncRef(value), ValueType::Reference(reference))
             if matches!(
                 reference.heap_type(),
-                HeapType::Abstract(AbstractHeapType::Func | AbstractHeapType::NoFunc)
-                    | HeapType::Concrete(_)
+                HeapType::Abstract(AbstractHeapType::Func) | HeapType::Concrete(_)
             ) =>
         {
             value.is_some() || reference.is_nullable()
+        }
+        (Value::FuncRef(None), ValueType::Reference(reference))
+            if reference.heap_type() == HeapType::Abstract(AbstractHeapType::NoFunc) =>
+        {
+            reference.is_nullable()
+        }
+        (Value::ExternRef(None), ValueType::Reference(reference))
+            if reference.heap_type() == HeapType::Abstract(AbstractHeapType::NoExtern) =>
+        {
+            reference.is_nullable()
+        }
+        (Value::ExnRef(None), ValueType::Reference(reference))
+            if reference.heap_type() == HeapType::Abstract(AbstractHeapType::NoExn) =>
+        {
+            reference.is_nullable()
         }
         (Value::ExternRef(value), ValueType::Reference(reference))
             if reference.heap_type() == HeapType::Abstract(AbstractHeapType::Extern) =>
@@ -2388,7 +2425,7 @@ pub(crate) fn value_matches_type(value: &Value, expected: ValueType) -> bool {
             };
             match reference.heap_type() {
                 HeapType::Concrete(index) => {
-                    value.type_index() == index || value.0.supertypes.contains(&index)
+                    value.type_index() == index || value.0.gc_type.supertypes.contains(&index)
                 }
                 HeapType::Abstract(AbstractHeapType::Struct) => value
                     .0

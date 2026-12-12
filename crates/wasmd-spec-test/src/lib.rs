@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod component;
+mod core_script;
 pub mod threads;
 
 use std::{
@@ -23,7 +24,9 @@ use wasmd_types::{
 use wast::core::{NanPattern, V128Pattern, WastArgCore, WastRetCore};
 use wast::parser::{self, ParseBuffer};
 use wast::token::Index;
-use wast::{QuoteWatTest, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet, Wat};
+use wast::{
+    QuoteWat, QuoteWatTest, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet,
+};
 
 /// The outcome of one WAST directive.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -352,24 +355,31 @@ fn run_file_on_worker(
 ) -> Result<(FileReport, CoreBackendCoverage), String> {
     let source =
         fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut lexer = wast::lexer::Lexer::new(&source);
+    run_source(path, &source, backend)
+}
+
+fn run_source(
+    path: &Path,
+    source: &str,
+    backend: ExecutionBackend,
+) -> Result<(FileReport, CoreBackendCoverage), String> {
+    let mut lexer = wast::lexer::Lexer::new(source);
     lexer.allow_confusing_unicode(true);
-    let buffer = ParseBuffer::new_with_lexer(lexer).map_err(|error| error.to_string())?;
-    let Wast { directives } =
-        parser::parse::<Wast<'_>>(&buffer).map_err(|error| error.to_string())?;
+    let buffer = ParseBuffer::new_with_lexer(lexer.clone()).map_err(|error| error.to_string())?;
     let mut runner = Runner::new(backend)?;
-    let mut cases = Vec::with_capacity(directives.len());
-    for directive in directives {
-        let line = directive.span().linecol_in(&source).0 + 1;
-        let kind = directive_kind(&directive);
-        if std::env::var_os("WASMD_SPEC_TRACE").is_some() {
-            eprintln!("{}:{line} {kind}", path.display());
+    let mut cases = Vec::new();
+    match parser::parse::<Wast<'_>>(&buffer) {
+        Ok(script) => {
+            for directive in script.directives {
+                cases.push(runner.case(path, source, directive));
+            }
         }
-        cases.push(CaseResult {
-            line,
-            directive: kind,
-            failure: runner.run(directive).err(),
-        });
+        Err(original) => {
+            let retry = ParseBuffer::new_with_lexer(lexer).map_err(|e| e.to_string())?;
+            let script = parser::parse::<core_script::ExtendedScript<'_>>(&retry)
+                .map_err(|_| original.to_string())?;
+            cases = script.run(&mut runner, path, source);
+        }
     }
     Ok((
         FileReport {
@@ -417,6 +427,19 @@ struct Runner {
 }
 
 impl Runner {
+    fn case(&mut self, path: &Path, source: &str, directive: WastDirective<'_>) -> CaseResult {
+        let line = directive.span().linecol_in(source).0 + 1;
+        let kind = directive_kind(&directive);
+        if std::env::var_os("WASMD_SPEC_TRACE").is_some() {
+            eprintln!("{}:{line} {kind}", path.display());
+        }
+        CaseResult {
+            line,
+            directive: kind,
+            failure: self.run(directive).err(),
+        }
+    }
+
     fn new(backend: ExecutionBackend) -> Result<Self, String> {
         Self::with_features(backend, wasmd::WasmFeatures::CORE_3)
     }
@@ -464,7 +487,7 @@ impl Runner {
                 if trace {
                     eprintln!("  encode");
                 }
-                let bytes = module.encode().map_err(|error| error.to_string())?;
+                let bytes = encode_module(&mut module)?;
                 if trace {
                     eprintln!("  instantiate {} bytes", bytes.len());
                 }
@@ -478,7 +501,7 @@ impl Runner {
             }
             WastDirective::ModuleDefinition(mut module) => {
                 let name = module.name().map(|id| id.name().to_owned());
-                let bytes = module.encode().map_err(|error| error.to_string())?;
+                let bytes = encode_module(&mut module)?;
                 if let Some(name) = name {
                     self.definitions.insert(name, bytes.clone());
                 }
@@ -538,53 +561,43 @@ impl Runner {
                 if self.thread_context.is_some() {
                     self.assert_threads_trap(exec, message)
                 } else {
-                    self.execute(exec)
-                        .map_or(Ok(()), |_| Err("expected a trap".into()))
+                    self.assert_core_trap(exec, message)
                 }
             }
-            WastDirective::AssertExhaustion { call, .. } => match self.invoke(&call) {
-                Err(error) if error.contains("exhaust") || error.contains("stack") => Ok(()),
-                Err(error) => Err(format!("expected exhaustion, got {error}")),
-                Ok(_) => Err("expected exhaustion".into()),
-            },
+            WastDirective::AssertExhaustion { call, .. } => {
+                match self.execute_trap(WastExecute::Invoke(call)) {
+                    Some(Trap::CallStackExhausted | Trap::ValueStackExhausted) => Ok(()),
+                    Some(error) => Err(format!("expected exhaustion, got {error}")),
+                    None => Err("expected exhaustion".into()),
+                }
+            }
             WastDirective::AssertException { exec, .. } => match self.execute_trap(exec) {
                 Some(Trap::UncaughtException(_)) => Ok(()),
                 Some(trap) => Err(format!("expected exception, got {trap}")),
                 None => Err("expected exception".into()),
             },
             WastDirective::AssertMalformed { mut module, .. }
-            | WastDirective::AssertMalformedCustom { mut module, .. } => match module.to_test() {
-                Err(_) => Ok(()),
-                Ok(QuoteWatTest::Text(text)) => {
-                    malformed_text(&text, &self.engine.config().decoder_config())
+            | WastDirective::AssertMalformedCustom { mut module, .. } => {
+                match encode_module(&mut module) {
+                    Err(_) => Ok(()),
+                    Ok(bytes) => wasmd_binary::decode_module_with_config(
+                        &bytes,
+                        self.engine.config().decoder_config(),
+                    )
+                    .map_or(Ok(()), |_| Err("module decoded successfully".into())),
                 }
-                Ok(QuoteWatTest::Binary(bytes)) => wasmd_binary::decode_module_with_config(
-                    &bytes,
-                    self.engine.config().decoder_config(),
-                )
-                .map_or(Ok(()), |_| Err("module decoded successfully".into())),
-            },
+            }
             WastDirective::AssertInvalid { mut module, .. }
             | WastDirective::AssertInvalidCustom { mut module, .. } => {
-                let bytes = module
-                    .encode()
+                let bytes = encode_module(&mut module)
                     .map_err(|error| format!("invalid module failed text encoding: {error}"))?;
-                let decoded = wasmd_binary::decode_module_with_config(
-                    &bytes,
-                    self.engine.config().decoder_config(),
-                )
-                .map_err(|error| format!("invalid module was malformed: {error}"))?;
-                wasmd_validation::validate_module_with_features(
-                    &decoded,
-                    self.engine.config().wasm_features(),
-                )
-                .map_or(Ok(()), |()| Err("module validated successfully".into()))
+                self.assert_invalid(&bytes)
             }
             WastDirective::AssertUnlinkable { mut module, .. } => {
-                let bytes = module.encode().map_err(|error| error.to_string())?;
+                let bytes = wasmd_text::encode_wat(&mut module).map_err(|e| e.to_string())?;
                 let compiled = self.compile(&bytes)?;
                 self.engine
-                    .instantiate(&compiled, &self.linker, &mut self.store)
+                    .preinstantiate(&compiled, &self.linker)
                     .map_or(Ok(()), |_| Err("module linked successfully".into()))
             }
             WastDirective::Thread(thread) => self.spawn_script_thread(&thread),
@@ -659,7 +672,7 @@ impl Runner {
                 _ => Err(format!("missing global export {global:?}")),
             },
             WastExecute::Wat(mut wat) => {
-                let bytes = wat.encode().map_err(|error| error.to_string())?;
+                let bytes = wasmd_text::encode_wat(&mut wat).map_err(|e| e.to_string())?;
                 self.instantiate(&bytes).map(|_| Vec::new())
             }
         }
@@ -681,24 +694,17 @@ impl Runner {
     }
 }
 
-fn malformed_text(text: &[u8], config: &wasmd_binary::DecoderConfig) -> Result<(), String> {
-    let Ok(source) = std::str::from_utf8(text) else {
-        return Ok(());
-    };
-    let mut lexer = wast::lexer::Lexer::new(source);
-    lexer.allow_confusing_unicode(true);
-    let Ok(buffer) = ParseBuffer::new_with_lexer(lexer) else {
-        return Ok(());
-    };
-    let Ok(mut wat) = parser::parse::<Wat<'_>>(&buffer) else {
-        return Ok(());
-    };
-    let Ok(bytes) = wat.encode() else {
-        return Ok(());
-    };
-    wasmd_binary::decode_module_with_config(&bytes, *config).map_or(Ok(()), |_| {
-        Err("quoted module parsed and decoded successfully".into())
-    })
+fn encode_module(module: &mut QuoteWat<'_>) -> Result<Vec<u8>, String> {
+    if let QuoteWat::Wat(wat) = module {
+        return wasmd_text::encode_wat(wat).map_err(|e| e.to_string());
+    }
+    match module.to_test().map_err(|e| e.to_string())? {
+        QuoteWatTest::Text(text) => {
+            wasmd_text::encode(std::str::from_utf8(&text).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())
+        }
+        QuoteWatTest::Binary(bytes) => Ok(bytes),
+    }
 }
 
 fn arg_value(argument: &WastArg<'_>) -> Result<Value, String> {

@@ -1,0 +1,114 @@
+# MongoDB HTTP service in a Wasm worker
+
+This example links the [Wasmd HTTP bindings](../../bindings/rust/wasmd-http/)
+and [wasmd-mongodb-driver](../../bindings/rust/wasmd-mongodb/) into the Wasm
+file. The preparation script adapts MongoDB's Rust driver 2.8.2 to the Wasmd
+WASI network imports. The application uses that package as `mongodb`.
+
+## Run locally
+
+Use a dedicated test database. The included [wasmd.yaml](wasmd.yaml)
+publishes the API on loopback. It allows raw TCP to a local MongoDB server
+on port 27017. The example has no HTTP authentication and permits writes.
+Keep it on a trusted development machine.
+
+From the repository root, run
+
+```sh
+rustup target add wasm32-wasip1
+python3 bindings/rust/wasmd-mongodb/prepare.py
+cargo build --locked --release --target wasm32-wasip1 --manifest-path examples/mongodb-http/Cargo.toml
+cargo build --locked --release -p wasmd-cli
+target/release/wasmd compose -f examples/mongodb-http/wasmd.yaml up
+```
+
+Use `up -d` for background execution. To stop that deployment, run
+`target/release/wasmd compose -f examples/mongodb-http/wasmd.yaml down`.
+For a different HTTP port set `HTTP_PORT` before launch.
+
+The default connection string is
+`mongodb://localhost:27017/?directConnection=true&compressors=zlib`.
+Set `MONGO_URI` in the parent environment or a local `.env` beside
+`wasmd.yaml`. Include `compressors=zlib` on custom URIs to request zlib when
+the server supports it. The manifest sets `MONGO_DATABASE` to `wasmd_demo`
+by default. The example only writes to `wasmd_http_jobs`. For a remote
+server, request TLS in the URI and replace `allow_tcp` with the exact
+`allow_tls` endpoints. See [network permissions](../../docs/network.md)
+for private CAs and DNS seed lists.
+
+To bound stalled reads and writes, include `socketTimeoutMS=15000` in
+the URI. The [driver adapter](../../bindings/rust/wasmd-mongodb/#socket-timeouts-and-idle-workers)
+applies this limit to application sockets. Choose a value that accommodates
+your slowest expected database operation.
+
+## Warm up the service
+
+In another terminal, check HTTP liveness with `/health`. Use `/ping` to
+initialize the driver and verify a round trip to MongoDB. SCRAM authentication
+runs inside Wasm and can take tens of seconds on the first connection.
+
+```sh
+base=http://127.0.0.1:8080
+curl -fi "$base/health"
+curl -fi -w '\n%{time_total} seconds\n' "$base/ping"
+curl -fi -w '\n%{time_total} seconds\n' "$base/ping"
+```
+
+For multiple workers, issue concurrent pings and check for one distinct
+`x-mongodb-client` value per worker before measuring steady-state latency.
+One successful ping only warms the worker that handled it.
+
+## Exercise the API
+
+```sh
+curl -X POST "$base/indexes"
+curl -H 'Content-Type: application/json' -d '{"title":"Engineer","category":"Tech"}' "$base/jobs"
+curl "$base/jobs?page=1&limit=20"
+curl "$base/stats"
+curl "$base/categories"
+```
+
+Use the `id` returned by the insert in place of `JOB_ID`.
+
+```sh
+curl "$base/jobs/JOB_ID"
+curl -X PATCH -H 'Content-Type: application/json' -d '{"title":"Senior Engineer"}' "$base/jobs/JOB_ID"
+```
+
+| Route | Behavior |
+| --- | --- |
+| `GET /health` | HTTP liveness without connecting to the database |
+| `GET /ping` | MongoDB ping |
+| `POST /indexes` | Create the category index idempotently |
+| `POST /jobs` | Insert a document with title and category, return HTTP 201 |
+| `GET /jobs/{id}` | Find one job by ObjectId |
+| `PATCH /jobs/{id}` | Change only the title and return the updated document |
+| `GET /jobs` | List jobs by descending ID with a separate total count. Page defaults to 1, limit to 20. |
+| `GET /categories` | List distinct category strings |
+| `GET /stats` | Aggregate counts grouped by category |
+
+The service accepts bodies up to 8192 bytes, titles up to 200 UTF-8 bytes,
+categories up to 64 bytes, page numbers up to 10000 and limits up to 100.
+The request parser accepts explicit fields and rejects arbitrary filter or
+update expressions. Database failures produce a generic HTTP 503.
+
+## Check reuse and concurrency
+
+Each persistent worker runs one handler at a time on its own current-thread
+Tokio runtime. It creates a `mongodb::Client` lazily and retains its pool
+across requests. Increasing `workers` allows concurrent handlers and creates
+independent pools. By default this example sets `maxPoolSize=1` per server
+and worker. The driver may open additional monitoring sockets.
+
+With one worker, `x-wasmd-instance` stays constant and `x-wasmd-requests`
+increments. Successful database requests include `x-mongodb-client`, which
+stays constant for a retained driver client. These headers identify guest
+objects. Use the [benchmark](../../docs/mongodb-http-benchmark.md) to check
+physical connection reuse with MongoDB's server-side connection metrics.
+
+The demo sets a 180-second guest deadline and a fuel budget of 20 billion
+per request. A guest trap, timeout or fuel exhaustion discards the instance
+and its pool. The next request to that worker starts a new instance. Measure
+both cold and warm requests before choosing service limits.
+The Tokio runtime advances when the worker handles a request. Idle workers
+do not continuously run topology-monitoring tasks.

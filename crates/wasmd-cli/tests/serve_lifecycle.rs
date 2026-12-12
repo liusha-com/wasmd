@@ -122,6 +122,142 @@ fn echo_source() -> String {
     )
 }
 
+// Prefix each response with a byte from persistent guest state. Single-letter
+// bodies exercise guest faults, including traps after a successful respond().
+const REACTOR: &str = r#"(module
+    (import "wasmd_http_v1" "request_body" (func $body (param i32 i32) (result i32)))
+    (import "wasmd_http_v1" "respond" (func $send (param i32 i32 i32 i32) (result i32)))
+    (memory (export "memory") 1 1)
+    (global $count (mut i32) (i32.const 0))
+    (data (i32.const 0) "{\22status\22:200}")
+    (func (export "_initialize") i32.const 40 global.set $count)
+    (func (export "wasmd_http_handle") (local $len i32) (local $tag i32)
+        global.get $count i32.const 1 i32.add global.set $count
+        i32.const 1024 global.get $count i32.store8
+        i32.const 0 i32.const 0 call $body local.set $len
+        i32.const 1025 local.get $len call $body local.get $len i32.ne if unreachable end
+        local.get $len if i32.const 1025 i32.load8_u local.set $tag end
+        local.get $tag i32.const 78 i32.eq if return end
+        local.get $tag i32.const 76 i32.eq if loop br 0 end end
+        local.get $tag i32.const 77 i32.eq if
+            i32.const 0 i32.const 14 i32.const -1 i32.const 1 call $send drop
+        end
+        i32.const 0 i32.const 14 i32.const 1024 local.get $len i32.const 1 i32.add call $send drop
+        local.get $tag i32.const 84 i32.eq if unreachable end
+        local.get $tag i32.const 68 i32.eq if
+            i32.const 0 i32.const 14 i32.const 0 i32.const 0 call $send drop
+        end))"#;
+
+#[test]
+fn only_persistent_reactors_retain_guest_state_across_requests() {
+    let client = client();
+    for policy in ["fresh", "pool", "snapshot", "persistent"] {
+        let service = Service::start(REACTOR, &["--lifecycle", policy]);
+        for (index, body) in [b"abc\0\xff".as_slice(), b"", b"z"].into_iter().enumerate() {
+            let response = client
+                .post(&service.url)
+                .body(body.to_vec())
+                .send()
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let reused = if policy == "persistent" { index } else { 0 };
+            let bytes = response.bytes().unwrap();
+            assert_eq!(usize::from(bytes[0]), 41 + reused);
+            assert_eq!(&bytes[1..], body);
+            let metrics = service.metrics();
+            assert_eq!(metrics["reactor"]["starts"], index + 1 - reused);
+            assert_eq!(metrics["reactor"]["reused"], reused);
+        }
+    }
+}
+
+#[test]
+fn failed_handlers_discard_state_and_any_staged_response() {
+    let service = Service::start(
+        REACTOR,
+        &[
+            "--lifecycle",
+            "persistent",
+            "--max-body-bytes",
+            "8",
+            "--fuel",
+            "2000",
+        ],
+    );
+    let client = client();
+    let post = |body: &'static str| client.post(&service.url).body(body).send().unwrap();
+    assert_eq!(post("a").text().unwrap(), ")a");
+    assert_eq!(post("123456789").status(), 413);
+    assert_eq!(post("b").text().unwrap(), "*b");
+    for _ in 0..3 {
+        service.metrics();
+    }
+    for (index, fault) in ["T", "N", "D", "L", "M", "12345678"].iter().enumerate() {
+        assert_eq!(post(fault).status(), 500);
+        assert_eq!(service.metrics()["reactor"]["discarded"], index + 1);
+        assert_eq!(post("ok").text().unwrap(), ")ok");
+        assert_eq!(service.metrics()["reactor"]["starts"], index + 2);
+    }
+}
+
+#[test]
+fn request_metadata_is_scoped_to_the_current_call() {
+    let service = Service::start(
+        r#"(module
+            (import "wasmd_http_v1" "request_head" (func $head (param i32 i32) (result i32)))
+            (import "wasmd_http_v1" "respond" (func $send (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1 1)
+            (data (i32.const 0) "{\22status\22:200}")
+            (func (export "wasmd_http_handle") (local $size i32)
+                i32.const 0 i32.const 1 call $head local.set $size
+                i32.const 64 local.get $size call $head local.get $size i32.ne if unreachable end
+                i32.const 0 i32.const 14 i32.const 64 local.get $size call $send drop))"#,
+        &["--lifecycle", "persistent"],
+    );
+    let client = client();
+    let head: serde_json::Value = client
+        .post(format!("{}/jobs?a=1%202", service.url))
+        .header("X-Test", "one")
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(head["method"], "POST");
+    assert_eq!(head["path"], "/jobs");
+    assert_eq!(head["query"], "a=1%202");
+    assert_eq!(head["headers"]["x-test"], "one");
+    assert!(head.get("body_file").is_none());
+    let next: serde_json::Value = client.get(&service.url).send().unwrap().json().unwrap();
+    assert_eq!(next["method"], "GET");
+    assert_eq!(next["path"], "/");
+    assert_eq!(next["query"], "");
+    assert!(next["headers"].get("x-test").is_none());
+}
+
+#[test]
+fn execution_timeout_replaces_only_the_interrupted_session() {
+    let service = Service::start(
+        REACTOR,
+        &[
+            "--lifecycle",
+            "persistent",
+            "--timeout-ms",
+            "300",
+            "--fuel",
+            "18446744073709551615",
+        ],
+    );
+    let client = client();
+    let post = |body: &'static str| client.post(&service.url).body(body).send().unwrap();
+    assert_eq!(post("ok").text().unwrap(), ")ok");
+    assert_eq!(post("L").status(), 500);
+    let event = service.event("wasmd.serve.error");
+    assert!(event["message"].as_str().unwrap().contains("cancel"));
+    assert_eq!(service.metrics()["reactor"]["discarded"], 1);
+    assert_eq!(post("ok").text().unwrap(), ")ok");
+    assert_eq!(post("ok").text().unwrap(), "*ok");
+}
+
 #[test]
 fn concurrent_core_requests_echo_independent_exchange_bodies_in_every_policy() {
     for mode in ["fresh", "pool", "snapshot"] {
@@ -302,6 +438,18 @@ fn start_deadline_and_full_queue_are_bounded_and_recover_capacity() {
 
 #[test]
 fn invalid_lifecycle_options_are_rejected_before_opening_a_service() {
+    let root = tempfile::tempdir().unwrap();
+    let module = root.path().join("command.wasm");
+    fs::write(&module, wasmd_text::encode(&echo_source()).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wasmd"))
+        .env("WASMD_CONFIG", root.path().join("home"))
+        .arg("run")
+        .arg(&module)
+        .args(["-p", "127.0.0.1:0:8080", "--lifecycle", "persistent"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("wasmd_http_handle"));
     for arguments in [
         vec!["--lifecycle", "reuse-live"],
         vec!["--workers", "0"],

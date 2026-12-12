@@ -1,6 +1,36 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.1
+
+### Core 3.0 compatibility
+
+- Updated the official Core test suite to `WebAssembly/spec@c92c47a` and
+  checked all 260 files on the interpreter and Cranelift hybrid backend.
+- Fixed reference subtyping and casts, GC constant expressions, cross-module
+  type identity, vector array initialization, array trap precedence, null
+  tail calls and checked-build overflow in relaxed SIMD dot products.
+- Corrected WAT type abbreviations, supertype lists, tag import order and
+  Unicode escapes. The WAST runner now verifies trap categories and checks
+  linking separately from execution.
+
+### Added
+
+- Added `--lifecycle persistent` for Core HTTP workers, Rust async request
+  and response bindings, and Compose settings for `lifecycle`, `workers` and
+  `queue_capacity`. Each persistent worker keeps its own instance and drops
+  it on traps, invalid responses or resource-limit failures during execution.
+- Packaged the Wasmd port of MongoDB Rust Driver 2.8.2 as a reusable path
+  dependency with zlib support. Added a jobs API and a loopback benchmark
+  covering concurrent HTTP, TLS, authentication, pool reuse and compression.
+- Compose services accept `allow_tcp`, `allow_tls`, `allow_dns` and `tls_ca`.
+  Relative CA paths resolve from the directory containing the manifest.
+- Added endpoint-scoped TCP, TLS and DNS grants, async network imports and
+  `wasmd run --async`. WASI 0.2 and 0.3 components can use outbound TCP
+  and address lookup. Core guests can use `wasmd_net_v1` with WASI descriptors.
+- Added Rust guest bindings and a buildable WASI port of the MongoDB Rust
+  driver with a loopback integration test for TCP, TLS and SCRAM-SHA-256.
+
+## 0.2.0
 
 ### Added
 

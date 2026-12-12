@@ -85,7 +85,11 @@ fn invoke_function_with_caller(
     arguments: &[Value],
     caller: Option<Arc<InstanceInner>>,
 ) -> Result<Vec<Value>, Trap> {
-    check_values(arguments, &function.function_type().parameters)?;
+    check_values(
+        arguments,
+        &function.function_type().parameters,
+        Some(function),
+    )?;
     store.enter_call()?;
     let result = invoke_entered(function, store, arguments, caller);
     store.exit_call();
@@ -108,7 +112,7 @@ fn invoke_entered(
                 let results =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(&arguments)))
                         .map_err(|_| Trap::Host("host function panicked".into()))??;
-                check_values(&results, &current.function_type().results)?;
+                check_values(&results, &current.function_type().results, Some(&current))?;
                 return Ok(results);
             }
             FunctionKind::HostWithCaller(callback) => {
@@ -117,7 +121,7 @@ fn invoke_entered(
                     callback(&caller, &arguments)
                 }))
                 .map_err(|_| Trap::Host("host function panicked".into()))??;
-                check_values(&results, &current.function_type().results)?;
+                check_values(&results, &current.function_type().results, Some(&current))?;
                 return Ok(results);
             }
             FunctionKind::HostWithStore(callback) => {
@@ -125,7 +129,7 @@ fn invoke_entered(
                     callback(store, &arguments)
                 }))
                 .map_err(|_| Trap::Host("store-aware host function panicked".into()))??;
-                check_values(&results, &current.function_type().results)?;
+                check_values(&results, &current.function_type().results, Some(&current))?;
                 return Ok(results);
             }
             FunctionKind::HostResumable(callback) => {
@@ -140,7 +144,7 @@ fn invoke_entered(
                             .map_err(|_| Trap::Host("resumable host function panicked".into()))?;
                     if let std::task::Poll::Ready(results) = result {
                         let results = results?;
-                        check_values(&results, &current.function_type().results)?;
+                        check_values(&results, &current.function_type().results, Some(&current))?;
                         return Ok(results);
                     }
                     std::thread::yield_now();
@@ -241,7 +245,7 @@ fn invoke_entered(
                         continue;
                     }
                 };
-                check_values(&results, &current.function_type().results)?;
+                check_values(&results, &current.function_type().results, Some(&current))?;
                 return Ok(results);
             }
         }
@@ -263,7 +267,7 @@ fn invoke_async_host(
         drive_host_future(store, future.as_mut())
     }))
     .map_err(|_| Trap::Host(panic_message.into()))??;
-    check_values(&results, expected_results)?;
+    check_values(&results, expected_results, None)?;
     Ok(results)
 }
 
@@ -380,7 +384,7 @@ fn execute_instruction(
         }
         Instruction::ReturnCallReference(type_index) => {
             let Value::FuncRef(Some(function)) = frame.pop()? else {
-                return Err(Trap::UndefinedElement);
+                return Err(Trap::NullReference);
             };
             instance
                 .types
@@ -824,7 +828,7 @@ fn execute_instruction(
             let fields = struct_fields(instance, *type_index)?;
             let reference = store.allocate_gc(
                 *type_index,
-                gc_supertypes(instance, *type_index),
+                instance.gc_type(*type_index),
                 GcKind::Struct,
                 fields.len(),
                 |values| {
@@ -850,7 +854,7 @@ fn execute_instruction(
             let fields = struct_fields(instance, *type_index)?;
             let reference = store.allocate_gc(
                 *type_index,
-                gc_supertypes(instance, *type_index),
+                instance.gc_type(*type_index),
                 GcKind::Struct,
                 fields.len(),
                 |values| {
@@ -912,7 +916,7 @@ fn execute_instruction(
             let field = array_field(instance, *type_index)?;
             let reference = store.allocate_gc(
                 *type_index,
-                gc_supertypes(instance, *type_index),
+                instance.gc_type(*type_index),
                 GcKind::Array,
                 length,
                 |values| {
@@ -928,7 +932,7 @@ fn execute_instruction(
             let value = default_storage(array_field(instance, *type_index)?.storage_type)?;
             let reference = store.allocate_gc(
                 *type_index,
-                gc_supertypes(instance, *type_index),
+                instance.gc_type(*type_index),
                 GcKind::Array,
                 length,
                 |values| {
@@ -943,7 +947,7 @@ fn execute_instruction(
             let field = array_field(instance, *type_index)?;
             let reference = store.allocate_gc(
                 *type_index,
-                gc_supertypes(instance, *type_index),
+                instance.gc_type(*type_index),
                 GcKind::Array,
                 usize_index(*length),
                 |values| {
@@ -1043,9 +1047,20 @@ fn execute_instruction(
             let length = usize_index(frame.pop_i32()?);
             let offset = usize_index(frame.pop_i32()?);
             let field = array_field(instance, *type_index)?;
+            // Source bounds take precedence over GC admission. Release the segment
+            // lock before a possible collection and recheck when copying the bytes.
+            array_values_from_data(
+                instance,
+                data.as_u32(),
+                offset,
+                length,
+                field.storage_type,
+                None,
+            )
+            .inspect_err(|_| store.record_gc_rejection())?;
             let reference = store.allocate_gc(
                 *type_index,
-                gc_supertypes(instance, *type_index),
+                instance.gc_type(*type_index),
                 GcKind::Array,
                 length,
                 |values| {
@@ -1055,7 +1070,7 @@ fn execute_instruction(
                         offset,
                         length,
                         field.storage_type,
-                        values,
+                        Some(values),
                     )
                 },
             )?;
@@ -1068,13 +1083,21 @@ fn execute_instruction(
         } => {
             let length = usize_index(frame.pop_i32()?);
             let offset = usize_index(frame.pop_i32()?);
+            array_values_from_element(instance, element.as_u32(), offset, length, None)
+                .inspect_err(|_| store.record_gc_rejection())?;
             let reference = store.allocate_gc(
                 *type_index,
-                gc_supertypes(instance, *type_index),
+                instance.gc_type(*type_index),
                 GcKind::Array,
                 length,
                 |values| {
-                    array_values_from_element(instance, element.as_u32(), offset, length, values)
+                    array_values_from_element(
+                        instance,
+                        element.as_u32(),
+                        offset,
+                        length,
+                        Some(values),
+                    )
                 },
             )?;
             frame.push(Value::GcRef(Some(reference)))?;
@@ -1087,15 +1110,6 @@ fn execute_instruction(
             let reference = pop_gc(frame)?;
             ensure_gc_type(&reference, *type_index, instance)?;
             let field = array_field(instance, *type_index)?;
-            let mut copied = Vec::new();
-            array_values_from_data(
-                instance,
-                data.as_u32(),
-                source,
-                length,
-                field.storage_type,
-                &mut copied,
-            )?;
             let mut kind = reference
                 .0
                 .kind
@@ -1105,6 +1119,15 @@ fn execute_instruction(
                 return Err(Trap::CastFailure);
             };
             let range = checked_gc_range(destination, length, values.len())?;
+            let mut copied = Vec::new();
+            array_values_from_data(
+                instance,
+                data.as_u32(),
+                source,
+                length,
+                field.storage_type,
+                Some(&mut copied),
+            )?;
             values[range].clone_from_slice(&copied);
             Ok(Flow::Continue)
         }
@@ -1117,8 +1140,6 @@ fn execute_instruction(
             let destination = usize_index(frame.pop_i32()?);
             let reference = pop_gc(frame)?;
             ensure_gc_type(&reference, *type_index, instance)?;
-            let mut copied = Vec::new();
-            array_values_from_element(instance, element.as_u32(), source, length, &mut copied)?;
             let mut kind = reference
                 .0
                 .kind
@@ -1128,6 +1149,14 @@ fn execute_instruction(
                 return Err(Trap::CastFailure);
             };
             let range = checked_gc_range(destination, length, values.len())?;
+            let mut copied = Vec::new();
+            array_values_from_element(
+                instance,
+                element.as_u32(),
+                source,
+                length,
+                Some(&mut copied),
+            )?;
             values[range].clone_from_slice(&copied);
             Ok(Flow::Continue)
         }
@@ -1299,99 +1328,24 @@ fn ensure_gc_type(
     expected: TypeIndex,
     instance: &InstanceInner,
 ) -> Result<(), Trap> {
-    if concrete_subtype(instance, reference.type_index(), expected) {
+    if instance
+        .type_ids
+        .get(usize_index(expected.as_u32()))
+        .is_some_and(|id| reference.is_subtype_of(id))
+    {
         Ok(())
     } else {
         Err(Trap::CastFailure)
     }
 }
 
-fn concrete_subtype(instance: &InstanceInner, actual: TypeIndex, expected: TypeIndex) -> bool {
-    if actual == expected
-        || instance.type_ids.get(usize_index(actual.as_u32()))
-            == instance.type_ids.get(usize_index(expected.as_u32()))
-    {
-        return true;
-    }
-    let mut work = vec![actual];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(index) = work.pop() {
-        if instance.type_ids.get(usize_index(index.as_u32()))
-            == instance.type_ids.get(usize_index(expected.as_u32()))
-        {
-            return true;
-        }
-        if seen.insert(index.as_u32()) {
-            if let Some(subtype) = instance.types.get(usize_index(index.as_u32())) {
-                work.extend(subtype.supertypes.iter().copied());
-            }
-        }
-    }
-    false
-}
-
-fn gc_supertypes(instance: &InstanceInner, actual: TypeIndex) -> Vec<TypeIndex> {
-    let mut result = Vec::new();
-    let mut work = vec![actual];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(index) = work.pop() {
-        if seen.insert(index.as_u32()) {
-            if index != actual {
-                result.push(index);
-            }
-            if let Some(subtype) = instance.types.get(usize_index(index.as_u32())) {
-                work.extend(subtype.supertypes.iter().copied());
-            }
-        }
-    }
-    result
-}
-
 fn reference_matches(value: &Value, target: ReferenceType, instance: &InstanceInner) -> bool {
     if value.is_null_reference() {
         return target.is_nullable();
     }
-    match target.heap_type() {
-        HeapType::Concrete(expected) => match value {
-            Value::GcRef(Some(reference)) => {
-                concrete_subtype(instance, reference.type_index(), expected)
-            }
-            Value::FuncRef(Some(function)) => {
-                function_type(instance, expected).is_ok()
-                    && instance
-                        .type_ids
-                        .get(usize_index(expected.as_u32()))
-                        .is_some_and(|expected| function.is_subtype_of(expected))
-            }
-            _ => false,
-        },
-        HeapType::Abstract(target) => match value {
-            Value::I31(_) => matches!(
-                target,
-                AbstractHeapType::I31 | AbstractHeapType::Eq | AbstractHeapType::Any
-            ),
-            Value::GcRef(Some(reference)) => match instance
-                .types
-                .get(usize_index(reference.type_index().as_u32()))
-                .map(|subtype| &subtype.composite_type)
-            {
-                Some(CompositeType::Struct(_)) => matches!(
-                    target,
-                    AbstractHeapType::Struct | AbstractHeapType::Eq | AbstractHeapType::Any
-                ),
-                Some(CompositeType::Array(_)) => matches!(
-                    target,
-                    AbstractHeapType::Array | AbstractHeapType::Eq | AbstractHeapType::Any
-                ),
-                _ => false,
-            },
-            Value::FuncRef(Some(_)) => target == AbstractHeapType::Func,
-            Value::ExternRef(Some(_)) => target == AbstractHeapType::Extern,
-            Value::ExnRef(Some(_)) => target == AbstractHeapType::Exn,
-            Value::AnyExternRef(Some(_)) => target == AbstractHeapType::Any,
-            _ => false,
-        },
-    }
+    let expected = ValueType::Reference(target);
+    let id = crate::instance::concrete_id(expected, &instance.type_ids);
+    value_matches_type(value, expected, id)
 }
 
 fn reference_equal(left: &Value, right: &Value) -> bool {
@@ -1508,7 +1462,7 @@ fn array_values_from_data(
     offset: usize,
     length: usize,
     storage: StorageType,
-    output: &mut Vec<Value>,
+    output: Option<&mut Vec<Value>>,
 ) -> Result<(), Trap> {
     let segments = instance
         .data
@@ -1527,13 +1481,17 @@ fn array_values_from_data(
         StorageType::Value(ValueType::Number(
             wasmd_types::NumberType::I64 | wasmd_types::NumberType::F64,
         )) => 8,
-        StorageType::Value(_) => {
-            return Err(Trap::Host("array.new_data requires numeric storage".into()));
+        StorageType::Value(ValueType::Vector(_)) => 16,
+        StorageType::Value(ValueType::Reference(_)) => {
+            return Err(Trap::Host(
+                "array data requires numeric or vector storage".into(),
+            ));
         }
     };
     let byte_length = length.checked_mul(width).ok_or(Trap::MemoryOutOfBounds)?;
     let range =
         checked_gc_range(offset, byte_length, bytes.len()).map_err(|_| Trap::MemoryOutOfBounds)?;
+    let Some(output) = output else { return Ok(()) };
     output
         .try_reserve_exact(length)
         .map_err(|_| Trap::GcAllocationFailed)?;
@@ -1553,8 +1511,13 @@ fn array_values_from_data(
             StorageType::Value(ValueType::Number(wasmd_types::NumberType::F64)) => Value::F64(
                 u64::from_le_bytes(chunk.try_into().map_err(|_| Trap::MemoryOutOfBounds)?),
             ),
-            StorageType::Value(_) => {
-                return Err(Trap::Host("array.new_data requires numeric storage".into()));
+            StorageType::Value(ValueType::Vector(_)) => {
+                Value::V128(chunk.try_into().map_err(|_| Trap::MemoryOutOfBounds)?)
+            }
+            StorageType::Value(ValueType::Reference(_)) => {
+                return Err(Trap::Host(
+                    "array data requires numeric or vector storage".into(),
+                ));
             }
         });
     }
@@ -1566,7 +1529,7 @@ fn array_values_from_element(
     element_index: u32,
     offset: usize,
     length: usize,
-    output: &mut Vec<Value>,
+    output: Option<&mut Vec<Value>>,
 ) -> Result<(), Trap> {
     let segments = instance
         .elements
@@ -1578,6 +1541,7 @@ fn array_values_from_element(
         .map_or(&[][..], Vec::as_slice);
     let range =
         checked_gc_range(offset, length, values.len()).map_err(|_| Trap::TableOutOfBounds)?;
+    let Some(output) = output else { return Ok(()) };
     output
         .try_reserve_exact(length)
         .map_err(|_| Trap::GcAllocationFailed)?;
@@ -2113,12 +2077,26 @@ fn block_signature(block_type: BlockType, instance: &InstanceInner) -> Result<Fu
     }
 }
 
-fn check_values(values: &[Value], types: &[ValueType]) -> Result<(), Trap> {
+fn check_values(
+    values: &[Value],
+    types: &[ValueType],
+    function: Option<&FunctionHandle>,
+) -> Result<(), Trap> {
     if values.len() != types.len()
-        || values
-            .iter()
-            .zip(types)
-            .any(|(value, value_type)| !value_matches_type(value, *value_type))
+        || values.iter().zip(types).any(|(value, value_type)| {
+            if let ValueType::Reference(reference) = value_type {
+                if let HeapType::Concrete(_) = reference.heap_type() {
+                    if let Some(FunctionKind::Defined { instance, .. }) =
+                        function.map(FunctionHandle::kind)
+                    {
+                        return !instance
+                            .upgrade()
+                            .is_some_and(|owner| reference_matches(value, *reference, &owner));
+                    }
+                }
+            }
+            !value_matches_type(value, *value_type, None)
+        })
     {
         return Err(Trap::Host("function value type mismatch".into()));
     }

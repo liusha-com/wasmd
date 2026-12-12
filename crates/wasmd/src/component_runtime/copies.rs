@@ -61,12 +61,19 @@ impl CopyEndpoint {
         Ok(())
     }
 
-    fn ready(&self, handle: u32) -> Result<Option<u32>, ComponentExecutionError> {
+    fn ready(
+        &self,
+        store: &mut Store,
+        handle: u32,
+    ) -> Result<Option<u32>, ComponentExecutionError> {
         match self {
             Self::Future(table, _, _) => table
                 .take_ready(handle)
                 .map(|status| status.map(super::ComponentFutureStatus::code)),
-            Self::Stream(table, _, _) => table.take_ready(handle),
+            Self::Stream(table, _, _) => {
+                table.progress_host_read(store, handle)?;
+                table.take_ready(handle)
+            }
         }
     }
 
@@ -179,7 +186,7 @@ pub(super) fn resumable_copy_function(
                 waitables
                     .progress_subtasks(store)
                     .map_err(component_host_trap)?;
-                let result = endpoint.ready(handle).map_err(component_host_trap)?;
+                let result = endpoint.ready(store, handle).map_err(component_host_trap)?;
                 if result.is_some() {
                     wait.as_mut().expect("synchronous waiter").pending = false;
                 }

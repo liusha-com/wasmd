@@ -142,14 +142,18 @@ assert_report_count() {
 }
 
 conformance() {
-    local backend profile suite expected report category
+    local backend profile suite report category
     build_runner
     for backend in interpreter cranelift; do
         for profile in core threads; do
-            if [[ $profile == core ]]; then suite=$core/test/core; expected=65294; else suite=$threads/test/core/threads; expected=551; fi
+            if [[ $profile == core ]]; then suite=$core/test/core; else suite=$threads/test/core/threads; fi
             report=$out/$profile-$backend.md
             gate "$profile-$backend" "$runner" "$suite" "$report" "$backend" "$profile"
-            assert_report_count "$report" 'Passed directives' "$expected"
+            if [[ $profile == core ]]; then
+                "$python" "$scripts/check-core-report.py" "$report"
+                continue
+            fi
+            assert_report_count "$report" 'Passed directives' 551
             for category in Failed Disputed Deferred Skipped; do assert_report_count "$report" "$category directives" 0; done
         done
     done

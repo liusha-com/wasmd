@@ -71,6 +71,10 @@ pub const WASI_02_INTERFACE_FAMILIES: &[&str] = &[
     "wasi:random/insecure-seed",
     "wasi:http/types",
     "wasi:http/outgoing-handler",
+    "wasi:sockets/network",
+    "wasi:sockets/instance-network",
+    "wasi:sockets/ip-name-lookup",
+    "wasi:sockets/tcp-create-socket",
     "wasi:sockets/tcp",
     "wasi:sockets/udp",
 ];
@@ -95,6 +99,7 @@ const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 struct InputStream {
     bytes: Vec<u8>,
     cursor: usize,
+    tcp: Option<Arc<sockets::Connection>>,
 }
 
 #[derive(Debug)]
@@ -109,6 +114,7 @@ enum OutputTarget {
     Stdout,
     Stderr,
     File(FileOutputTarget),
+    Tcp(Arc<sockets::Connection>),
     HttpBody(Arc<Mutex<Vec<u8>>>),
 }
 
@@ -123,6 +129,7 @@ struct FileOutputTarget {
 enum PollSource {
     Input(Arc<Mutex<InputStream>>),
     Output(Arc<Mutex<OutputStream>>),
+    Tcp(Arc<Mutex<sockets::Tcp>>),
     Deadline(Instant),
     Deterministic(bool),
 }
@@ -195,6 +202,7 @@ pub struct Wasi02Ctx {
     deterministic_clock_nanos: Option<u64>,
     monotonic_origin: Instant,
     preopens: Vec<(Arc<FsDescriptor>, String)>,
+    network: Arc<sockets::Network>,
     http_allowed_authorities: Option<Vec<String>>,
     http_routes: BTreeMap<String, SocketAddr>,
     max_http_header_bytes: u64,
@@ -281,6 +289,7 @@ pub struct Wasi02CtxBuilder {
     monotonic_clock: bool,
     deterministic_clock_nanos: Option<u64>,
     preopens: Vec<PreopenConfig>,
+    tcp_authorities: Vec<String>,
     http_allowed_authorities: Option<Vec<String>>,
     http_routes: Vec<(String, SocketAddr)>,
     max_http_header_bytes: u64,
@@ -305,6 +314,7 @@ impl Default for Wasi02CtxBuilder {
             monotonic_clock: false,
             deterministic_clock_nanos: None,
             preopens: Vec::new(),
+            tcp_authorities: Vec::new(),
             http_allowed_authorities: None,
             http_routes: Vec::new(),
             max_http_header_bytes: DEFAULT_MAX_HTTP_HEADER_BYTES,
@@ -440,6 +450,14 @@ impl Wasi02CtxBuilder {
         self
     }
 
+    /// Grants name lookup and outbound TCP access to one exact `host:port`.
+    /// IPv6 literals require brackets. Addresses are resolved and pinned at build time.
+    #[must_use]
+    pub fn allow_tcp_to(mut self, authority: impl Into<String>) -> Self {
+        self.tcp_authorities.push(authority.into());
+        self
+    }
+
     /// Grants outgoing HTTP access to every syntactically valid HTTP(S) authority.
     #[must_use]
     pub fn allow_http(mut self) -> Self {
@@ -483,7 +501,7 @@ impl Wasi02CtxBuilder {
     /// # Errors
     ///
     /// Returns an error when an environment key is malformed, the initial guest path is not
-    /// absolute and normalized, or the configured random-request limit is zero.
+    /// absolute and normalized, a TCP authority is invalid or unresolvable, or a limit is zero.
     pub fn build(self) -> Result<Wasi02Ctx, Wasi02Error> {
         for (key, _) in &self.environment {
             if key.is_empty() || key.contains(['=', '\0']) {
@@ -551,9 +569,7 @@ impl Wasi02CtxBuilder {
             ));
         }
         let deterministic = self.deterministic_seed.is_some();
-        let stdin = self
-            .stdin
-            .map(|bytes| Arc::new(Mutex::new(InputStream { bytes, cursor: 0 })));
+        let stdin = self.stdin.map(InputStream::buffered);
         let output = |destination| {
             Arc::new(Mutex::new(OutputStream {
                 bytes: Vec::new(),
@@ -580,6 +596,7 @@ impl Wasi02CtxBuilder {
             deterministic_clock_nanos: self.deterministic_clock_nanos,
             monotonic_origin: Instant::now(),
             preopens,
+            network: Arc::new(sockets::Network::build(&self.tcp_authorities)?),
             http_allowed_authorities: self.http_allowed_authorities,
             http_routes: http::build_routes(self.http_routes)?,
             max_http_header_bytes: self.max_http_header_bytes,
@@ -596,7 +613,7 @@ pub fn add_to_linker(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>) {
         add_clocks(linker, context, version);
         add_filesystem(linker, context, version);
         http::add_to_linker(linker, context, version);
-        sockets::add_to_linker(linker, version);
+        sockets::add_to_linker(linker, context, version);
         add_environment(linker, context, version);
         add_exit(linker, version);
         add_insecure_random(linker, context, version);
@@ -651,7 +668,7 @@ fn add_wasi_03_version(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, v
     }
     http::add_wasi_03_to_linker(linker, context, version);
     stdio_03::add_to_linker(linker, context, version);
-    sockets::add_wasi_03_denied(linker, version);
+    sockets::add_wasi_03(linker, context, version);
     add_terminals(linker, version);
 }
 
@@ -849,16 +866,16 @@ fn add_poll(linker: &mut ComponentLinker, version: &str) {
     linker.define_instance_resource_func(
         &interface,
         "[method]pollable.block",
-        |_store, host, values| {
+        |store, host, values| {
             let [value] = values else {
                 return Err(host_error("pollable.block expects self"));
             };
             let pollable = host.resource::<Pollable>(value)?;
-            pollable_block(&pollable.0)?;
+            pollable_block(store, &pollable.0)?;
             Ok(None)
         },
     );
-    linker.define_instance_resource_func(&interface, "poll", |_store, host, values| {
+    linker.define_instance_resource_func(&interface, "poll", |store, host, values| {
         let [CanonicalValue::List(values)] = values else {
             return Err(host_error("poll expects one list of pollables"));
         };
@@ -870,34 +887,26 @@ fn add_poll(linker: &mut ComponentLinker, version: &str) {
             .map(|value| host.resource::<Pollable>(value))
             .collect::<Result<Vec<_>, _>>()?;
         let mut ready = Vec::new();
-        for (index, pollable) in pollables.iter().enumerate() {
-            if pollable_ready(&pollable.0)? {
-                ready.push(CanonicalValue::U32(
-                    u32::try_from(index).map_err(|_| host_error("poll index exceeds u32"))?,
-                ));
-            }
-        }
-        if ready.is_empty() {
-            let deadline = pollables
-                .iter()
-                .filter_map(|pollable| pollable_deadline(&pollable.0))
-                .min();
-            if let Some(deadline) = deadline {
-                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-                for (index, pollable) in pollables.iter().enumerate() {
-                    if pollable_ready(&pollable.0)? {
-                        ready.push(CanonicalValue::U32(
-                            u32::try_from(index)
-                                .map_err(|_| host_error("poll index exceeds u32"))?,
-                        ));
-                    }
+        loop {
+            store.check_interrupt()?;
+            for (index, pollable) in pollables.iter().enumerate() {
+                if pollable_ready(&pollable.0)? {
+                    ready.push(CanonicalValue::U32(
+                        u32::try_from(index).map_err(|_| host_error("poll index exceeds u32"))?,
+                    ));
                 }
             }
-            if ready.is_empty() {
-                return Err(host_error(
-                    "poll cannot make progress without an asynchronous source",
-                ));
+            if !ready.is_empty() {
+                break;
             }
+            let deadline = pollables
+                .iter()
+                .filter_map(|p| pollable_deadline(&p.0))
+                .min()
+                .ok_or_else(|| {
+                    host_error("poll cannot make progress without an asynchronous source")
+                })?;
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
         Ok(Some(CanonicalValue::List(ready)))
     });
@@ -974,7 +983,15 @@ fn add_streams(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, version: 
         linker.define_instance_resource_func(
             &interface,
             format!("[method]input-stream.{name}"),
-            move |_store, host, values| input_read(host, values, limits.max_stream_bytes, false),
+            move |_store, host, values| {
+                input_read(
+                    host,
+                    values,
+                    limits.max_stream_bytes,
+                    false,
+                    name.starts_with("blocking-"),
+                )
+            },
         );
     }
     for name in ["skip", "blocking-skip"] {
@@ -982,7 +999,15 @@ fn add_streams(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, version: 
         linker.define_instance_resource_func(
             &interface,
             format!("[method]input-stream.{name}"),
-            move |_store, host, values| input_read(host, values, limits.max_stream_bytes, true),
+            move |_store, host, values| {
+                input_read(
+                    host,
+                    values,
+                    limits.max_stream_bytes,
+                    true,
+                    name.starts_with("blocking-"),
+                )
+            },
         );
     }
     linker.define_instance_resource_func(
@@ -1021,13 +1046,16 @@ fn add_streams(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, version: 
         linker.define_instance_resource_func(
             &interface,
             format!("[method]output-stream.{name}"),
-            |_store, host, values| {
+            move |_store, host, values| {
                 let [value] = values else {
                     return Err(host_error("output-stream.flush expects self"));
                 };
                 let output = host.resource::<Mutex<OutputStream>>(value)?;
                 let mut output = lock_result(&output)?;
                 output.permit = 0;
+                if output.flush_tcp(name == "blocking-flush").is_err() {
+                    return Ok(Some(closed()));
+                }
                 if let Some(OutputTarget::File(target)) = &output.target {
                     lock_result(&target.file)?
                         .sync_all()
@@ -1067,7 +1095,9 @@ fn add_streams(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, version: 
         linker.define_instance_resource_func(
             &interface,
             format!("[method]output-stream.{name}"),
-            move |_store, host, values| output_splice(host, values, &splice_context),
+            move |_store, host, values| {
+                output_splice(host, values, &splice_context, name == "blocking-splice")
+            },
         );
     }
 }
@@ -1126,11 +1156,41 @@ fn add_terminals(linker: &mut ComponentLinker, version: &str) {
     }
 }
 
+impl InputStream {
+    fn buffered(bytes: Vec<u8>) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            bytes,
+            cursor: 0,
+            tcp: None,
+        }))
+    }
+
+    fn refill(&mut self, requested: usize, blocking: bool) -> bool {
+        if self.cursor < self.bytes.len() {
+            return true;
+        }
+        let Some(tcp) = &self.tcp else { return false };
+        self.cursor = 0;
+        tcp.read(&mut self.bytes, requested, blocking)
+            .unwrap_or(false)
+    }
+}
+
+impl OutputStream {
+    fn flush_tcp(&mut self, blocking: bool) -> std::io::Result<bool> {
+        match &self.target {
+            Some(OutputTarget::Tcp(tcp)) => tcp.flush(&mut self.bytes, blocking),
+            _ => Ok(true),
+        }
+    }
+}
+
 fn input_read(
     host: &ComponentHostContext,
     values: &[CanonicalValue],
     limit: u64,
     skip: bool,
+    blocking: bool,
 ) -> Result<Option<CanonicalValue>, wasmd::ComponentExecutionError> {
     let [stream, CanonicalValue::U64(length)] = values else {
         return Err(host_error(
@@ -1144,11 +1204,11 @@ fn input_read(
     }
     let input = host.resource::<Mutex<InputStream>>(stream)?;
     let mut input = lock_result(&input)?;
-    if input.cursor == input.bytes.len() {
-        return Ok(Some(closed()));
-    }
     let requested = usize::try_from(*length)
         .map_err(|_| host_error("input-stream length exceeds host address space"))?;
+    if !input.refill(requested, blocking) {
+        return Ok(Some(closed()));
+    }
     let available = input.bytes.len() - input.cursor;
     let count = requested.min(available);
     let start = input.cursor;
@@ -1176,7 +1236,13 @@ fn output_check_write(
     };
     let output = host.resource::<Mutex<OutputStream>>(stream)?;
     let mut output = lock_result(&output)?;
-    let remaining = if output.target.is_some() {
+    let remaining = if let Some(OutputTarget::Tcp(_)) = &output.target {
+        match output.flush_tcp(false) {
+            Ok(true) => context.max_stream_bytes,
+            Ok(false) => 0,
+            Err(_) => return Ok(Some(closed())),
+        }
+    } else if output.target.is_some() {
         context.max_stream_bytes
     } else {
         let length = u64::try_from(output.bytes.len())
@@ -1210,7 +1276,9 @@ fn output_write(
             "output-stream write exceeds its check-write permit",
         ));
     }
-    write_output_bytes(&mut output, &bytes, context.max_stream_bytes)?;
+    if !write_stream(&mut output, &bytes, context.max_stream_bytes, blocking)? {
+        return Ok(Some(closed()));
+    }
     if blocking {
         if let Some(OutputTarget::File(target)) = &output.target {
             lock_result(&target.file)?
@@ -1249,7 +1317,9 @@ fn output_zeroes(
             "output-stream length exceeds host address space"
         ))?
     ];
-    write_output_bytes(&mut output, &zeroes, context.max_stream_bytes)?;
+    if !write_stream(&mut output, &zeroes, context.max_stream_bytes, blocking)? {
+        return Ok(Some(closed()));
+    }
     output.permit = 0;
     Ok(Some(ok(None)))
 }
@@ -1258,6 +1328,7 @@ fn output_splice(
     host: &ComponentHostContext,
     values: &[CanonicalValue],
     context: &Wasi02Ctx,
+    blocking: bool,
 ) -> Result<Option<CanonicalValue>, wasmd::ComponentExecutionError> {
     let [destination, source, CanonicalValue::U64(length)] = values else {
         return Err(host_error(
@@ -1272,10 +1343,12 @@ fn output_splice(
     let input = host.resource::<Mutex<InputStream>>(source)?;
     let output = host.resource::<Mutex<OutputStream>>(destination)?;
     let mut input = lock_result(&input)?;
-    if input.cursor == input.bytes.len() {
-        return Ok(Some(closed()));
-    }
     let mut output = lock_result(&output)?;
+    match output.flush_tcp(blocking) {
+        Ok(true) => (),
+        Ok(false) => return Ok(Some(ok(Some(CanonicalValue::U64(0))))),
+        Err(_) => return Ok(Some(closed())),
+    }
     let output_length = if output.target.is_some() {
         0
     } else {
@@ -1284,19 +1357,43 @@ fn output_splice(
     let permit = context
         .write_permit
         .min(context.max_stream_bytes.saturating_sub(output_length));
+    let requested = usize::try_from((*length).min(permit)).unwrap_or(usize::MAX);
+    if !input.refill(requested, blocking) {
+        return Ok(Some(closed()));
+    }
     let available = u64::try_from(input.bytes.len() - input.cursor).unwrap_or(u64::MAX);
     let count = (*length).min(permit).min(available);
     let count_usize = usize::try_from(count)
         .map_err(|_| host_error("splice length exceeds host address space"))?;
     let start = input.cursor;
     input.cursor += count_usize;
-    write_output_bytes(
+    if !write_stream(
         &mut output,
         &input.bytes[start..start + count_usize],
         context.max_stream_bytes,
-    )?;
+        blocking,
+    )? {
+        return Ok(Some(closed()));
+    }
     output.permit = 0;
     Ok(Some(ok(Some(CanonicalValue::U64(count)))))
+}
+
+fn write_stream(
+    output: &mut OutputStream,
+    bytes: &[u8],
+    limit: u64,
+    blocking: bool,
+) -> Result<bool, wasmd::ComponentExecutionError> {
+    if let Some(OutputTarget::Tcp(tcp)) = &output.target {
+        if blocking && tcp.flush(&mut output.bytes, true).is_err() {
+            return Ok(false);
+        }
+        output.bytes.extend_from_slice(bytes);
+        return Ok(tcp.flush(&mut output.bytes, blocking).is_ok());
+    }
+    write_output_bytes(output, bytes, limit)?;
+    Ok(true)
 }
 
 fn write_output_bytes(
@@ -1306,6 +1403,7 @@ fn write_output_bytes(
 ) -> Result<(), wasmd::ComponentExecutionError> {
     if let Some(target) = &mut output.target {
         match target {
+            OutputTarget::Tcp(_) => return Err(host_error("TCP requires stream write semantics")),
             OutputTarget::Stdout => {
                 let mut out = std::io::stdout().lock();
                 out.write_all(bytes)
@@ -1361,37 +1459,37 @@ fn pollable_ready(source: &PollSource) -> Result<bool, wasmd::ComponentExecution
     match source {
         PollSource::Input(input) => {
             let input = lock_result(input)?;
-            Ok(input.cursor <= input.bytes.len())
+            Ok(input.cursor < input.bytes.len()
+                || input.tcp.as_ref().is_none_or(|tcp| tcp.readable()))
         }
-        PollSource::Output(output) => {
-            drop(lock_result(output)?);
-            Ok(true)
-        }
+        PollSource::Output(output) => Ok(lock_result(output)?.flush_tcp(false).unwrap_or(true)),
+        PollSource::Tcp(tcp) => Ok(lock_result(tcp)?.ready()),
         PollSource::Deadline(deadline) => Ok(Instant::now() >= *deadline),
         PollSource::Deterministic(ready) => Ok(*ready),
     }
 }
 
-fn pollable_block(source: &PollSource) -> Result<(), wasmd::ComponentExecutionError> {
-    match source {
-        PollSource::Deadline(deadline) => {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            Ok(())
-        }
-        PollSource::Deterministic(false) => Err(host_error(
-            "deterministic timer cannot advance without a clock update",
-        )),
-        _ if pollable_ready(source)? => Ok(()),
-        _ => Err(host_error(
-            "pollable cannot make progress without an asynchronous source",
-        )),
+fn pollable_block(
+    store: &wasmd::Store,
+    source: &PollSource,
+) -> Result<(), wasmd::ComponentExecutionError> {
+    while !pollable_ready(source)? {
+        store.check_interrupt()?;
+        let deadline = pollable_deadline(source).ok_or_else(|| {
+            host_error("deterministic timer cannot advance without a clock update")
+        })?;
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     }
+    Ok(())
 }
 
 fn pollable_deadline(source: &PollSource) -> Option<Instant> {
     match source {
         PollSource::Deadline(deadline) => Some(*deadline),
-        _ => None,
+        PollSource::Tcp(_) | PollSource::Input(_) | PollSource::Output(_) => {
+            Some(Instant::now() + sockets::RETRY)
+        }
+        PollSource::Deterministic(_) => None,
     }
 }
 

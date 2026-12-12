@@ -1,5 +1,7 @@
 //! HTTP host for WASI command services.
 
+mod reactor;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -24,6 +26,7 @@ use wasmd_wasi_03::{add_to_linker as add_wasi_03_to_linker, handle_incoming_03};
 use crate::{CliError, EXIT_INPUT, EXIT_TRAP};
 
 struct ServeOptions {
+    network: crate::launch::NetworkOptions,
     module: PathBuf,
     listen: String,
     guest_port: u16,
@@ -43,11 +46,30 @@ struct ServeOptions {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum Lifecycle {
+pub(crate) enum Lifecycle {
     #[default]
     Fresh,
     Pool,
     Snapshot,
+    Persistent,
+}
+
+impl Lifecycle {
+    pub(crate) fn parse(value: &str) -> Result<Self, CliError> {
+        match value {
+            "fresh" => Ok(Self::Fresh),
+            "pool" => Ok(Self::Pool),
+            "snapshot" => Ok(Self::Snapshot),
+            "persistent" => Ok(Self::Persistent),
+            _ => Err(CliError::usage(
+                "--lifecycle requires fresh, pool, snapshot or persistent",
+            )),
+        }
+    }
+
+    fn uses_allocator(self) -> bool {
+        matches!(self, Self::Pool | Self::Snapshot)
+    }
 }
 
 enum RequestStore {
@@ -75,6 +97,32 @@ impl std::ops::DerefMut for RequestStore {
 }
 
 impl ServeOptions {
+    fn core_context(&self, exchange: Option<&Path>) -> Result<Arc<WasiCtx>, CliError> {
+        let mut builder = self
+            .network
+            .core(WasiCtx::builder())
+            .arg(self.module.to_string_lossy().as_bytes());
+        if let Some(exchange) = exchange {
+            builder = builder.preopened_dir(exchange, "/exchange");
+        }
+        if crate::deployment::is_child() {
+            builder = builder.inherit_output();
+        }
+        for argument in &self.arguments {
+            builder = builder.arg(argument.as_bytes());
+        }
+        for (guest, host) in &self.mounts {
+            builder = builder.preopened_dir(host, guest);
+        }
+        for (key, value) in &self.environment {
+            builder = builder.env(key, value);
+        }
+        builder
+            .build()
+            .map(Arc::new)
+            .map_err(|error| CliError::input(format!("cannot build WASI context: {error}")))
+    }
+
     fn new_store(&self, engine: &Engine) -> RequestStore {
         self.allocator.as_ref().map_or_else(
             || RequestStore::Fresh(engine.new_store()),
@@ -119,6 +167,7 @@ impl Drop for RequestTimer {
 
 enum ServiceArtifact {
     Core(wasmd::Module),
+    Reactor(wasmd::Module),
     Component(Box<wasmd::Component>),
 }
 
@@ -128,7 +177,8 @@ struct GuestRequest {
     path: String,
     query: String,
     headers: BTreeMap<String, String>,
-    body_file: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_file: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -185,18 +235,39 @@ fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact,
         Ok(ServiceArtifact::Component(Box::new(component)))
     } else {
         let module = engine.compile(bytes).map_err(compile_error)?;
-        if !has_core_entrypoint(&module) {
+        if module
+            .core()
+            .exports
+            .iter()
+            .any(|export| export.name == reactor::HANDLE)
+        {
+            for name in [reactor::HANDLE, "_initialize"] {
+                if module
+                    .core()
+                    .exports
+                    .iter()
+                    .any(|export| export.name == name)
+                    && !has_core_entrypoint(&module, name, true)
+                {
+                    return Err(CliError::usage(format!(
+                        "{name} must have signature () -> ()"
+                    )));
+                }
+            }
+            return Ok(ServiceArtifact::Reactor(module));
+        }
+        if !has_core_entrypoint(&module, "_start", false) {
             return Err(CliError::usage(
-                "--publish requires a Core HTTP module to export a zero-argument _start function",
+                "--publish requires a Core HTTP module to export wasmd_http_handle or a zero-argument _start function",
             ));
         }
         Ok(ServiceArtifact::Core(module))
     }
 }
 
-fn has_core_entrypoint(module: &wasmd::Module) -> bool {
+fn has_core_entrypoint(module: &wasmd::Module, name: &str, void: bool) -> bool {
     let core = module.core();
-    let Some(start) = core.exports.iter().find(|export| export.name == "_start") else {
+    let Some(start) = core.exports.iter().find(|export| export.name == name) else {
         return false;
     };
     let wasmd::ExportDescription::Function(index) = start.description else {
@@ -213,7 +284,7 @@ fn has_core_entrypoint(module: &wasmd::Module) -> bool {
         .chain(core.functions.iter().map(|function| function.type_index))
         .nth(index.as_u32() as usize)
         .and_then(|ty| core.types[ty.as_u32() as usize].as_function())
-        .is_some_and(|ty| ty.parameters.is_empty())
+        .is_some_and(|ty| ty.parameters.is_empty() && (!void || ty.results.is_empty()))
 }
 
 pub(crate) fn run_service(
@@ -231,6 +302,30 @@ pub(crate) fn run_service(
         let artifact = published_artifact(&engine, &options.module)?;
         (engine, artifact)
     };
+    if options.lifecycle == Lifecycle::Persistent
+        && !matches!(artifact, ServiceArtifact::Reactor(_))
+    {
+        return Err(CliError::usage(
+            "--lifecycle persistent requires a Core module exporting wasmd_http_handle",
+        ));
+    }
+    // Reject unusable grants before publishing a listener or reporting readiness.
+    match &artifact {
+        ServiceArtifact::Core(_) | ServiceArtifact::Reactor(_) => {
+            options
+                .network
+                .core(WasiCtx::builder())
+                .build()
+                .map_err(|e| CliError::input(e.to_string()))?;
+        }
+        ServiceArtifact::Component(_) => {
+            options
+                .network
+                .component(Wasi02Ctx::builder())?
+                .build()
+                .map_err(|e| CliError::input(e.to_string()))?;
+        }
+    }
     let automatic_data = !options.mounts.iter().any(|(guest, _)| guest == "/data");
     if automatic_data {
         let identity = fs::canonicalize(&options.module).unwrap_or_else(|_| options.module.clone());
@@ -256,6 +351,9 @@ pub(crate) fn run_service(
         .as_ref()
         .map_or(public, |s| s.server_addr().to_ip().expect("TCP listener"));
     let _volume_leases = crate::volumes::create(&options.mounts, automatic_data)?;
+    if let ServiceArtifact::Reactor(module) = &artifact {
+        reactor::check_imports(&engine, module, &options)?;
+    }
     crate::deployment::network::register(internal, public)?;
     let server = Arc::new(server);
     let private = private.map(Arc::new);
@@ -297,15 +395,17 @@ fn serve_requests(
     let (sender, receiver) = mpsc::sync_channel::<tiny_http::Request>(options.queue_capacity);
     let receiver = Mutex::new(receiver);
     std::thread::scope(|scope| {
-        for _ in 0..options.workers {
-            scope.spawn(|| {
+        let receiver = &receiver;
+        for id in 0..options.workers {
+            scope.spawn(move || {
+                let mut worker = reactor::Worker::new(id);
                 loop {
                     let request = receiver
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .recv();
                     let Ok(request) = request else { break };
-                    respond_request(engine, artifact, options, request);
+                    respond_request(engine, artifact, options, &mut worker, request);
                 }
             });
         }
@@ -337,10 +437,11 @@ fn respond_request(
     engine: &Engine,
     artifact: &ServiceArtifact,
     options: &ServeOptions,
+    worker: &mut reactor::Worker,
     mut request: tiny_http::Request,
 ) {
     let started = Instant::now();
-    let response = handle_request(engine, artifact, options, &mut request)
+    let response = handle_request(engine, artifact, options, worker, &mut request)
         .unwrap_or_else(|error| request_error(&error));
     let status = response.status;
     let mut outgoing =
@@ -365,7 +466,7 @@ fn respond_request(
         eprintln!(
             "{}",
             json!({"event":"wasmd.serve.lifecycle", "policy":format!("{:?}", options.lifecycle).to_ascii_lowercase(),
-                "status":status, "elapsed_us":started.elapsed().as_micros(),
+                "status":status, "elapsed_us":started.elapsed().as_micros(), "reactor":worker.metrics(),
                 "pool":{"in_use":pool.in_use,"reserved_bytes":pool.reserved_bytes,"peak_in_use":pool.peak_in_use,
                     "peak_reserved_bytes":pool.peak_reserved_bytes,"admitted":pool.admitted,"rejected":pool.rejected,
                     "failed":pool.failed,"idle_memory_bytes":pool.idle_memory_bytes,"reuse_hits":pool.reuse_hits,"reuse_misses":pool.reuse_misses},
@@ -484,6 +585,7 @@ fn handle_component_request(
     for authority in &options.allowed_http_authorities {
         builder = builder.allow_http_to(authority);
     }
+    builder = options.network.component(builder)?;
     builder = crate::deployment::network::apply_routes(builder)?;
     if crate::deployment::is_child() {
         builder = builder.inherit_output();
@@ -506,13 +608,20 @@ fn handle_component_request(
     let mut store = options.new_store(engine);
     store.set_fuel(options.fuel);
     let timer = RequestTimer::start(&store, options.timeout_ms);
-    let instance = engine
-        .instantiate_component(component, &linker, &mut store)
-        .map_err(|error| link_error(&store, &error))?;
-    let invocation = if wasi_03 {
-        handle_incoming_03(&instance, &mut store, &context, incoming)
+    let run = |store: &mut Store| {
+        let instance = engine
+            .instantiate_component(component, &linker, store)
+            .map_err(|error| link_error(store, &error))?;
+        Ok::<_, CliError>(if wasi_03 {
+            handle_incoming_03(&instance, store, &context, incoming)
+        } else {
+            handle_incoming(&instance, store, &context, incoming)
+        })
+    };
+    let invocation = if options.network.asynchronous {
+        store.with_async_support(run)?
     } else {
-        handle_incoming(&instance, &mut store, &context, incoming)
+        run(&mut store)?
     };
     drop(timer);
     let response = invocation
@@ -528,29 +637,12 @@ fn handle_request(
     engine: &Engine,
     artifact: &ServiceArtifact,
     options: &ServeOptions,
+    worker: &mut reactor::Worker,
     request: &mut tiny_http::Request,
 ) -> Result<GuestResponseData, CliError> {
     if let ServiceArtifact::Component(component) = artifact {
         return handle_component_request(engine, component, options, request);
     }
-    let ServiceArtifact::Core(module) = artifact else {
-        unreachable!();
-    };
-    let exchange = tempfile::Builder::new()
-        .prefix("wasmd-service-")
-        .tempdir()
-        .map_err(|error| CliError::input(format!("cannot create request exchange: {error}")))?;
-    handle_request_in_exchange(engine, module, options, request, exchange.path())
-}
-
-#[allow(clippy::too_many_lines)]
-fn handle_request_in_exchange(
-    engine: &Engine,
-    module: &wasmd::Module,
-    options: &ServeOptions,
-    request: &mut tiny_http::Request,
-    exchange: &Path,
-) -> Result<GuestResponseData, CliError> {
     let mut body = Vec::new();
     request
         .as_reader()
@@ -566,8 +658,6 @@ fn handle_request_in_exchange(
     if let Some(response) = ingress_limit_response(body.len(), request_header_bytes, options) {
         return Ok(response);
     }
-    fs::write(exchange.join("request.body"), &body)
-        .map_err(|error| CliError::input(format!("cannot stage request body: {error}")))?;
     let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
     let headers = request
         .headers()
@@ -584,44 +674,55 @@ fn handle_request_in_exchange(
         path: path.to_owned(),
         query: query.to_owned(),
         headers,
-        body_file: "/exchange/request.body",
+        body_file: matches!(artifact, ServiceArtifact::Core(_)).then_some("/exchange/request.body"),
     };
-    fs::write(
-        exchange.join("request.json"),
-        serde_json::to_vec(&envelope)
-            .map_err(|error| CliError::input(format!("cannot encode request: {error}")))?,
-    )
-    .map_err(|error| CliError::input(format!("cannot stage request: {error}")))?;
+    let head = serde_json::to_vec(&envelope)
+        .map_err(|error| CliError::input(format!("cannot encode request: {error}")))?;
+    if let ServiceArtifact::Reactor(module) = artifact {
+        return worker.handle(engine, module, options, head, body);
+    }
+    let ServiceArtifact::Core(module) = artifact else {
+        unreachable!()
+    };
+    let exchange = tempfile::Builder::new()
+        .prefix("wasmd-service-")
+        .tempdir()
+        .map_err(|error| CliError::input(format!("cannot create request exchange: {error}")))?;
+    fs::write(exchange.path().join("request.body"), &body)
+        .map_err(|error| CliError::input(format!("cannot stage request body: {error}")))?;
+    fs::write(exchange.path().join("request.json"), head)
+        .map_err(|error| CliError::input(format!("cannot stage request: {error}")))?;
+    handle_request_in_exchange(engine, module, options, exchange.path())
+}
 
-    let mut builder = WasiCtx::builder()
-        .arg(options.module.to_string_lossy().as_bytes())
-        .preopened_dir(exchange, "/exchange");
-    if crate::deployment::is_child() {
-        builder = builder.inherit_output();
-    }
-    for argument in &options.arguments {
-        builder = builder.arg(argument.as_bytes());
-    }
-    for (guest, host) in &options.mounts {
-        builder = builder.preopened_dir(host, guest);
-    }
-    for (key, value) in &options.environment {
-        builder = builder.env(key, value);
-    }
-    let context = Arc::new(
-        builder
-            .build()
-            .map_err(|error| CliError::input(format!("cannot build WASI context: {error}")))?,
-    );
+fn handle_request_in_exchange(
+    engine: &Engine,
+    module: &wasmd::Module,
+    options: &ServeOptions,
+    exchange: &Path,
+) -> Result<GuestResponseData, CliError> {
+    let context = options.core_context(Some(exchange))?;
     let mut linker = Linker::new();
-    add_wasi_to_linker(&mut linker, &context);
+    let asynchronous = options.network.is_async(module);
+    if asynchronous {
+        wasmd::add_wasi_to_linker_async(&mut linker, &context);
+    } else {
+        add_wasi_to_linker(&mut linker, &context);
+    }
     let mut store = options.new_store(engine);
     store.set_fuel(options.fuel);
     let timer = RequestTimer::start(&store, options.timeout_ms);
-    let instance = engine
-        .instantiate(module, &linker, &mut store)
-        .map_err(|error| link_error(&store, &error))?;
-    let invocation = instance.invoke(&mut store, "_start", &[]);
+    let run = |store: &mut Store| {
+        let instance = engine
+            .instantiate(module, &linker, store)
+            .map_err(|error| link_error(store, &error))?;
+        Ok::<_, CliError>(instance.invoke(store, "_start", &[]))
+    };
+    let invocation = if asynchronous {
+        store.with_async_support(run)?
+    } else {
+        run(&mut store)?
+    };
     drop(timer);
     match invocation {
         Ok(_) | Err(Trap::ProcessExit(0)) => {}
@@ -736,6 +837,7 @@ fn parse_options(run: crate::launch::Options) -> Result<ServeOptions, CliError> 
         }
     });
     let mut options = ServeOptions {
+        network: run.network,
         module: run.module,
         listen,
         guest_port,
@@ -782,20 +884,9 @@ fn apply_http_options(
             .ok_or_else(|| CliError::usage(format!("unsupported HTTP option {option:?}")))?
             .to_string_lossy();
         match option.as_ref() {
-            "--lifecycle" => {
-                options.lifecycle = match value.as_ref() {
-                    "fresh" => Lifecycle::Fresh,
-                    "pool" => Lifecycle::Pool,
-                    "snapshot" => Lifecycle::Snapshot,
-                    _ => {
-                        return Err(CliError::usage(
-                            "--lifecycle requires fresh, pool or snapshot",
-                        ));
-                    }
-                };
-            }
-            "--workers" => options.workers = parse_count(&option, &value, 256)?,
-            "--queue-capacity" => options.queue_capacity = parse_count(&option, &value, 65_536)?,
+            "--lifecycle" => options.lifecycle = Lifecycle::parse(&value)?,
+            "--workers" => options.workers = parse_workers(&value)?,
+            "--queue-capacity" => options.queue_capacity = parse_queue_capacity(&value)?,
             "--lifecycle-metrics" => {
                 options.lifecycle_metrics = match value.as_ref() {
                     "on" => true,
@@ -837,7 +928,7 @@ fn apply_http_options(
             }
         }
     }
-    if pool_option && options.lifecycle == Lifecycle::Fresh {
+    if pool_option && !options.lifecycle.uses_allocator() {
         return Err(CliError::usage(
             "pool budgets require --lifecycle pool or snapshot",
         ));
@@ -847,7 +938,7 @@ fn apply_http_options(
             "snapshot budgets require --lifecycle snapshot",
         ));
     }
-    if options.lifecycle != Lifecycle::Fresh {
+    if options.lifecycle.uses_allocator() {
         options.allocator = Some(
             InstanceAllocator::new(
                 pool,
@@ -888,6 +979,14 @@ fn parse_bytes(name: &str, value: &str) -> Result<u64, CliError> {
         .map_err(|_| CliError::usage(format!("{name} must be a nonnegative byte count")))
 }
 
+pub(crate) fn parse_workers(value: &str) -> Result<usize, CliError> {
+    parse_count("--workers", value, 256)
+}
+
+pub(crate) fn parse_queue_capacity(value: &str) -> Result<usize, CliError> {
+    parse_count("--queue-capacity", value, 65_536)
+}
+
 fn parse_count(name: &str, value: &str, maximum: usize) -> Result<usize, CliError> {
     usize::try_from(parse_positive(name, value)?)
         .ok()
@@ -926,6 +1025,20 @@ mod tests {
         }
         std::fs::write(&path, r#"(module (import "wasi_snapshot_preview1" "sched_yield" (func $run (result i32))) (export "_start" (func $run)))"#).unwrap();
         assert!(super::published_artifact(&engine, &path).is_ok());
+        for (source, name) in [
+            (
+                r#"(module (func (export "wasmd_http_handle") (param i32)))"#,
+                "wasmd_http_handle",
+            ),
+            (
+                r#"(module (func (export "wasmd_http_handle")) (func (export "_initialize") (result i32) i32.const 1))"#,
+                "_initialize",
+            ),
+        ] {
+            std::fs::write(&path, source).unwrap();
+            let error = super::published_artifact(&engine, &path).err().unwrap();
+            assert!(error.message.contains(name));
+        }
     }
 
     #[test]

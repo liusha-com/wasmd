@@ -1,0 +1,20 @@
+[workspace]
+members = ["driver"]
+resolver = "3"
+
+[package]
+name = "wasmd-mongodb-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+wasmd-mongodb = { path = "driver" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

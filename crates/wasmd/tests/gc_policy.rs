@@ -116,10 +116,17 @@ fn exact_byte_boundary_and_huge_lengths_fail_before_host_allocation() {
         );
         assert_eq!(store.gc_stats().pressure_collections, 1);
         drop(root);
-        for name in ["new", "default", "data", "elem", "packed"] {
+        // Core checks the source segment before attempting a GC allocation.
+        for (name, expected) in [
+            ("new", Trap::GcBytesExhausted),
+            ("default", Trap::GcBytesExhausted),
+            ("packed", Trap::GcBytesExhausted),
+            ("data", Trap::MemoryOutOfBounds),
+            ("elem", Trap::TableOutOfBounds),
+        ] {
             assert_eq!(
                 instance.invoke(&mut store, name, &[Value::I32(u32::MAX)]),
-                Err(Trap::GcBytesExhausted),
+                Err(expected),
                 "{backend:?}: {name}"
             );
         }
@@ -135,6 +142,12 @@ fn exact_byte_boundary_and_huge_lengths_fail_before_host_allocation() {
             instance.invoke(&mut tight, "fixed", &[]),
             Err(Trap::GcBytesExhausted)
         );
+        for name in ["data", "elem"] {
+            assert_eq!(
+                instance.invoke(&mut tight, name, &[Value::I32(2)]),
+                Err(Trap::GcBytesExhausted)
+            );
+        }
         assert_eq!(tight.gc_stats().allocations, 0);
     }
 }
@@ -306,7 +319,7 @@ fn all_extended_constant_constructors_obey_admission() {
 }
 
 #[test]
-fn invalid_segment_initialization_rolls_back_without_poisoning_future_calls() {
+fn invalid_segment_initialization_rejects_before_reservation_without_poisoning_future_calls() {
     let (mut store, instance) = setup(ExecutionBackend::Interpreter, RuntimeConfig::default());
     for (name, trap) in [
         ("data", Trap::MemoryOutOfBounds),
@@ -322,6 +335,7 @@ fn invalid_segment_initialization_rolls_back_without_poisoning_future_calls() {
         );
     }
     assert_eq!(store.gc_stats().allocation_failures, 2);
+    assert_eq!(store.gc_stats().peak_bytes, 0);
     let _root = instance.invoke(&mut store, "box", &[]).unwrap();
     assert_eq!(store.gc_stats().allocations, 1);
 }

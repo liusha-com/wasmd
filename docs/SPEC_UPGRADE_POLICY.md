@@ -5,7 +5,8 @@ Wasmd's conformance claims are always tied to an exact WebAssembly/spec commit, 
 ## Cadence and process
 
 - Review upstream changes quarterly; security fixes and errata may be evaluated sooner.
-- Update `spec/baseline.json` in a separate change: commit, Core WAST count, path digest, and content digest must be updated together.
+- Update the commit, Core WAST file and directive counts, path digest and content digest together in `spec/baseline.json`. Keep the release checkout pinned to the same commit.
+- Verify the checkout with `scripts/check-spec.sh` and check both backend reports with `python3 scripts/check-core-report.py REPORT.md`.
 - First list syntax, binary, validation, and execution differences, then assess feature gates, cache feature sets, and public API impact.
 - New or changed WAST tests must first produce explainable failures, followed by implementation and a complete suite with zero failures and zero skips.
 - For NaN/Relaxed SIMD tests with specification-permitted result sets, retain cross-platform allowed-result checks; never hardcode a single incidental result.

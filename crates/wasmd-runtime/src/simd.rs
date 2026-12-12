@@ -931,14 +931,15 @@ fn relaxed_dot(frame: &mut Frame) -> Result<(), Trap> {
     let right = pop_v128(frame)?;
     let left = pop_v128(frame)?;
     frame.push(Value::V128(from_u16_lanes(core::array::from_fn(|i| {
-        i16_bits(
-            i16::from(signed_i8(left[i * 2])) * i16::from(signed_i8(right[i * 2]))
-                + i16::from(signed_i8(left[i * 2 + 1])) * i16::from(signed_i8(right[i * 2 + 1])),
-        )
+        // Core 3.0: choose signed operands and wrapping i16 addition.
+        // Two (-128 * -128) products sum to 32768, even in checked builds.
+        let product = |j: usize| i16::from(signed_i8(left[j])) * i16::from(signed_i8(right[j]));
+        i16_bits(product(i * 2).wrapping_add(product(i * 2 + 1)))
     }))))
 }
 
 fn relaxed_dot_add(frame: &mut Frame) -> Result<(), Trap> {
+    // The accumulating variant chooses the permitted wide i32 intermediate.
     let addend = u32_lanes(pop_v128(frame)?);
     let right = pop_v128(frame)?;
     let left = pop_v128(frame)?;

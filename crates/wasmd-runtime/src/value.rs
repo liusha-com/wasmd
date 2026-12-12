@@ -57,6 +57,20 @@ impl GcReference {
         self.0.type_index
     }
 
+    // Local type indices only have meaning in the allocating module. Keep its
+    // canonical identities alive even when the instance has been dropped.
+    pub(crate) fn is_subtype_of(&self, expected: &str) -> bool {
+        std::iter::once(&self.0.type_index)
+            .chain(&self.0.gc_type.supertypes)
+            .any(|index| {
+                self.0
+                    .gc_type
+                    .type_ids
+                    .get(crate::instance::usize_index(index.as_u32()))
+                    .is_some_and(|id| std::ptr::eq(id.as_str(), expected) || id == expected)
+            })
+    }
+
     /// Returns whether this reference denotes a structure or an array.
     #[must_use]
     pub fn kind(&self) -> GcKind {
@@ -88,10 +102,16 @@ impl PartialEq for GcReference {
 }
 impl Eq for GcReference {}
 
+#[derive(Debug, Default)]
+pub(crate) struct GcType {
+    pub(crate) type_ids: Arc<[String]>,
+    pub(crate) supertypes: Vec<TypeIndex>,
+}
+
 #[derive(Debug)]
 pub(crate) struct GcObject {
     pub(crate) type_index: TypeIndex,
-    pub(crate) supertypes: Vec<TypeIndex>,
+    pub(crate) gc_type: Arc<GcType>,
     pub(crate) kind: Mutex<GcObjectKind>,
     pub(crate) pool: Option<GcPool>,
     pub(crate) _charge: crate::gc::GcCharge,

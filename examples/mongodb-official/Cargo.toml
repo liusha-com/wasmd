@@ -1,0 +1,16 @@
+[package]
+name = "wasmd-mongodb-official"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace]
+
+[dependencies]
+mongodb = { package = "wasmd-mongodb-driver", path = "../../bindings/rust/wasmd-mongodb" }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+
+[profile.release]
+strip = true
+opt-level = "s"

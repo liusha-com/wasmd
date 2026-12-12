@@ -80,9 +80,9 @@ fn add_descriptor_streams(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>
                 read_context.max_stream_bytes,
             );
             match result {
-                Ok((bytes, _)) => Ok(Some(fs_ok(Some(host.new_owned_result_payload(
-                    Arc::new(Mutex::new(InputStream { bytes, cursor: 0 })),
-                )?)))),
+                Ok((bytes, _)) => Ok(Some(fs_ok(Some(
+                    host.new_owned_result_payload(InputStream::buffered(bytes))?,
+                )))),
                 Err(code) => Ok(Some(fs_err(code))),
             }
         },

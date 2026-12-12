@@ -86,15 +86,19 @@ pub(super) fn guest_port(service: &Service) -> Result<u16, CliError> {
 }
 
 fn validate_service(service: &Service, definitions: &Networks) -> Result<(), CliError> {
+    let socket_grants = !service.allow_tcp.is_empty()
+        || !service.allow_tls.is_empty()
+        || !service.allow_dns.is_empty();
+    let outbound = socket_grants || !service.allow_http.is_empty();
     if let Some(mode) = &service.network_mode {
         if mode != "none"
             || service.networks.is_some()
             || !service.ports.is_empty()
             || !service.expose.is_empty()
-            || !service.allow_http.is_empty()
+            || outbound
         {
             return Err(CliError::usage(
-                "network_mode: none requires a command without networks, ports, expose or allow_http",
+                "network_mode: none requires a command without networks, ports, expose or outbound grants",
             ));
         }
         return Ok(());
@@ -118,10 +122,26 @@ fn validate_service(service: &Service, definitions: &Networks) -> Result<(), Cli
             return Err(CliError::usage(format!("invalid network alias {alias:?}")));
         }
     }
-    if internal_only && !service.allow_http.is_empty() {
+    if internal_only && outbound {
         return Err(CliError::usage(
-            "services attached only to internal networks cannot grant external HTTP access",
+            "services attached only to internal networks cannot grant external network access",
         ));
+    }
+    if socket_grants {
+        // Check the same syntax as run without resolving names or opening a CA file.
+        let mut builder = wasmd::WasiCtx::builder();
+        for endpoint in &service.allow_tcp {
+            builder = builder.allow_tcp(endpoint);
+        }
+        for endpoint in &service.allow_tls {
+            builder = builder.allow_tls(endpoint);
+        }
+        for name in &service.allow_dns {
+            builder = builder.allow_dns(name);
+        }
+        builder
+            .build()
+            .map_err(|e| CliError::usage(e.to_string()))?;
     }
     Ok(())
 }

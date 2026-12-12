@@ -1,0 +1,12 @@
+[package]
+name = "wasmd-net"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+wasi = "0.11"

@@ -23,6 +23,8 @@ const I64: ValueType = ValueType::Number(NumberType::I64);
 const F64: ValueType = ValueType::Number(NumberType::F64);
 const V128: ValueType = ValueType::Vector(VectorType::V128);
 
+mod reference_types;
+
 #[test]
 fn native_instruction_bridge_executes_once_and_contains_bad_callbacks() {
     let mut module = Module {

@@ -216,9 +216,9 @@ state; the former request-scoped exchange directory and private envelope are gon
 
 Rust 1.85's stable `wasm32-wasip2` target exports the handler from the 0.2.4 `wasip2` crate
 while its standard library imports the 0.2.9 support interfaces. The host links both sets
-alongside its existing 0.2.0 and 0.2.12 names. The proxy world's socket type
-surface is linkable but deny-by-default: Registry receives no socket-construction authority,
-and any attempted TCP/UDP operation traps with an explicit capability error.
+alongside its existing 0.2.0 and 0.2.12 names. Registry receives no socket
+authority by default. [Explicit TCP grants](network.md) enable address
+lookup and outbound streams for approved destinations. UDP remains denied.
 
 The component runtime also preserves unresolved type-only outer aliases in flattened Rust
 component metadata until they are projected into their owning nested scope. Runtime value

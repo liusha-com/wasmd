@@ -1,7 +1,8 @@
 {
   "coreVersion": "3.0",
-  "commit": "fc209c5ed8afc4dfeb9252024d217da3376c7a6f",
-  "coreWastCount": 258,
-  "coreWastPathSha256": "07ce745057edbfb945fae46f2a1f3288339bcaacf99f590d33401b7a90588d32",
-  "coreWastContentManifestSha256": "c423f43190b91ce64a98aeb01124ec4f453bb16e201cc88dc29078321d198b23"
+  "commit": "c92c47aa986f7e88a1bf355a17aaeeaa401f23ca",
+  "coreWastCount": 260,
+  "coreDirectiveCount": 65535,
+  "coreWastPathSha256": "0df0007a7373feb1a9fe21551d182120c6b9bba2dfa7c0bd718846390bb90503",
+  "coreWastContentManifestSha256": "3bd83d9fd88a4d3031e6c525ff83f7ce6a2746674d68472de9bdf9cdf69460d8"
 }
