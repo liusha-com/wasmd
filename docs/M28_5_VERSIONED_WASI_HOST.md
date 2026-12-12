@@ -69,16 +69,16 @@ Rust HTTP applications; that remains M28.6 work.
 
 ## Reproduction
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m28-5.ps1 `
-  -PythonExecutable C:\path\to\python.exe `
-  -WasiSpecRoot D:\code\wasmd\target\wasi-0.3.1-m28 `
-  -ComponentSpecRoot D:\code\wasmd\target\component-model-d98a0c4
+```bash
+bash scripts/check-m28-5.sh \
+  --python-executable python3 \
+  --wasi-spec-root target/wasi-0.3.1-m28 \
+  --component-spec-root target/component-model-d98a0c4
 ```
 
 The WASI checkout must contain both fixed commit objects. If the older object is missing, run
 `git -C target/wasi-0.3.1-m28 fetch origin 3ee2a590c766594ae44a54730fc74fc27da5c609 --depth=1`.
-This does not switch the checkout. Windows gates use serial `--locked -j 1` without dependency/MSRV changes.
+This does not switch the checkout. The scripts use serial `--locked -j 1` without dependency/MSRV changes.
 
 Windows x86_64 / Rust 1.85.1 / LLVM 19.1.7; local gates passed:
 

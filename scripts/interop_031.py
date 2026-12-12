@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""M28.6: build pinned Rust components and compare identical binaries on Windows."""
+"""Build pinned Rust components and compare Wasmd and Wasmtime on identical inputs."""
 import argparse
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import socket
 import subprocess
@@ -19,31 +20,47 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def executable_path(value):
+    resolved = shutil.which(value)
+    if resolved is None:
+        raise argparse.ArgumentTypeError(f"cannot find executable: {value}")
+    return Path(resolved).resolve()
+
+
+def platform_tools(pins):
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    key = "windows" if os.name == "nt" and machine in ("x86_64", "amd64") else f"{system}-{machine}"
+    if key not in pins:
+        raise ValueError(f"no reviewed tool pins for {key}")
+    return pins[key]
+
+
 def save_json(path, value):
     path.write_bytes((json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wasmd", type=Path, required=True)
-    parser.add_argument("--wasmtime", type=Path, required=True)
-    parser.add_argument("--wasm-tools", type=Path, required=True)
+    parser.add_argument("--wasmd", type=executable_path, required=True)
+    parser.add_argument("--wasmtime", type=executable_path, required=True)
+    parser.add_argument("--wasm-tools", type=executable_path, required=True)
     parser.add_argument("--toolchain", default="stable", help="must match the exact Rust pin")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if os.name != "nt":
-        parser.error("this evidence gate pins Windows binaries; other platforms need separate pins")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     pins = json.loads((APP / "toolchain.json").read_text())
+    tools_for_host = platform_tools(pins)
     report = {"schema": 1, "status": "running", "pins": pins, "runs": [], "http": [], "artifacts": {}}
-    binaries = {key: getattr(args, key).resolve() for key in ("wasmd", "wasmtime", "wasm_tools")}
+    binaries = {key: getattr(args, key) for key in ("wasmd", "wasmtime", "wasm_tools")}
     report["binaries"] = {k: {"path": str(v), "sha256": sha(v)} for k, v in binaries.items()}
 
     def run(name, command, success=True, timeout=180):
         command = list(map(str, command))
         result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=timeout,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
+                                creationflags=flags)
         (out / (name + ".stdout")).write_bytes(result.stdout)
         (out / (name + ".stderr")).write_bytes(result.stderr)
         report["runs"].append({"name": name, "command": command, "exit": result.returncode,
@@ -55,7 +72,7 @@ def main():
         return result.stdout
 
     try:
-        for name, pin in pins["windows"].items():
+        for name, pin in tools_for_host.items():
             if sha(binaries[name]) != pin["sha256"]:
                 raise ValueError(f"{name}: binary hash mismatch")
             version = run(name + "-version", [binaries[name], "--version"]).decode().strip()
@@ -72,7 +89,8 @@ def main():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(source.read_bytes())
         run("build", ["cargo", "+" + args.toolchain, "build", "--manifest-path", APP / "Cargo.toml",
-                      "--target", "wasm32-wasip2", "--release", "--locked", "-j", "1"], timeout=600)
+                      "--target-dir", APP / "target", "--target", "wasm32-wasip2",
+                      "--release", "--locked", "-j", "1"], timeout=600)
         target = APP / "target/wasm32-wasip2/release"
         for name in ("command", "http", "counter", "composed"):
             shutil.copyfile(target / f"m28_{name}.wasm", out / f"{name}.wasm")
@@ -112,14 +130,15 @@ def main():
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
             address = f"127.0.0.1:{port}"
+            (out / "data").mkdir(exist_ok=True)
             command = ([binaries[runtime], "serve", "-Sp3", "-Scli", "-Wcomponent-model-async=y",
                         "--addr", address, out / "http.wasm"] if runtime == "wasmtime" else
-                       [binaries[runtime], "serve", out / "http.wasm", "--listen", address,
-                        "--data", out / "data"])
+                       [binaries[runtime], "run", out / "http.wasm", "-p", f"{address}:8080",
+                        "-v", f"{out / 'data'}:/data"])
             report["runs"].append({"name": runtime + "-serve", "command": list(map(str, command))})
             with (out / (runtime + "-serve.log")).open("wb") as log:
                 proc = subprocess.Popen(list(map(str, command)), stdout=log, stderr=log, cwd=ROOT,
-                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                                        creationflags=flags)
                 try:
                     deadline = time.monotonic() + 30
                     while True:

@@ -182,14 +182,21 @@ impl ComponentStreamTable {
                 .state
                 .lock()
                 .map_err(|_| resource_error("stream state lock is poisoned"))?;
-            state.writable_event = Some(packed_copy_result(
-                if result.is_ok() {
+            if !state.writable_dropped {
+                let status = if result.is_ok() {
+                    state.writable_progress = state
+                        .writable_progress
+                        .checked_add(
+                            u32::try_from(count)
+                                .map_err(|_| super::canonical_range("stream progress"))?,
+                        )
+                        .ok_or_else(|| super::canonical_range("stream progress"))?;
                     ComponentFutureStatus::Completed
                 } else {
                     ComponentFutureStatus::Dropped
-                },
-                if result.is_ok() { count as u32 } else { 0 },
-            )?);
+                };
+                state.writable_event = Some(packed_copy_result(status, state.writable_progress)?);
+            }
             self.signal.notify();
             result.err()
         } else {
@@ -198,13 +205,7 @@ impl ComponentStreamTable {
         if error.is_some() || closed {
             let value = error.unwrap_or_else(|| consumer.success.clone());
             consumer.complete(store, value)?;
-            entry
-                .shared
-                .state
-                .lock()
-                .map_err(|_| resource_error("stream state lock is poisoned"))?
-                .readable_dropped = true;
-            self.remove(reader, entry.ty, StreamEndKind::Readable)?;
+            self.drop_end(reader, entry.ty, StreamEndKind::Readable)?;
         } else {
             entry
                 .shared

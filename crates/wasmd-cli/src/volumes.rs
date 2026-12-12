@@ -1,16 +1,26 @@
 //! Managed persistent directories exposed only through explicit WASI preopens.
+mod lifecycle;
 use crate::CliError;
+use lifecycle::Scope;
+pub(crate) use lifecycle::{Cleanup, RULES, Rule, Rules, bind_lease, create, remove_unused};
 use sha2::{Digest as _, Sha256};
-use std::{ffi::OsString, fs, path::PathBuf};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+};
 
 fn root() -> Result<PathBuf, CliError> {
-    Ok(crate::registry::config_path()?
-        .parent()
-        .expect("config parent")
-        .join("volumes"))
+    Ok(crate::config_dir()?.join("volumes"))
 }
 
 pub(crate) fn named(name: &str) -> Result<PathBuf, CliError> {
+    validate_name(name)?;
+    Ok(root()?.join(name).join("_data"))
+}
+
+pub(crate) fn validate_name(name: &str) -> Result<(), CliError> {
     if !name
         .as_bytes()
         .first()
@@ -23,7 +33,7 @@ pub(crate) fn named(name: &str) -> Result<PathBuf, CliError> {
             "volume name must start with a letter or digit and contain only letters, digits, _, . or -",
         ));
     }
-    Ok(root()?.join(name).join("_data"))
+    Ok(())
 }
 
 pub(crate) fn default_mount(identity: &str) -> Result<(String, PathBuf), CliError> {
@@ -34,13 +44,16 @@ pub(crate) fn default_mount(identity: &str) -> Result<(String, PathBuf), CliErro
     Ok(("/data".to_owned(), named(&name)?))
 }
 
-pub(crate) fn parse(value: &str) -> Result<(String, PathBuf), CliError> {
+pub(crate) fn split_mount(value: &str) -> Result<(&str, &str), CliError> {
     // Split from the right so Windows drive letters remain part of the source.
     let (source, target) = value
         .rsplit_once(':')
         .ok_or_else(|| CliError::usage("--volume requires NAME:/path or HOST_PATH:/path"))?;
+    if !is_bind_source(source) {
+        validate_name(source)?;
+    }
+    let target = target.trim_end_matches('/');
     if !target.starts_with('/')
-        || target == "/"
         || target.split('/').any(|part| matches!(part, "." | ".."))
         || target.contains('\\')
     {
@@ -48,35 +61,122 @@ pub(crate) fn parse(value: &str) -> Result<(String, PathBuf), CliError> {
             "volume target must be an absolute guest directory without . or ..",
         ));
     }
-    let host = if source.contains(['/', '\\', ':']) || source.starts_with('.') {
+    Ok((source, target))
+}
+
+pub(crate) fn parse(value: &str) -> Result<(String, PathBuf), CliError> {
+    let (source, target) = split_mount(value)?;
+    let host = if is_bind_source(source) {
         PathBuf::from(source)
     } else {
         named(source)?
     };
-    Ok((target.trim_end_matches('/').to_owned(), host))
+    Ok((target.to_owned(), host))
 }
 
-pub(crate) fn create(mounts: &[(String, PathBuf)]) -> Result<(), CliError> {
-    for (index, (guest, host)) in mounts.iter().enumerate() {
-        if mounts[..index]
-            .iter()
-            .any(|(previous, _)| previous == guest)
-        {
-            return Err(CliError::usage(format!("duplicate volume target {guest}")));
+fn is_bind_source(source: &str) -> bool {
+    source.contains(['/', '\\', ':']) || source.starts_with('.')
+}
+
+const HELP: &str = "\
+Usage: wasmd volume COMMAND
+
+  ls                              List volumes
+  create NAME                     Create a named volume
+  inspect NAME                    Show its data directory
+  rm NAME [NAME...]               Permanently remove specific unused volumes
+  prune [--dry-run] [-a] [-f]      Clean up unused volumes across projects
+    --dry-run                     Preview without deleting data
+    -a, --all                     Include named volumes, even external ones
+    -f, --force                   Skip confirmation, still protect in-use volumes
+
+By default prune matches run- followed by 24 lowercase hex digits, including
+older volumes. Check the preview before deleting persistent data.";
+
+fn report(command: &str, result: &Cleanup, dry_run: bool) -> String {
+    serde_json::json!({
+        "command": command,
+        "dry_run": dry_run,
+        "candidate_volumes": result.candidates,
+        "removed_volumes": result.removed,
+        "in_use_volumes": result.in_use,
+    })
+    .to_string()
+}
+
+fn prune(options: &[OsString]) -> Result<String, CliError> {
+    let (mut all, mut dry_run, mut force) = (false, false, false);
+    for option in options {
+        match option.to_str() {
+            Some("--all" | "-a") if !all => all = true,
+            Some("--dry-run") if !dry_run => dry_run = true,
+            Some("--force" | "-f") if !force => force = true,
+            _ => {
+                return Err(CliError::usage(format!(
+                    "unexpected prune option {option:?}\n{HELP}"
+                )));
+            }
         }
-        fs::create_dir_all(host)
-            .map_err(|error| CliError::input(format!("{}: {error}", host.display())))?;
     }
-    Ok(())
+    let scope = if all { Scope::All } else { Scope::Automatic };
+    if !dry_run && !force && !io::stdin().is_terminal() {
+        return Err(CliError::usage(
+            "volume prune requires an interactive terminal, --dry-run for preview, or --force to confirm",
+        ));
+    }
+    let mut result = lifecycle::clean(scope, dry_run || !force)?;
+    if !dry_run && !force && !result.candidates.is_empty() {
+        eprintln!("Permanently delete these volumes and their data across projects?");
+        for name in &result.candidates {
+            eprintln!("  {name}");
+        }
+        eprint!("Continue? [y/N] ");
+        let mut answer = String::new();
+        io::stderr()
+            .flush()
+            .and_then(|()| io::stdin().read_line(&mut answer))
+            .map_err(|e| CliError::input(format!("cannot read confirmation: {e}")))?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Ok(
+                serde_json::json!({"command": "volume prune", "cancelled": true,
+                "removed_volumes": [], "in_use_volumes": result.in_use})
+                .to_string(),
+            );
+        }
+        // Do not hold locks at the prompt or add volumes that became idle
+        // while waiting for input. Recheck the displayed names under lock.
+        let confirmed = result.candidates.drain(..).collect();
+        result.removed = lifecycle::clean(Scope::Names(&confirmed), false)?.removed;
+    }
+    Ok(report("volume prune", &result, dry_run))
+}
+
+fn remove(names: &[OsString]) -> Result<String, CliError> {
+    let mut selected = std::collections::BTreeSet::new();
+    for name in names {
+        let name = name
+            .to_str()
+            .ok_or_else(|| CliError::usage("invalid volume name"))?;
+        validate_name(name)?;
+        selected.insert(name.to_owned());
+    }
+    let result = lifecycle::clean(Scope::Names(&selected), false)?;
+    Ok(report("volume rm", &result, false))
 }
 
 pub(crate) fn command(args: &[OsString]) -> Result<String, CliError> {
     match args {
+        [action] if matches!(action.to_str(), Some("--help" | "-h" | "help")) => Ok(HELP.into()),
+        [action, option] if action == "prune" && (option == "--help" || option == "-h") => {
+            Ok(HELP.into())
+        }
+        [action, options @ ..] if action == "prune" => prune(options),
+        [action, names @ ..] if action == "rm" && !names.is_empty() => remove(names),
         [action, name] if action == "create" || action == "inspect" => {
             let name = name.to_string_lossy();
             let path = named(&name)?;
             if action == "create" {
-                create(&[("/data".to_owned(), path.clone())])?;
+                create(&[("/data".to_owned(), path.clone())], false)?;
             }
             if !path.is_dir() {
                 return Err(CliError::input(format!("volume {name} does not exist")));
@@ -99,9 +199,7 @@ pub(crate) fn command(args: &[OsString]) -> Result<String, CliError> {
             names.sort();
             Ok(serde_json::json!({"volumes": names}).to_string())
         }
-        _ => Err(CliError::usage(
-            "usage: wasmd volume create <NAME> | inspect <NAME> | ls",
-        )),
+        _ => Err(CliError::usage(HELP)),
     }
 }
 

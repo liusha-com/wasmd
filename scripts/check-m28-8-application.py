@@ -2,7 +2,7 @@
 """Replay the exact M28.6 application artifacts on a platform's default wasmd CLI.
 
 This is wasmd-only execution; the input report retains the separate pinned
-Windows Wasmtime comparison. It makes no native-backend execution claim.
+Wasmtime comparison. It makes no native-backend execution claim.
 """
 import argparse
 import hashlib
@@ -52,8 +52,9 @@ def main():
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
-        command = list(map(str, [binary, 'serve', source / 'http.wasm', '--listen',
-                                 f'127.0.0.1:{port}', '--data', out / 'data']))
+        (out / 'data').mkdir()
+        command = list(map(str, [binary, 'run', source / 'http.wasm', '-p',
+                                 f'127.0.0.1:{port}:8080', '-v', f"{out / 'data'}:/data"]))
         report['serve_command'] = command
         with (out / 'serve.log').open('wb') as log:
             proc = subprocess.Popen(command, stdout=log, stderr=log, creationflags=flags)

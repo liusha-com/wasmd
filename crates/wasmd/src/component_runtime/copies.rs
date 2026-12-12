@@ -54,10 +54,9 @@ impl CopyEndpoint {
                 .upgrade()
                 .is_some_and(|owner| Arc::ptr_eq(&owner, &caller.inner))
         {
-            return Err(resource_error(match self {
-                Self::Future(..) => "cannot read from and write to intra-component future",
-                Self::Stream(..) => "cannot read from and write to intra-component stream",
-            }));
+            return Err(resource_error(
+                "cannot read from and write to intra-component future/stream with non-numeric payload",
+            ));
         }
         Ok(())
     }
@@ -308,7 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_copy_buffers_ignore_pointer_but_still_enforce_element_limits() {
+    fn empty_typed_copy_buffers_check_pointer_and_unit_buffers_enforce_element_limits() {
+        use super::super::{WitType, validate_copy_buffer};
+        use wasmd_types::{IndexType, Limits, MemoryType};
+
         let engine = Engine::default();
         let component = engine
             .compile_component(wasmd_text::encode("(component)").unwrap())
@@ -319,7 +321,18 @@ mod tests {
                 max_list_elements: 4,
                 ..CanonicalAbiConfig::default()
             },
-            memory: None,
+            memory: Some(
+                wasmd_runtime::MemoryHandle::new(
+                    MemoryType {
+                        limits: Limits::new(1, Some(1)).unwrap(),
+                        index_type: IndexType::I32,
+                        shared: false,
+                        page_size_log2: None,
+                    },
+                    &engine.new_store(),
+                )
+                .unwrap(),
+            ),
             realloc: None,
             post_return: None,
             callback: None,
@@ -327,26 +340,16 @@ mod tests {
             futures: std::sync::Weak::new(),
             streams: std::sync::Weak::new(),
         };
-        super::super::validate_copy_buffer(
-            &context,
-            &options,
-            Some(super::super::WitType::U32),
-            u64::MAX,
-            0,
-        )
-        .unwrap();
+        let typed = |pointer, length| {
+            validate_copy_buffer(&context, &options, Some(WitType::U32), pointer, length)
+        };
+        typed(65_536, 0).unwrap();
+        assert!(typed(65_536, 1).is_err());
+        assert!(typed(65_540, 0).is_err());
+        assert!(typed(2, 0).is_err());
+        validate_copy_buffer(&context, &options, None, u64::MAX, 0).unwrap();
         assert!(
-            super::super::validate_copy_buffer(
-                &context,
-                &options,
-                Some(super::super::WitType::U32),
-                u64::MAX,
-                1,
-            )
-            .is_err()
-        );
-        assert!(
-            super::super::validate_copy_buffer(&context, &options, None, 0, 5,)
+            validate_copy_buffer(&context, &options, None, 0, 5)
                 .unwrap_err()
                 .to_string()
                 .contains("element limit")

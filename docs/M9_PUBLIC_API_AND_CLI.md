@@ -37,15 +37,20 @@ Public objects and ownership semantics:
 ```text
 wasmd <module.wasm|module.wat> [OPTIONS] [-- PROGRAM_ARGS...]
 wasmd validate <module.wasm|module.wat> [--json]
-wasmd run [OPTIONS] <module|namespace/package[:version]> [OPTIONS] [-- PROGRAM_ARGS...]
+wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
+wasmd ps [-a|--all] [-q|--quiet] [--json]
+wasmd stop [-t|--timeout SECONDS] TARGET... [--json]
+wasmd rm [-f|--force] TARGET... [--json]
+wasmd compose [-f PATH] [up [-d]]
+wasmd compose [-f PATH] down [--remove]
+wasmd compose [-f PATH] ps [-a|--all] [-q|--quiet] [--json]
+wasmd compose [-f PATH] logs [-f] [--tail N] [SERVICE...]
+wasmd compose [-f PATH] config [--services]
 wasmd volume create <NAME> | inspect <NAME> | ls
+wasmd volume prune [--dry-run] [-a|--all] [-f|--force] [--json]
+wasmd volume rm NAME [NAME...]
 wasmd inspect <module> [--json]
-wasmd login [REGISTRY] [--token-stdin]
-wasmd logout [REGISTRY]
-wasmd namespace create <NAME> [--description TEXT] [--registry URL]
-wasmd namespace inspect <NAME> [--registry URL]
-wasmd push <module.wasm> <namespace/package:version> [OPTIONS]
-wasmd pull <namespace/package[:version]> [OPTIONS]
+wasmd upgrade [--json]
 wasmd test-spec <core-test-root> [--report PATH] [--json]
 ```
 
@@ -54,26 +59,56 @@ The CLI forwards guest stdout/stderr directly by default and automatically recog
 wall-clock timeouts, and memory/table/call/value-stack/GC resource limits. Guest execution runs in a separate
 controlled thread with a large stack so complex valid modules do not exhaust the caller's default host stack.
 
-`run` also automatically pulls registry packages and recognizes HTTP components. `-p [IP:]HOST:GUEST` publishes
-one TCP handler, listening on `0.0.0.0:8080` by default. `-v NAME:/path` creates and reuses named volumes; a host
-directory can also be used as the source. HTTP services receive a stable `/data` volume by default. Legacy `serve`,
-`--listen`, and `--data` have been removed; see the [README](../README.md#running-a-wasi-http-service) for migration examples.
-The syntax follows [Docker run](https://docs.docker.com/engine/containers/run/); Docker container networking is not provided.
+`run` recognizes WASI HTTP components and serves them on `0.0.0.0:8080` by
+default. `-p [IP:]HOST:GUEST` publishes an explicit port and also selects HTTP
+serving for legacy Core HTTP modules. `--invoke NAME` selects command execution.
+`--allow-http AUTHORITY` grants outbound HTTP access to a service. This grant
+and HTTP tuning flags apply after the execution mode has been selected.
 
-Registry commands use `wasmd.package/v0`. By default, push submits `README.md` (also `readme.md` / `Readme.md`)
-from the Git repository containing the `.wasm` file as the manifest's `overview` field. Worktrees with `.git` files
-are supported. Outside Git, it looks next to the artifact, independently of the command's working directory.
-`--readme PATH` selects a file explicitly; `--no-readme` skips submission. A missing README preserves the server's
-existing Overview. The README must be UTF-8 and at most 64 KiB; validation failure prevents artifact upload.
-Registries supporting Overview update package-page documentation while historical version manifests remain unchanged.
+Commands and HTTP services share `-v` / `--volume`, `-e` / `--env`, `--inherit-env`,
+`--fuel`, `--timeout-ms`, `--max-memory-pages` and `--json`. Mount a named volume
+with `-v NAME:/path` or supply a host directory as the source. `wasmd run --help`
+lists common options. `wasmd run --help-all` includes advanced runtime and HTTP options.
 
-Push computes and uploads an immutable SHA-256 blob, then publishes a SemVer manifest. Pull resolves an exact
-version or the highest non-yanked version, streams to disk, and verifies digest and size before committing the cache
-file. `pull` and `run` share `.wasmd/images`; repeated pulls reuse validated cache entries. `--force` downloads again;
-`-o` / `--output` is no longer accepted. `login` verifies bearer tokens through `/v1/auth/check`; `--token-stdin`
-is suitable for CI, and `WASMD_CONFIG` isolates the configuration directory. Before the first push, an `admin` or
-a token with `namespace:create` scope must explicitly create the namespace. Pushing to a missing namespace returns
-a directly executable remediation command.
+`compose up` and `compose down` manage a project described by `wasmd.yaml`.
+`compose ps` lists running services. Use `-a` or `--all` to include stopped and exited services.
+Both `compose down` and `compose down --remove` clear the project's service records.
+`compose logs` still shows their output.
+Plain `compose down` preserves volumes. Add `--remove` to permanently delete unused
+declared volumes and automatic HTTP data volumes created and owned by the project.
+
+`wasmd ps` lists running Compose services and standalone instances across the
+current `WASMD_CONFIG` directory. Standalone instances include `wasmd run` and
+direct execution of `.wasm` and `.wat` files. `-a` or `--all` adds exited
+standalone instances and all service states for projects still present.
+Both `ps` and `compose ps` show the instance ID, name, module, PID, status and
+ports. `-q` or `--quiet` prints only instance IDs. `--json` returns an object
+with `command` set to `ps` and an `instances` array. Each entry contains
+`id`, `name`, `module`, `pid`, `status` and `ports`, or just the ID string
+when `--quiet` is set.
+
+`wasmd stop` and `wasmd rm` each accept one or more targets and support
+`--json`. A target can be a full instance ID, a unique ID prefix, a unique
+instance name, or a Compose `project/service` name. Stopped instances remain
+in `wasmd ps -a` until removed. `wasmd rm` removes stopped instances. Add
+`-f` or `--force` to stop a running instance before removing it. Both commands
+preserve volumes. Targeting one Compose service leaves its dependencies running.
+
+For HTTP services, `stop` allows up to 10 seconds for requests in progress to
+finish. Set `-t` or `--timeout` to a nonnegative number of seconds. Zero
+stops immediately. Command guests stop immediately. Start older deployments
+again with this version to enable per-instance control.
+
+`volume prune` considers unused volumes across the configuration directory. By
+default it matches the full name `run-[0-9a-f]{24}`. `--all` includes all unused
+named volumes. Noninteractive use requires `--dry-run` or `--force`. The latter
+skips the confirmation prompt and preserves the usage check. In JSON mode a
+preview reports `candidate_volumes`, a completed prune reports `removed_volumes`,
+and both include `in_use_volumes`. `volume rm` deletes explicitly named volumes
+without prompting and refuses volumes in use.
+
+See the [deployment guide](compose.md) for artifact sources,
+environment variables and foreground or detached operation.
 
 Stable exit codes:
 
@@ -86,7 +121,6 @@ Stable exit codes:
 | 5 | Linking or instantiation failure |
 | 6 | Execution trap, including fuel/cancellation |
 | 7 | Failed specification test directive |
-| 8 | Registry network, authentication, protocol, or integrity error |
 
 JSON errors contain stable `code`, `kind`, and `message` fields. Diagnostic wording may improve between versions; automation should match `code` or the exit code.
 

@@ -1,0 +1,8 @@
+# Both commands exit after writing a greeting. Replace the local file with
+# the private application copied to your server.
+services:
+  public-hello:
+    source: https://github.com/second-state/rust-examples/releases/download/main/hello.wasm
+    sha256: efecf5474fde7d2b0bf65d2d5b50536dae971694b91eadb21795f7b69560d23f
+  local-hello:
+    source: "${PRIVATE_WASM:-../hello.wasm}"

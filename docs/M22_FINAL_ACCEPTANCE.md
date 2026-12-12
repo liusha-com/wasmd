@@ -57,8 +57,8 @@ an automatic default-policy change; pool hits alone are not evidence of throughp
 
 ## Repeatable local gate
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m22-5.ps1
+```bash
+bash scripts/check-m22-5.sh
 ```
 
 The script is compatible with Windows PowerShell 5.1. It runs locked serial Cargo operations,
@@ -82,7 +82,7 @@ No commit/push, external publication, registry change or cross-platform/remote C
 ## Final result
 
 **M22.5 and the selected parent M22 scope completed locally on 2026-09-06**, Windows
-x86_64, Rust 1.85.1. `scripts/check-m22-5.ps1` exited successfully after every stage.
+x86_64, Rust 1.85.1. The original M22.5 script exited successfully after every stage.
 
 | Final gate | Result |
 |---|---|

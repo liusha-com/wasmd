@@ -104,16 +104,16 @@ Empty artifact directories are preserved so evidence checkers can rerun after ex
   55 existing exact disputes / 0 failed, no skipped/deferred cases or expanded disputes.
 - Passed 2 new cost-checker tests, 1 fuzz-evidence checker negative test, Clippy, fmt, and diff-check.
 
-Regular Windows regression gate (same arguments as M28.6):
+Run the regression gate with the same arguments as M28.6.
 
-```powershell
-./scripts/check-m28-7.ps1 -PythonExecutable C:/path/python.exe `
-  -WasiSpecRoot target/wasi-0.3.1-m28 -ComponentSpecRoot target/component-model-d98a0c4 `
-  -WasmtimeExecutable C:/path/wasmtime.exe -WasmToolsExecutable C:/path/wasm-tools.exe
+```bash
+bash scripts/check-m28-7.sh --python-executable python3 \
+  --wasi-spec-root target/wasi-0.3.1-m28 --component-spec-root target/component-model-d98a0c4 \
+  --wasmtime-executable wasmtime --wasm-tools-executable wasm-tools
 cargo build -p wasmd-bench --bin wasmd-component-cost --features cranelift --release --locked -j 1
-python scripts/component_cost_031.py --probe target/release/wasmd-component-cost.exe `
-  --wasm-tools C:/path/wasm-tools.exe --output target/new-m28-7-cost
-python scripts/check_component_fuzz_031.py target/copied-asan-evidence
+python3 scripts/component_cost_031.py --probe target/release/wasmd-component-cost \
+  --wasm-tools wasm-tools --output target/new-m28-7-cost
+python3 scripts/check_component_fuzz_031.py target/copied-asan-evidence
 ```
 
 Isolated Linux snapshot, using the nightly/cargo-fuzz versions above:

@@ -113,7 +113,9 @@ fn command_discovery_accepts_only_supported_stable_versions() {
     for (version, discovered) in [
         ("0.3.0", true),
         ("0.3.1", true),
-        ("0.3.2", false),
+        ("0.3.2", true),
+        ("0.3.3", true),
+        ("0.3.4", false),
         ("0.4.0", false),
         ("0.3.1-rc.1", false),
     ] {

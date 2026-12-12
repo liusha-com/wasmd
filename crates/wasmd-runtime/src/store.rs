@@ -407,7 +407,10 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn continuation_identity(&self) -> Arc<()> {
+    /// Returns an opaque identity for binding a continuation to this Store.
+    /// Moving a Store retains its identity. Cloning a Store creates a fresh identity.
+    #[must_use]
+    pub fn continuation_identity(&self) -> Arc<()> {
         self.identity.0.clone()
     }
 

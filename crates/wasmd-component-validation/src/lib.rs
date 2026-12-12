@@ -6,6 +6,7 @@ use core::fmt;
 mod features;
 mod map_keys;
 mod projections;
+mod task_returns;
 use wasmd_component_types::{
     Component, ComponentAliasDefinition, ComponentCanonicalDefinition, ComponentCanonicalOption,
     ComponentContextType, ComponentCoreExport, ComponentCoreExternalKind,
@@ -146,9 +147,37 @@ pub fn validate_component(
     component: &Component,
     config: ComponentValidationConfig,
 ) -> Result<ValidatedComponentMetadata, ComponentValidationError> {
-    let types = Validator::new_with_features(features::reference_profile())
-        .validate_all(bytes)
-        .map_err(ComponentValidationError::invalid)?;
+    let features = features::reference_profile();
+    let mut validator = Validator::new_with_features(features);
+    let mut parser = wasmparser::Parser::new(0);
+    parser.set_features(features);
+    let mut checked = std::collections::HashSet::new();
+    let mut allocations = wasmparser::FuncValidatorAllocations::default();
+    let mut last_types = None;
+    for payload in parser.parse_all(bytes) {
+        let payload = payload.map_err(ComponentValidationError::invalid)?;
+        match validator
+            .payload(&payload)
+            .map_err(ComponentValidationError::invalid)?
+        {
+            wasmparser::ValidPayload::Func(function, body) => {
+                let mut function = function.into_validator(allocations);
+                function
+                    .validate(&body)
+                    .map_err(ComponentValidationError::invalid)?;
+                allocations = function.into_allocations();
+            }
+            wasmparser::ValidPayload::End(types) => last_types = Some(types),
+            _ => {}
+        }
+        if let wasmparser::Payload::ComponentCanonicalSection(section) = payload {
+            let types = validator.types(0).ok_or_else(|| {
+                invalid_message(section.range().start, "missing component type information")
+            })?;
+            task_returns::validate(section, types, &mut checked)?;
+        }
+    }
+    let types = last_types.ok_or_else(|| invalid_message(bytes.len(), "missing component end"))?;
     map_keys::validate(&types, bytes.len())?;
 
     extract_component_metadata(bytes, component, config)
@@ -1341,6 +1370,33 @@ mod tests {
         let bytes = wasmd_text::encode(source).unwrap();
         let component = decode_component(&bytes).unwrap();
         validate_component(&bytes, &component, ComponentValidationConfig::default()).unwrap()
+    }
+
+    #[test]
+    fn task_results_may_own_resources_but_cannot_return_nested_borrows() {
+        for handle in ["own", "borrow"] {
+            let source = format!(
+                r#"(component (component
+                    (type $r (resource (rep i32)))
+                    (type $field (option ({handle} $r)))
+                    (type $result (record (field "handle" $field)))
+                    (core func (canon task.return (result $result)))))"#
+            );
+            let bytes = wasmd_text::encode(&source).unwrap();
+            let component = decode_component(&bytes).unwrap();
+            let result =
+                validate_component(&bytes, &component, ComponentValidationConfig::default());
+            if handle == "borrow" {
+                let error = result.unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("result cannot contain a `borrow`")
+                );
+            } else {
+                result.unwrap();
+            }
+        }
     }
 
     #[test]

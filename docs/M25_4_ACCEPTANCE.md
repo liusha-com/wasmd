@@ -46,8 +46,8 @@ This is targeted regression for the new Python boundary, not a new full workspac
 
 Final Windows gate:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-4.ps1 -PythonExecutable C:\path\to\python.exe
+```bash
+bash scripts/check-m25-4.sh --python-executable python3
 ```
 
 Requires installed Python/pip/setuptools >= 77; local setuptools was 84.0.0. Scripts use `--no-index --no-deps --no-build-isolation` without fetching dependencies. Cargo runs serially with `--locked -j 1`. Fresh directories preserve prior candidates/logs. Final directory: `target/m25-4-28181333621749b3a8548e86420b056d`.

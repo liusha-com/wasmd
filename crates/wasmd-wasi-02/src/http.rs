@@ -1,9 +1,15 @@
-//! Stable synchronous `wasi:http@0.2.12` host resources.
+//! HTTP host resources for WASI 0.2 and 0.3.
+
+mod filter;
+pub use filter::{
+    HttpFilterAction, HttpFilterRequest, HttpFilterRequestOptions, handle_filter_request_03,
+    handle_filter_response_03,
+};
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::header::{HOST, HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 use wasmd::{AsyncExecutor, ComponentExecutionError, ComponentFunc, ComponentInstance, Store};
 
@@ -161,14 +167,9 @@ struct Http03RequestState {
     scheme: Option<String>,
     authority: Option<String>,
     headers: Arc<Fields>,
-    body: Http03RequestBody,
+    body: Http03Body,
+    trailers: Option<wasmd::ComponentReadableFuture>,
     options: Option<Arc<RequestOptions>>,
-}
-
-#[derive(Debug)]
-enum Http03RequestBody {
-    Buffered(Option<Vec<u8>>),
-    Stream(Option<u32>),
 }
 
 #[derive(Debug)]
@@ -181,12 +182,88 @@ struct Http03ResponseState {
     status: u16,
     headers: Arc<Fields>,
     body: Http03Body,
+    trailers: Option<wasmd::ComponentReadableFuture>,
 }
 
 #[derive(Debug)]
 enum Http03Body {
-    Buffered(Option<Vec<u8>>),
-    Stream(Option<u32>),
+    Buffered(Vec<u8>),
+    Stream(wasmd::ComponentReadableStream),
+    Consumed,
+}
+
+impl Http03Body {
+    fn from_contents(
+        host: &ComponentHostContext,
+        value: &CanonicalValue,
+    ) -> Result<Self, ComponentExecutionError> {
+        match value {
+            CanonicalValue::Option(None) => Ok(Self::Buffered(Vec::new())),
+            CanonicalValue::Option(Some(value)) => {
+                host.take_readable_stream(value).map(Self::Stream)
+            }
+            _ => Err(host_error("HTTP contents is not an option")),
+        }
+    }
+
+    fn take_stream(
+        &mut self,
+        host: &ComponentHostContext,
+    ) -> Result<CanonicalValue, ComponentExecutionError> {
+        match std::mem::replace(self, Self::Consumed) {
+            Self::Buffered(bytes) => host.new_ready_stream_result(
+                bytes
+                    .into_iter()
+                    .map(|byte| Some(CanonicalValue::U8(byte)))
+                    .collect(),
+            ),
+            Self::Stream(stream) => Ok(stream.into_value()),
+            Self::Consumed => Err(host_error("HTTP body was already consumed")),
+        }
+    }
+
+    fn take_bytes(&mut self, limit: u64) -> Result<Vec<u8>, ComponentExecutionError> {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        match std::mem::replace(self, Self::Consumed) {
+            Self::Buffered(bytes) if bytes.len() <= limit => Ok(bytes),
+            Self::Buffered(_) => Err(host_error("HTTP body exceeds the configured limit")),
+            Self::Stream(stream) => stream
+                .drain(limit)?
+                .into_iter()
+                .map(|value| match value {
+                    Some(CanonicalValue::U8(byte)) => Ok(byte),
+                    _ => Err(host_error("HTTP body is not stream<u8>")),
+                })
+                .collect(),
+            Self::Consumed => Err(host_error("HTTP body was already consumed")),
+        }
+    }
+}
+
+fn ready_http_future(
+    host: &ComponentHostContext,
+    value: CanonicalValue,
+) -> Result<wasmd::ComponentReadableFuture, ComponentExecutionError> {
+    host.take_readable_future(&host.new_ready_future_result(Some(value))?)
+}
+
+fn consume_http_body(
+    host: &ComponentHostContext,
+    completion: &CanonicalValue,
+    body: &mut Http03Body,
+    trailers: &mut Option<wasmd::ComponentReadableFuture>,
+) -> Result<Option<CanonicalValue>, ComponentExecutionError> {
+    // The buffered host has completed its side of the transfer. Release the
+    // caller's completion endpoint and pass through any supplied trailers.
+    let _completion = host.take_readable_future(completion)?;
+    let trailers = match trailers.take() {
+        Some(trailers) => trailers,
+        None => ready_http_future(host, ok(Some(CanonicalValue::Option(None))))?,
+    };
+    Ok(Some(CanonicalValue::Tuple(vec![
+        body.take_stream(host)?,
+        trailers.into_value(),
+    ])))
 }
 
 pub(super) fn add_wasi_03_to_linker(
@@ -197,7 +274,7 @@ pub(super) fn add_wasi_03_to_linker(
     let interface = format!("wasi:http/types@{version}");
     add_fields(linker, &interface);
     add_http_03_field_aliases(linker, &interface);
-    add_options(linker, &interface);
+    add_options(linker, &interface, "get-");
     add_http_03_requests(linker, &interface);
     add_http_03_responses(linker, &interface);
     let context = Arc::clone(context);
@@ -267,11 +344,12 @@ fn add_http_03_requests(linker: &mut ComponentLinker, interface: &str) {
         interface,
         "[static]request.new",
         |_store, host, values| {
-            let [headers, contents, _trailers, options] = values else {
+            let [headers, contents, trailers, options] = values else {
                 return Err(host_error("request.new arguments are invalid"));
             };
             let headers = host.resource::<Fields>(headers)?;
-            let body = parse_stream_option(contents)?;
+            let body = Http03Body::from_contents(host, contents)?;
+            let trailers = Some(host.take_readable_future(trailers)?);
             let options = match options {
                 CanonicalValue::Option(Some(value)) => {
                     let options = host.resource::<RequestOptions>(value)?;
@@ -285,19 +363,23 @@ fn add_http_03_requests(linker: &mut ComponentLinker, interface: &str) {
                 CanonicalValue::Option(None) => None,
                 _ => return Err(host_error("request.new options are invalid")),
             };
+            let transmitted = ready_http_future(host, ok(None))?;
             let request = host.new_owned_result_payload(Arc::new(Http03Request {
                 state: Mutex::new(Http03RequestState {
+                    trailers,
                     method: "GET".to_owned(),
                     path_with_query: None,
                     scheme: None,
                     authority: None,
                     headers: immutable_fields(&headers)?,
-                    body: Http03RequestBody::Stream(body),
+                    body,
                     options,
                 }),
             }))?;
-            let transmitted = host.new_ready_future_result(Some(ok(None)))?;
-            Ok(Some(CanonicalValue::Tuple(vec![request, transmitted])))
+            Ok(Some(CanonicalValue::Tuple(vec![
+                request,
+                transmitted.into_value(),
+            ])))
         },
     );
     for (name, getter) in [
@@ -371,31 +453,12 @@ fn add_http_03_requests(linker: &mut ComponentLinker, interface: &str) {
         interface,
         "[static]request.consume-body",
         |_store, host, values| {
-            let [request, _result] = values else {
+            let [request, result] = values else {
                 return Err(host_error("request.consume-body arguments are invalid"));
             };
             let request = host.resource::<Http03Request>(request)?;
-            let body = match &mut lock_result(&request.state)?.body {
-                Http03RequestBody::Buffered(body) => {
-                    let body = body
-                        .take()
-                        .ok_or_else(|| host_error("request body was already consumed"))?;
-                    host.new_ready_stream_result(
-                        body.into_iter()
-                            .map(|byte| Some(CanonicalValue::U8(byte)))
-                            .collect(),
-                    )?
-                }
-                Http03RequestBody::Stream(stream) => CanonicalValue::Stream(
-                    stream
-                        .take()
-                        .ok_or_else(|| host_error("request body was already consumed"))?,
-                ),
-            };
-            Ok(Some(CanonicalValue::Tuple(vec![
-                body,
-                host.new_ready_future_result(Some(ok(Some(CanonicalValue::Option(None)))))?,
-            ])))
+            let Http03RequestState { body, trailers, .. } = &mut *lock_result(&request.state)?;
+            consume_http_body(host, result, body, trailers)
         },
     );
 }
@@ -461,19 +524,25 @@ fn add_http_03_responses(linker: &mut ComponentLinker, interface: &str) {
         interface,
         "[static]response.new",
         |_store, host, values| {
-            let [headers, contents, _trailers] = values else {
+            let [headers, contents, trailers] = values else {
                 return Err(host_error("response.new arguments are invalid"));
             };
             let headers = host.resource::<Fields>(headers)?;
+            let trailers = host.take_readable_future(trailers)?;
+            let body = Http03Body::from_contents(host, contents)?;
+            let transmitted = ready_http_future(host, ok(None))?;
             let response = host.new_owned_result_payload(Arc::new(Http03Response {
                 state: Mutex::new(Http03ResponseState {
+                    trailers: Some(trailers),
                     status: 200,
                     headers: immutable_fields(&headers)?,
-                    body: Http03Body::Stream(parse_stream_option(contents)?),
+                    body,
                 }),
             }))?;
-            let transmitted = host.new_ready_future_result(Some(ok(None)))?;
-            Ok(Some(CanonicalValue::Tuple(vec![response, transmitted])))
+            Ok(Some(CanonicalValue::Tuple(vec![
+                response,
+                transmitted.into_value(),
+            ])))
         },
     );
     linker.define_instance_resource_func(
@@ -523,31 +592,12 @@ fn add_http_03_responses(linker: &mut ComponentLinker, interface: &str) {
         interface,
         "[static]response.consume-body",
         |_store, host, values| {
-            let [response, _result] = values else {
+            let [response, result] = values else {
                 return Err(host_error("response.consume-body arguments are invalid"));
             };
             let response = host.resource::<Http03Response>(response)?;
-            let stream = match &mut lock_result(&response.state)?.body {
-                Http03Body::Buffered(body) => {
-                    let body = body
-                        .take()
-                        .ok_or_else(|| host_error("response body was already consumed"))?;
-                    host.new_ready_stream_result(
-                        body.into_iter()
-                            .map(|byte| Some(CanonicalValue::U8(byte)))
-                            .collect(),
-                    )?
-                }
-                Http03Body::Stream(stream) => CanonicalValue::Stream(
-                    stream
-                        .take()
-                        .ok_or_else(|| host_error("response body was already consumed"))?,
-                ),
-            };
-            Ok(Some(CanonicalValue::Tuple(vec![
-                stream,
-                host.new_ready_future_result(Some(ok(Some(CanonicalValue::Option(None)))))?,
-            ])))
+            let Http03ResponseState { body, trailers, .. } = &mut *lock_result(&response.state)?;
+            consume_http_body(host, result, body, trailers)
         },
     );
 }
@@ -563,34 +613,15 @@ fn http_03_send(
     };
     let request = host.resource::<Http03Request>(request)?;
     let mut state = lock_result(&request.state)?;
-    let body = match &mut state.body {
-        Http03RequestBody::Buffered(body) => body
-            .take()
-            .ok_or_else(|| host_error("HTTP request body was already consumed"))?,
-        Http03RequestBody::Stream(Some(handle)) => host
-            .drain_stream(
-                &CanonicalValue::Stream(*handle),
-                usize::try_from(context.max_stream_bytes).unwrap_or(usize::MAX),
-            )?
-            .into_iter()
-            .map(|value| match value {
-                Some(CanonicalValue::U8(byte)) => Ok(byte),
-                _ => Err(host_error("HTTP request body stream is not stream<u8>")),
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        Http03RequestBody::Stream(None) => Vec::new(),
-    };
+    let body = state.body.take_bytes(context.max_stream_bytes)?;
     let scheme = state.scheme.as_deref().unwrap_or("https");
     let Some(authority) = state.authority.as_deref() else {
         return Ok(Some(http_result_err("HTTP-request-URI-invalid", None)));
     };
-    if !authority_allowed(context, authority) {
-        return Ok(Some(http_result_err("HTTP-request-denied", None)));
-    }
     let path = state.path_with_query.as_deref().unwrap_or("/");
-    let url = match Url::parse(&format!("{scheme}://{authority}{path}")) {
-        Ok(url) if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") => url,
-        _ => return Ok(Some(http_result_err("HTTP-request-URI-invalid", None))),
+    let target = match OutgoingTarget::new(context, scheme, authority, path) {
+        Ok(target) => target,
+        Err(case) => return Ok(Some(http_result_err(case, None))),
     };
     let headers = lock_result(&state.headers.state)?.entries.clone();
     if header_size(&headers) > context.max_http_header_bytes {
@@ -616,23 +647,13 @@ fn http_03_send(
         return Ok(Some(http_result_err("HTTP-request-method-invalid", None)));
     };
     drop(state);
-    let mut client = Client::builder().timeout(response_timeout);
-    if let Some(timeout) = connect_timeout {
-        client = client.connect_timeout(timeout);
-    }
-    let client = client
-        .build()
+    let client = target
+        .client(connect_timeout, response_timeout)
         .map_err(|error| host_error(&format!("cannot build HTTP client: {error}")))?;
-    let mut builder = client.request(method, url).body(body);
-    for (name, value) in headers {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
-            return Ok(Some(http_result_err("HTTP-request-header-size", None)));
-        };
-        let Ok(value) = HeaderValue::from_bytes(&value) else {
-            return Ok(Some(http_result_err("HTTP-request-header-size", None)));
-        };
-        builder = builder.header(name, value);
-    }
+    let builder = match target.request(&client, method, headers, body) {
+        Ok(builder) => builder,
+        Err(case) => return Ok(Some(http_result_err(case, None))),
+    };
     let response = match builder.send() {
         Ok(response) => response,
         Err(error) => {
@@ -668,6 +689,7 @@ fn http_03_send(
     };
     let response = host.new_owned_result_payload(Arc::new(Http03Response {
         state: Mutex::new(Http03ResponseState {
+            trailers: None,
             status,
             headers: Arc::new(Fields {
                 state: Mutex::new(FieldsState {
@@ -675,21 +697,10 @@ fn http_03_send(
                     mutable: false,
                 }),
             }),
-            body: Http03Body::Buffered(Some(body)),
+            body: Http03Body::Buffered(body),
         }),
     }))?;
     Ok(Some(ok(Some(response))))
-}
-
-fn parse_stream_option(value: &CanonicalValue) -> Result<Option<u32>, ComponentExecutionError> {
-    match value {
-        CanonicalValue::Option(Some(value)) => match value.as_ref() {
-            CanonicalValue::Stream(handle) => Ok(Some(*handle)),
-            _ => Err(host_error("HTTP contents option is not a stream")),
-        },
-        CanonicalValue::Option(None) => Ok(None),
-        _ => Err(host_error("HTTP contents is not an option")),
-    }
 }
 
 fn immutable_fields(fields: &Fields) -> Result<Arc<Fields>, ComponentExecutionError> {
@@ -706,7 +717,7 @@ pub(super) fn add_to_linker(linker: &mut ComponentLinker, context: &Arc<Wasi02Ct
     add_fields(linker, &interface);
     add_incoming(linker, &interface);
     add_outgoing(linker, &interface);
-    add_options(linker, &interface);
+    add_options(linker, &interface, "");
     add_futures(linker, &interface);
     add_response_outparam(linker, &interface);
     linker.define_instance_resource_func(&interface, "http-error-code", |_store, host, values| {
@@ -1364,12 +1375,7 @@ fn outgoing_request_setter(
     }))
 }
 
-fn add_options(linker: &mut ComponentLinker, interface: &str) {
-    let getter_prefix = if interface.ends_with("@0.3.0") || interface.ends_with("@0.3.1") {
-        "get-"
-    } else {
-        ""
-    };
+fn add_options(linker: &mut ComponentLinker, interface: &str, getter_prefix: &str) {
     linker.define_instance_resource_func(
         interface,
         "[constructor]request-options",
@@ -1644,27 +1650,15 @@ fn execute_outgoing(
         )));
     }
     let scheme = state.scheme.as_deref().unwrap_or("https");
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
-        return Err(OutgoingFailure::Immediate(http_error(
-            "HTTP-request-URI-invalid",
-            None,
-        )));
-    }
     let Some(authority) = state.authority.as_deref() else {
         return Err(OutgoingFailure::Immediate(http_error(
             "HTTP-request-URI-invalid",
             None,
         )));
     };
-    if !authority_allowed(context, authority) {
-        return Err(OutgoingFailure::Immediate(http_error(
-            "HTTP-request-denied",
-            None,
-        )));
-    }
     let path = state.path_with_query.as_deref().unwrap_or("/");
-    let url = Url::parse(&format!("{scheme}://{authority}{path}"))
-        .map_err(|_| OutgoingFailure::Immediate(http_error("HTTP-request-URI-invalid", None)))?;
+    let target = OutgoingTarget::new(context, scheme, authority, path)
+        .map_err(|case| OutgoingFailure::Immediate(http_error(case, None)))?;
     let headers = lock(&state.headers.state).entries.clone();
     if header_size(&headers) > context.max_http_header_bytes {
         return Err(OutgoingFailure::Immediate(http_error(
@@ -1689,25 +1683,16 @@ fn execute_outgoing(
                 .fold(context.http_timeout, Duration::min);
             (options.connect.map(Duration::from_nanos), response_timeout)
         });
-    let mut client = Client::builder().timeout(response_timeout);
-    if let Some(timeout) = connect_timeout {
-        client = client.connect_timeout(timeout);
-    }
-    let client = client.build().map_err(|error| {
-        OutgoingFailure::Future(http_error("configuration-error", Some(&error.to_string())))
-    })?;
+    let client = target
+        .client(connect_timeout, response_timeout)
+        .map_err(|error| {
+            OutgoingFailure::Future(http_error("configuration-error", Some(&error.to_string())))
+        })?;
     let method = reqwest::Method::from_bytes(state.method.as_bytes())
         .map_err(|_| OutgoingFailure::Immediate(http_error("HTTP-request-method-invalid", None)))?;
-    let mut builder = client.request(method, url).body(body);
-    for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-            OutgoingFailure::Immediate(http_error("HTTP-request-header-size", None))
-        })?;
-        let value = HeaderValue::from_bytes(&value).map_err(|_| {
-            OutgoingFailure::Immediate(http_error("HTTP-request-header-size", None))
-        })?;
-        builder = builder.header(name, value);
-    }
+    let builder = target
+        .request(&client, method, headers, body)
+        .map_err(|case| OutgoingFailure::Immediate(http_error(case, None)))?;
     drop(state);
     let response = builder
         .send()
@@ -1820,7 +1805,7 @@ pub fn handle_incoming(
     Ok(response)
 }
 
-/// Invokes a standard asynchronous `wasi:http/handler@0.3.0` service export.
+/// Invokes a standard asynchronous WASI 0.3 HTTP service export.
 ///
 /// The request and response bodies cross the component boundary as canonical `stream<u8>`
 /// endpoints; the embedding API exposes bounded byte buffers at its outer edge.
@@ -1835,33 +1820,69 @@ pub fn handle_incoming_03(
     context: &Wasi02Ctx,
     request: IncomingHttpRequest,
 ) -> Result<OutgoingHttpResponse, ComponentExecutionError> {
-    if header_size(&request.headers) > context.max_http_header_bytes {
-        return Err(host_error(
-            "incoming HTTP headers exceed the configured limit",
-        ));
+    HttpFilterRequest::from(request).handle_service(instance, store, context)
+}
+
+impl HttpFilterRequest {
+    /// Passes the request and its transport options to a WASI 0.3 service.
+    ///
+    /// # Errors
+    /// Returns the same execution, resource and size-limit errors as [`handle_incoming_03`].
+    pub fn handle_service(
+        self,
+        instance: &ComponentInstance,
+        store: &mut Store,
+        context: &Wasi02Ctx,
+    ) -> Result<OutgoingHttpResponse, ComponentExecutionError> {
+        let mut handlers = super::WASI_03_SUPPORTED_VERSIONS
+            .iter()
+            .filter_map(|version| {
+                let name = format!("wasi:http/handler@{version}");
+                instance
+                    .get_instance(&name)
+                    .map(|instance| (*version, name, instance))
+            });
+        let (version, name, selected) = handlers
+            .next()
+            .ok_or_else(|| host_error("component exports no supported WASI 0.3 HTTP handler"))?;
+        if handlers.next().is_some() {
+            return Err(host_error("ambiguous WASI 0.3 HTTP handler exports"));
+        }
+        let handler = selected
+            .get_func("handle")
+            .ok_or_else(|| host_error("component exports no WASI 0.3 handle function"))?;
+        if version != "0.3.0" {
+            super::contract_031::check_entrypoint(&handler, &name, "handle")?;
+        }
+        let request = request_resource(context, self)?;
+        call_http_resource(&handler, store, request, |response| {
+            read_response(&handler, response, context)
+        })
     }
-    if u64::try_from(request.body.len()).unwrap_or(u64::MAX) > context.max_stream_bytes {
-        return Err(host_error(
-            "incoming HTTP body exceeds the configured limit",
-        ));
+}
+
+fn check_http_limits(
+    context: &Wasi02Ctx,
+    headers: &[(String, Vec<u8>)],
+    body: &[u8],
+) -> Result<(), ComponentExecutionError> {
+    if header_size(headers) > context.max_http_header_bytes {
+        return Err(host_error("HTTP headers exceed the configured limit"));
     }
-    let mut handlers = ["wasi:http/handler@0.3.0", "wasi:http/handler@0.3.1"]
-        .into_iter()
-        .filter_map(|name| instance.get_instance(name).map(|instance| (name, instance)));
-    let (name, selected) = handlers
-        .next()
-        .ok_or_else(|| host_error("component exports no supported WASI 0.3 HTTP handler"))?;
-    if handlers.next().is_some() {
-        return Err(host_error("ambiguous WASI 0.3 HTTP handler exports"));
+    if u64::try_from(body.len()).unwrap_or(u64::MAX) > context.max_stream_bytes {
+        return Err(host_error("HTTP body exceeds the configured limit"));
     }
-    let handler = Some(selected)
-        .and_then(|handler| handler.get_func("handle"))
-        .ok_or_else(|| host_error("component exports no WASI 0.3 handle function"))?;
-    if name.ends_with("@0.3.1") {
-        super::contract_031::check_entrypoint(&handler, "wasi:http/handler", "handle")?;
-    }
-    let request = Arc::new(Http03Request {
+    Ok(())
+}
+
+fn request_resource(
+    context: &Wasi02Ctx,
+    HttpFilterRequest { request, options }: HttpFilterRequest,
+) -> Result<Arc<Http03Request>, ComponentExecutionError> {
+    check_http_limits(context, &request.headers, &request.body)?;
+    Ok(Arc::new(Http03Request {
         state: Mutex::new(Http03RequestState {
+            trailers: None,
             method: request.method,
             path_with_query: request.path_with_query,
             scheme: request.scheme,
@@ -1872,11 +1893,41 @@ pub fn handle_incoming_03(
                     mutable: false,
                 }),
             }),
-            body: Http03RequestBody::Buffered(Some(request.body)),
-            options: None,
+            body: Http03Body::Buffered(request.body),
+            options: options.map(|options| {
+                Arc::new(RequestOptions {
+                    state: Mutex::new(RequestOptionsState {
+                        connect: options.connect_timeout_ns,
+                        first_byte: options.first_byte_timeout_ns,
+                        between_bytes: options.between_bytes_timeout_ns,
+                        mutable: false,
+                    }),
+                })
+            }),
         }),
-    });
-    let argument = handler.new_owned_argument_payload(0, request)?;
+    }))
+}
+
+fn call_http_resource<T: Send + Sync + 'static, R>(
+    handler: &ComponentFunc,
+    store: &mut Store,
+    payload: Arc<T>,
+    read: impl FnOnce(&CanonicalValue) -> Result<R, ComponentExecutionError>,
+) -> Result<R, ComponentExecutionError> {
+    let argument = handler.new_owned_argument_payload(0, payload)?;
+    let result = call_http_03(handler, store, argument.clone()).and_then(|value| read(&value));
+    // A reexported host function or a call rejected before entry may leave
+    // the input transfer unclaimed. Consume it after reading the result,
+    // since a filter may return the same owned token.
+    let _ = handler.resource::<T>(&argument);
+    result
+}
+
+fn call_http_03(
+    handler: &ComponentFunc,
+    store: &mut Store,
+    argument: CanonicalValue,
+) -> Result<CanonicalValue, ComponentExecutionError> {
     let owned_store = std::mem::take(store);
     let executor = AsyncExecutor::default();
     let call = match handler.call_async(&executor, owned_store, vec![argument]) {
@@ -1889,37 +1940,30 @@ pub fn handle_incoming_03(
     };
     let (returned_store, result) = call.wait().into_parts();
     *store = returned_store;
-    let result = result?.ok_or_else(|| host_error("wasi:http handler returned no result"))?;
-    let CanonicalValue::Result {
-        ok: true,
-        payload: Some(response),
-    } = result
-    else {
-        return Err(host_error("wasi:http handler returned an HTTP error"));
-    };
-    let response = handler.resource::<Http03Response>(&response)?;
-    let mut state = lock_result(&response.state)?;
-    let body = match &mut state.body {
-        Http03Body::Buffered(body) => body
-            .take()
-            .ok_or_else(|| host_error("HTTP response body was already consumed"))?,
-        Http03Body::Stream(stream) => {
-            let stream = stream
-                .take()
-                .ok_or_else(|| host_error("HTTP response body was already consumed"))?;
-            handler
-                .drain_stream_argument(
-                    &CanonicalValue::Stream(stream),
-                    usize::try_from(context.max_stream_bytes).unwrap_or(usize::MAX),
-                )?
-                .into_iter()
-                .map(|value| match value {
-                    Some(CanonicalValue::U8(byte)) => Ok(byte),
-                    _ => Err(host_error("HTTP response body is not stream<u8>")),
-                })
-                .collect::<Result<Vec<_>, _>>()?
+    match result? {
+        Some(CanonicalValue::Result {
+            ok: true,
+            payload: Some(value),
+        }) => Ok(*value),
+        Some(CanonicalValue::Result { ok: false, payload }) => {
+            if let Some(CanonicalValue::Variant { case, .. }) = payload.as_deref() {
+                Err(host_error(&format!("wasi:http handler returned {case}")))
+            } else {
+                Err(host_error("wasi:http handler returned an HTTP error"))
+            }
         }
-    };
+        _ => Err(host_error("wasi:http handler returned no result payload")),
+    }
+}
+
+fn read_response(
+    handler: &ComponentFunc,
+    value: &CanonicalValue,
+    context: &Wasi02Ctx,
+) -> Result<OutgoingHttpResponse, ComponentExecutionError> {
+    let response = handler.resource::<Http03Response>(value)?;
+    let mut state = lock_result(&response.state)?;
+    let body = state.body.take_bytes(context.max_stream_bytes)?;
     let response = OutgoingHttpResponse {
         status: state.status,
         headers: lock_result(&state.headers.state)?.entries.clone(),
@@ -2186,6 +2230,132 @@ fn header_size(headers: &[(String, Vec<u8>)]) -> u64 {
         .map(|(name, value)| u64::try_from(name.len() + value.len()).unwrap_or(u64::MAX))
         .sum()
 }
+
+pub(super) fn build_routes(
+    routes: Vec<(String, SocketAddr)>,
+) -> Result<BTreeMap<String, SocketAddr>, Wasi02Error> {
+    let mut targets = BTreeMap::new();
+    for (authority, destination) in routes {
+        let key = route_key(&authority)
+            .ok_or_else(|| Wasi02Error(format!("invalid HTTP route authority {authority:?}")))?;
+        if !destination.ip().is_loopback() || destination.port() == 0 {
+            return Err(Wasi02Error(format!(
+                "HTTP route {authority:?} requires a loopback listener"
+            )));
+        }
+        if targets
+            .insert(key, destination)
+            .is_some_and(|old| old != destination)
+        {
+            return Err(Wasi02Error(format!(
+                "conflicting HTTP routes for {authority:?}"
+            )));
+        }
+    }
+    Ok(targets)
+}
+
+/// Canonical key for a Compose service name and its guest HTTP port.
+fn route_key(authority: &str) -> Option<String> {
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "80"));
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        || !port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
+    Some(format!("{}:{port}", host.to_ascii_lowercase()))
+}
+
+struct OutgoingTarget {
+    url: Url,
+    logical_host: Option<HeaderValue>,
+}
+
+impl OutgoingTarget {
+    fn new(
+        context: &Wasi02Ctx,
+        scheme: &str,
+        authority: &str,
+        path: &str,
+    ) -> Result<Self, &'static str> {
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return Err("HTTP-request-URI-invalid");
+        }
+        let route = route_key(authority).and_then(|key| context.http_routes.get(&key));
+        if route.is_none() && !authority_allowed(context, authority) {
+            return Err("HTTP-request-denied");
+        }
+        if !valid_path(path) || !valid_authority(authority) || authority.contains(['@', '?', '#']) {
+            return Err("HTTP-request-URI-invalid");
+        }
+        if let Some(destination) = route {
+            // Deployment servers speak plain HTTP. Never downgrade a request for TLS.
+            if !scheme.eq_ignore_ascii_case("http") {
+                return Err("HTTP-request-denied");
+            }
+            let url = Url::parse(&format!("http://{destination}{path}"))
+                .map_err(|_| "HTTP-request-URI-invalid")?;
+            let logical_host =
+                HeaderValue::from_str(authority).map_err(|_| "HTTP-request-URI-invalid")?;
+            return Ok(Self {
+                url,
+                logical_host: Some(logical_host),
+            });
+        }
+        let url = Url::parse(&format!("{scheme}://{authority}{path}"))
+            .map_err(|_| "HTTP-request-URI-invalid")?;
+        Ok(Self {
+            url,
+            logical_host: None,
+        })
+    }
+
+    fn client(&self, connect: Option<Duration>, timeout: Duration) -> reqwest::Result<Client> {
+        // Return 3xx to the guest so each subsequent request goes through the capability check.
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout);
+        if self.logical_host.is_some() {
+            builder = builder.no_proxy();
+        }
+        if let Some(connect) = connect {
+            builder = builder.connect_timeout(connect);
+        }
+        builder.build()
+    }
+
+    fn request(
+        self,
+        client: &Client,
+        method: reqwest::Method,
+        headers: Vec<(String, Vec<u8>)>,
+        body: Vec<u8>,
+    ) -> Result<reqwest::blocking::RequestBuilder, &'static str> {
+        let mut outgoing = HeaderMap::new();
+        for (name, value) in headers {
+            let name =
+                HeaderName::from_bytes(name.as_bytes()).map_err(|_| "HTTP-request-header-size")?;
+            let value = HeaderValue::from_bytes(&value).map_err(|_| "HTTP-request-header-size")?;
+            outgoing
+                .try_append(name, value)
+                .map_err(|_| "HTTP-request-header-size")?;
+        }
+        if let Some(host) = self.logical_host {
+            outgoing
+                .try_insert(HOST, host)
+                .map_err(|_| "HTTP-request-header-size")?;
+        }
+        Ok(client
+            .request(method, self.url)
+            .headers(outgoing)
+            .body(body))
+    }
+}
+
 fn authority_allowed(context: &Wasi02Ctx, authority: &str) -> bool {
     context
         .http_allowed_authorities
@@ -2249,9 +2419,81 @@ mod tests {
     }
 
     #[test]
+    fn internal_routes_connect_only_to_the_assigned_port_and_return_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination = listener.local_addr().unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redirect = other.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut reader = std::io::BufReader::new(&stream);
+            loop {
+                let before = request.len();
+                assert_ne!(
+                    std::io::BufRead::read_until(&mut reader, b'\n', &mut request).unwrap(),
+                    0
+                );
+                if &request[before..] == b"\r\n" {
+                    break;
+                }
+            }
+            let request = std::str::from_utf8(&request).unwrap().to_ascii_lowercase();
+            assert!(request.contains(" /hello?q=1 http/1.1\r\n"));
+            assert!(request.contains("\r\nhost: api:80\r\n"));
+            assert!(!request.contains("spoof.invalid"));
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{redirect}/forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let context = Wasi02Ctx::builder()
+            .http_route("api", destination)
+            .http_timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let request_to_api = request("API:80", "/hello?q=1");
+        lock(&lock(&request_to_api.state).headers.state)
+            .entries
+            .push(("Host".into(), b"spoof.invalid".to_vec()));
+        assert_eq!(
+            execute_outgoing(&request_to_api, None, &context)
+                .unwrap()
+                .status,
+            302
+        );
+        server.join().unwrap();
+        other.set_nonblocking(true).unwrap();
+        assert_eq!(
+            other.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        for authority in ["api:81", "other", &destination.to_string()] {
+            assert!(matches!(
+                execute_outgoing(&request(authority, "/"), None, &context),
+                Err(OutgoingFailure::Immediate(CanonicalValue::Variant { case, .. })) if case == "HTTP-request-denied"
+            ));
+        }
+        assert!(matches!(
+            OutgoingTarget::new(&context, "https", "api", "/"),
+            Err("HTTP-request-denied")
+        ));
+        assert!(
+            Wasi02Ctx::builder()
+                .http_route("api", "192.0.2.1:80".parse().unwrap())
+                .build()
+                .is_err()
+        );
+        assert!(
+            Wasi02Ctx::builder()
+                .http_route("user@api", destination)
+                .build()
+                .is_err()
+        );
+    }
+
+    #[test]
     fn wasi_03_client_sends_buffered_stream_bodies() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let authority = listener.local_addr().unwrap().to_string();
+        let destination = listener.local_addr().unwrap();
+        let authority = "backend:8080".to_owned();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
@@ -2266,6 +2508,12 @@ mod tests {
                 assert_ne!(received, 0, "connection closed before the request body");
                 size += received;
             }
+            assert!(
+                std::str::from_utf8(&request[..size])
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains("\r\nhost: backend:8080\r\n")
+            );
             stream
                 .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok")
                 .unwrap();
@@ -2292,7 +2540,7 @@ mod tests {
             .unwrap();
         let context = Arc::new(
             Wasi02Ctx::builder()
-                .allow_http_to(&authority)
+                .http_route(&authority, destination)
                 .max_stream_bytes(64)
                 .build()
                 .unwrap(),
@@ -2306,6 +2554,7 @@ mod tests {
         let send = instance.get_func("send").unwrap();
         let request = Arc::new(Http03Request {
             state: Mutex::new(Http03RequestState {
+                trailers: None,
                 method: "POST".into(),
                 path_with_query: Some("/echo".into()),
                 scheme: Some("http".into()),
@@ -2316,7 +2565,7 @@ mod tests {
                         mutable: false,
                     }),
                 }),
-                body: Http03RequestBody::Buffered(Some(b"hello p3".to_vec())),
+                body: Http03Body::Buffered(b"hello p3".to_vec()),
                 options: None,
             }),
         });
@@ -2337,7 +2586,7 @@ mod tests {
         let response = send.resource::<Http03Response>(&response).unwrap();
         let state = lock(&response.state);
         assert_eq!(state.status, 201);
-        assert!(matches!(&state.body, Http03Body::Buffered(Some(body)) if body == b"ok"));
+        assert!(matches!(&state.body, Http03Body::Buffered(body) if body == b"ok"));
         server.join().unwrap();
     }
 
@@ -2548,8 +2797,10 @@ mod tests {
     }
 
     #[test]
-    fn wasi_031_handler_receives_and_returns_stream_backed_bodies() {
-        handler_roundtrip("0.3.1");
+    fn stable_handlers_receive_and_return_stream_backed_bodies() {
+        for version in ["0.3.1", "0.3.2", "0.3.3"] {
+            handler_roundtrip(version);
+        }
     }
 
     fn handler_roundtrip(version: &str) {
@@ -2569,8 +2820,8 @@ mod tests {
                         (instance $handler (export "handle" (func $handle)))
                         (export "wasi:http/handler@0.3.0" (instance $handler)))"#
             .replace("@0.3.0", &format!("@{version}"));
-        if version == "0.3.1" {
-            source = source.replacen("(instance $types", &format!("(instance $types {}", super::super::contract_031::error_declarations("http")), 1)
+        if version != "0.3.0" {
+            source = source.replacen("(instance $types", &format!("(instance $types {}", super::super::contract_031::error_declarations("http", version)), 1)
                 .replace("(import \"test:handler/api\"", "(alias export $types \"error-code\" (type $error)) (import \"test:handler/api\"")
                 .replace("(result (result (own $response)))", "(result (result (own $response) (error $error)))");
         }
@@ -2588,16 +2839,10 @@ mod tests {
                     return Err(host_error("test handler expects one request"));
                 };
                 let request = host.resource::<Http03Request>(request)?;
-                let body = match &mut lock_result(&request.state)?.body {
-                    Http03RequestBody::Buffered(body) => body
-                        .take()
-                        .ok_or_else(|| host_error("test request has no body"))?,
-                    Http03RequestBody::Stream(_) => {
-                        return Err(host_error("test request body was not buffered"));
-                    }
-                };
+                let body = lock_result(&request.state)?.body.take_bytes(64)?;
                 let response = host.new_owned_result_payload(Arc::new(Http03Response {
                     state: Mutex::new(Http03ResponseState {
+                        trailers: None,
                         status: 202,
                         headers: Arc::new(Fields {
                             state: Mutex::new(FieldsState {
@@ -2605,7 +2850,7 @@ mod tests {
                                 mutable: false,
                             }),
                         }),
-                        body: Http03Body::Buffered(Some(body)),
+                        body: Http03Body::Buffered(body),
                     }),
                 }))?;
                 Ok(Some(ok(Some(response))))

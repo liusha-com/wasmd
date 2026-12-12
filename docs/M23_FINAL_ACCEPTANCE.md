@@ -6,8 +6,8 @@ a complete debugger or remove explicitly unsupported component/native-PC/debug-f
 
 ## Reproduction
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m23-6.ps1
+```bash
+bash scripts/check-m23-6.sh
 ```
 
 Prerequisites are the existing installed Rust toolchain and `wasm32-wasip1` target, the pinned Core

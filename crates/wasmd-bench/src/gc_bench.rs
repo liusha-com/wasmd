@@ -119,7 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         samples: options.samples,
         warmups: gc_measure::WARMUPS,
         workload_wat: gc_workloads::SOURCE,
-        notes: "Single-thread, fixed matrix order; warmups excluded. Compilation/linking and root/lifetime verification excluded from phase timers. Allocation includes host invocation overhead; teardown is separate. Collection wall includes budget assertions, timer/report overhead and explicit releases; release timing includes its pin-count assertion. Cleanup always drops roots and runs full GC, including retained rings/oversized objects. Logical bytes and idle Value capacity are not RSS. No timing threshold or universal speedup claim. Cranelift-selected GC functions use common-runtime fallback, not native GC lowering. Source SHA-256 provenance is emitted by benchmark-gc.ps1.",
+        notes: "Single-thread, fixed matrix order; warmups excluded. Compilation/linking and root/lifetime verification excluded from phase timers. Allocation includes host invocation overhead; teardown is separate. Collection wall includes budget assertions, timer/report overhead and explicit releases; release timing includes its pin-count assertion. Cleanup always drops roots and runs full GC, including retained rings/oversized objects. Logical bytes and idle Value capacity are not RSS. No timing threshold or universal speedup claim. Cranelift-selected GC functions use common-runtime fallback, not native GC lowering. Source SHA-256 provenance is emitted by benchmark-gc.sh.",
         measurements,
     };
     std::fs::write(&options.path, serde_json::to_vec_pretty(&report)?)?;

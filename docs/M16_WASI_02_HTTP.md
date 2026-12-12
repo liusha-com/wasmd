@@ -310,9 +310,8 @@ SPDX SBOM and the WASI 0.2 inventory; the reproducible archive check covers both
 
 Run the local release gate with Windows PowerShell 5.1 or later:
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass `
-  -File .\scripts\check-m16-7.ps1
+```bash
+bash scripts/check-m16-7.sh
 ```
 
 ## M16.7 verification

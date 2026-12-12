@@ -23,8 +23,8 @@ are unchanged; no third-party dependencies or default guest WASI/network/file pe
 
 ## Complete gates
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-2.ps1
+```bash
+bash scripts/check-m25-2.sh
 ```
 
 Cargo runs serially with `--locked -j 1`; the final version passed all gates:

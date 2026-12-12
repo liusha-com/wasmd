@@ -38,8 +38,8 @@ Windows prints only spawn/parent lines; no Windows fork test is claimed. Fork re
 
 ## Build and reproduction
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-4.ps1 -PythonExecutable C:\path\to\python.exe
+```bash
+bash scripts/check-m25-4.sh --python-executable python3
 ```
 
 Windows rebuilt/installed an offline wheel into a fresh directory, checked imports, ran Rust C API tests for both libraries (19 each), 6 tool tests, inventory/header checks, fmt, and diff. Full specifications were not rerun and no Rust core functionality was added.

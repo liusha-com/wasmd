@@ -42,6 +42,7 @@ pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
     if !arguments.is_empty() {
         return Err(CliError::usage("usage: wasmd upgrade [--json]"));
     }
+    let target = release_target(std::env::consts::OS, std::env::consts::ARCH)?;
     let client = Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
@@ -58,21 +59,14 @@ pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
             "current_version":current.to_string(),"latest_version":latest.to_string()})
         .to_string());
     }
-    let target = release_target(
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        cfg!(target_env = "musl"),
-    )?;
     let destination = std::env::current_exe().map_err(error)?;
     // Check permissions before downloading. All temporary content is RAII-owned.
     let parent = destination
         .parent()
         .ok_or_else(|| error("Cannot locate the executable directory."))?;
     let work = tempfile::Builder::new().prefix(".wasmd-upgrade-").tempdir_in(parent)
-        .map_err(|e| error(format!("Cannot write to {}: {e}. Use sudo wasmd upgrade on Unix, or run from an account with write access on Windows.", parent.display())))?;
-    let binary = work
-        .path()
-        .join(if cfg!(windows) { "wasmd.exe" } else { "wasmd" });
+        .map_err(|e| error(format!("Cannot write to {}: {e}. Run from an account with write access to the installation directory.", parent.display())))?;
+    let binary = work.path().join("wasmd");
     prepare(&client, DOWNLOADS, &release.tag_name, target, &binary)?;
     verify_binary(&binary, &latest)?;
     self_replace::self_replace(&binary)
@@ -96,17 +90,13 @@ fn stable_version(release: &Release) -> Result<Version, CliError> {
     Ok(version)
 }
 
-fn release_target(os: &str, arch: &str, musl: bool) -> Result<&'static str, CliError> {
-    match (os, arch, musl) {
-        ("windows", "x86_64", _) => Ok("x86_64-pc-windows-msvc"),
-        ("macos", "x86_64", _) => Ok("x86_64-apple-darwin"),
-        ("macos", "aarch64", _) => Ok("aarch64-apple-darwin"),
-        ("linux", "x86_64", false) => Ok("x86_64-unknown-linux-gnu"),
-        ("linux", "aarch64", false) => Ok("aarch64-unknown-linux-gnu"),
-        ("linux", "x86_64", true) => Ok("x86_64-unknown-linux-musl"),
-        ("linux", "aarch64", true) => Ok("aarch64-unknown-linux-musl"),
+fn release_target(os: &str, arch: &str) -> Result<&'static str, CliError> {
+    // The statically linked musl executable also runs on GNU/Linux.
+    match (os, arch) {
+        ("linux", "x86_64") => Ok("x86_64-unknown-linux-musl"),
+        ("linux", "aarch64") => Ok("aarch64-unknown-linux-musl"),
         _ => Err(error(format!(
-            "No official upgrade binary for {os}/{arch}."
+            "No official upgrade archive for {os}/{arch}. Official binaries support Linux x86_64 and aarch64. Update this installation from source."
         ))),
     }
 }
@@ -166,17 +156,16 @@ fn prepare(
             "Release SHA-256 mismatch; installed binary is unchanged.",
         ));
     }
-    extract(&archive, binary, target.ends_with("-windows-msvc"))
+    extract(&archive, binary)
 }
 
-fn extract(bytes: &[u8], binary: &Path, windows: bool) -> Result<(), CliError> {
-    let name = if windows { "wasmd.exe" } else { "wasmd" };
+fn extract(bytes: &[u8], binary: &Path) -> Result<(), CliError> {
     let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_ARCHIVE));
     let mut found = false;
     for entry in archive.entries().map_err(error)? {
         let mut entry = entry.map_err(error)?;
         let path = entry.path_bytes();
-        if path.as_ref() != name.as_bytes() && path.as_ref() != format!("./{name}").as_bytes() {
+        if !matches!(path.as_ref(), b"wasmd" | b"./wasmd") {
             continue;
         }
         if found || !entry.header().entry_type().is_file() || entry.size() > MAX_BINARY {

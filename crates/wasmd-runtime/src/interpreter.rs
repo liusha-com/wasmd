@@ -2308,6 +2308,9 @@ fn numeric_f32(opcode: u8, frame: &mut Frame) -> Result<(), Trap> {
         let result = match opcode {
             0x8b => value.abs(),
             0x8c => -value,
+            // Host rounding functions can return a signaling NaN unchanged.
+            // Only abs and neg above must preserve its payload bit for bit.
+            _ if value.is_nan() => f32::NAN,
             0x8d => value.ceil(),
             0x8e => value.floor(),
             0x8f => value.trunc(),
@@ -2337,6 +2340,7 @@ fn numeric_f64(opcode: u8, frame: &mut Frame) -> Result<(), Trap> {
         let result = match opcode {
             0x99 => value.abs(),
             0x9a => -value,
+            _ if value.is_nan() => f64::NAN,
             0x9b => value.ceil(),
             0x9c => value.floor(),
             0x9d => value.trunc(),

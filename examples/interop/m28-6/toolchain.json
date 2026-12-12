@@ -5,6 +5,34 @@
   "wit_bindgen": "0.62.0",
   "wasi_revision": "59e48bfe3fae9bf2480eb15abd8f55999eb3b395",
   "component_model_revision": "d98a0c4553fba25d707810777a589bf17a068db6",
+  "linux-x86_64": {
+    "wasm_tools": {
+      "version": "wasm-tools 1.259.0 (7fc33f279 2026-09-10)",
+      "sha256": "115d5986a8a1aeb112a5f2d98209c144f70c26188a5d41e266698a1e20de4ed1",
+      "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-x86_64-linux.tar.gz",
+      "archive_sha256": "3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160"
+    },
+    "wasmtime": {
+      "version": "wasmtime 48.0.1 (7bac2c277 2026-08-24)",
+      "sha256": "5a61e28214e31c2a52154103407bae5265a36732b3af502609e5ffe19f249463",
+      "url": "https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.1/wasmtime-v48.0.1-x86_64-linux.tar.xz",
+      "archive_sha256": "4c2e31b68ad99e0a519f225a261fda099eb15f056d4a24fdb3c2a46517bde1df"
+    }
+  },
+  "linux-aarch64": {
+    "wasm_tools": {
+      "version": "wasm-tools 1.259.0 (7fc33f279 2026-09-10)",
+      "sha256": "8cba7d0ebf6ed91a584016571d21ad54b5bcbe80ebf964bcbe54f3d9cded369a",
+      "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-aarch64-linux.tar.gz",
+      "archive_sha256": "9e1644f3841f2b783dd8af82de054667388e46689806fba4909ed45f3182800f"
+    },
+    "wasmtime": {
+      "version": "wasmtime 48.0.1 (7bac2c277 2026-08-24)",
+      "sha256": "5286d7ad6b9802bc82def79d92ac8a9c221e14695f3d0eb308d29111a693cee9",
+      "url": "https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.1/wasmtime-v48.0.1-aarch64-linux.tar.xz",
+      "archive_sha256": "fdbebd838ed7b9cc4e2b63f6d7d855b33386fc388f3595f668bf394131dd072f"
+    }
+  },
   "windows": {
     "wasm_tools": {
       "version": "wasm-tools 1.259.0 (7fc33f279 2026-09-10)",

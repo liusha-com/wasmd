@@ -26,8 +26,8 @@ pub use component_runtime::{
     ComponentAsyncCall, ComponentAsyncOutcome, ComponentAsyncStartError, ComponentCall,
     ComponentExecutionError, ComponentExecutionErrorKind, ComponentExtern, ComponentFunc,
     ComponentFutureStatus, ComponentFutureTable, ComponentHostContext, ComponentInstance,
-    ComponentLinker, ComponentResourceHandle, ComponentResourceTable, ComponentStreamTable,
-    ComponentWorldBinding, ComponentWorldBindingItem,
+    ComponentLinker, ComponentReadableFuture, ComponentReadableStream, ComponentResourceHandle,
+    ComponentResourceTable, ComponentStreamTable, ComponentWorldBinding, ComponentWorldBindingItem,
 };
 pub use debug::{DebugMetadata, DebugMetadataConfig, DebugMetadataError, DebugName};
 pub use error::{Error, ErrorKind, Result};
@@ -82,7 +82,7 @@ pub use wasmd_wit::{
     WitCase, WitConfig, WitDocument, WitError, WitErrorKind, WitField, WitFunction,
     WitFunctionKind, WitInterface, WitNamedType, WitPackage, WitParameter, WitType,
     WitTypeDefinition, WitTypeDefinitionKind, WitTypeId, WitTypeOwner, WitWorld, WitWorldItem,
-    WitWorldItemKind, parse_wit_packages,
+    WitWorldItemKind, parse_wit_packages, parse_wit_packages_with_features,
 };
 
 use wasmd_binary::decode_module_with_config;

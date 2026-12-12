@@ -55,11 +55,11 @@ M18 does not modify the M17 worker executor and Windows scheduling noise dominat
 
 Reproduce the measurement and comparison:
 
-```powershell
-.\scripts\benchmark.ps1 -Output target\m18-benchmark.md -JsonOutput target\m18-benchmark.json
-.\scripts\check-benchmark.ps1 -Baseline target\m11-benchmark.json `
-  -Candidate target\m18-benchmark.json -MaxRegressionPercent 25 `
-  -ExcludeMetrics async_dispatch_ns_per_op
+```bash
+bash scripts/benchmark.sh --output target/m18-benchmark.md --json-output target/m18-benchmark.json
+bash scripts/check-benchmark.sh --baseline target/m11-benchmark.json \
+  --candidate target/m18-benchmark.json --max-regression-percent 25 \
+  --exclude-metrics async_dispatch_ns_per_op
 ```
 
 ## Acceptance checklist

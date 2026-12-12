@@ -59,8 +59,8 @@ run.log, exit-code, corpus, and binary hashes. Exploratory smoke using weaker in
 
 Windows：
 
-```powershell
-pwsh -NoProfile -File scripts/check-m26.ps1
+```bash
+bash scripts/check-m26.sh
 cargo test --locked -p wasmd-types -p wasmd-binary -p wasmd-validation -p wasmd-runtime -p wasmd --tests
 ```
 

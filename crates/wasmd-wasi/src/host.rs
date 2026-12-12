@@ -728,6 +728,18 @@ fn fd_write(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
                 return Err(ERRNO_BADF);
             };
             match output {
+                Some(false) if context.inherit_output => {
+                    let mut out = std::io::stdout().lock();
+                    out.write_all(&bytes)
+                        .and_then(|()| out.flush())
+                        .map_err(io_errno)?;
+                }
+                Some(true) if context.inherit_output => {
+                    std::io::stderr()
+                        .lock()
+                        .write_all(&bytes)
+                        .map_err(io_errno)?;
+                }
                 Some(false) => state.stdout.extend_from_slice(&bytes),
                 Some(true) => state.stderr.extend_from_slice(&bytes),
                 None => {}

@@ -786,6 +786,8 @@ fn float_numeric(opcode: u32, frame: &mut Frame) -> Result<(), Trap> {
             }
             let value = f32::from_bits(lanes[i]);
             match opcode {
+                // As in scalar arithmetic, quiet signaling NaNs after abs/neg.
+                _ if value.is_nan() => f32::NAN,
                 0x67 => value.ceil(),
                 0x68 => value.floor(),
                 0x69 => value.trunc(),
@@ -806,6 +808,7 @@ fn float_numeric(opcode: u32, frame: &mut Frame) -> Result<(), Trap> {
             }
             let value = f64::from_bits(lanes[i]);
             match opcode {
+                _ if value.is_nan() => f64::NAN,
                 0x74 => value.ceil(),
                 0x75 => value.floor(),
                 0x7a => value.trunc(),

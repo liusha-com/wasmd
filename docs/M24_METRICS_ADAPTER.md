@@ -79,8 +79,8 @@ Pinned `tracing = 0.1.44` (existing lock, MSRV 1.65) and `opentelemetry = 0.32.0
 
 ## Acceptance
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m24-4.ps1
+```bash
+bash scripts/check-m24-4.sh
 ```
 
 Scripts run serial locked Cargo: workspace, minimal interpreter, separate exporter features, strict Clippy, rustdoc, fmt, 20 concurrency/resource rounds, real Rust DWARF, examples, and dual-backend suites. Default dependency trees separately exclude tracing/OTel leakage. Logs: `target/m24-4-acceptance/`. See [M24 plan](M24_OBSERVABILITY_AND_RUNTIME_HOOKS.md) for final counts/status. M24.5 completed explicit CLI run integration, off/on cost evidence, and final boundary audits: [final acceptance](M24_FINAL_ACCEPTANCE.md). This page retains the M24.4 adapter contract.

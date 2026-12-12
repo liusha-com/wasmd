@@ -66,14 +66,14 @@ The targeted matrix does not cover every future/stream memory64 combination; mem
 
 ## Reproduction
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m28-3.ps1 `
-  -PythonExecutable C:\path\to\python.exe `
-  -WasiSpecRoot D:\code\wasmd\target\wasi-0.3.1-m28 `
-  -ComponentSpecRoot D:\code\wasmd\target\component-model-d98a0c4
+```bash
+bash scripts/check-m28-3.sh \
+  --python-executable python3 \
+  --wasi-spec-root target/wasi-0.3.1-m28 \
+  --component-spec-root target/component-model-d98a0c4
 ```
 
-Windows gates run serially with `--locked -j 1`: 12 official-object/clean-checkout identities, 10 dual-backend
+The checks run serially with `--locked -j 1`: 12 official-object/clean-checkout identities, 10 dual-backend
 integration tests, 4 internal tests, all-features regressions across 11 related crates, interpreter-only targeted
 tests, strict Clippy for both feature builds, fmt/diff, and locked component suites. Dependencies/MSRV and M17
 dispute/skip inventories are unchanged. Full Core and Linux/macOS matrices follow later in M28; two-backend tests

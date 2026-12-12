@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "gimli",
  "sha2",
@@ -843,28 +843,28 @@ dependencies = [
 
 [[package]]
 name = "wasmd-binary"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd-types",
 ]
 
 [[package]]
 name = "wasmd-c-api"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd",
 ]
 
 [[package]]
 name = "wasmd-canonical-abi"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd-wit",
 ]
 
 [[package]]
 name = "wasmd-component-binary"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd-binary",
  "wasmd-component-types",
@@ -872,11 +872,11 @@ dependencies = [
 
 [[package]]
 name = "wasmd-component-types"
-version = "1.0.0"
+version = "0.2.0"
 
 [[package]]
 name = "wasmd-component-validation"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd-component-types",
  "wasmparser",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-cranelift"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-runtime"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd-types",
  "wasmd-validation",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-text"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd-binary",
  "wasmd-types",
@@ -932,18 +932,18 @@ dependencies = [
 
 [[package]]
 name = "wasmd-types"
-version = "1.0.0"
+version = "0.2.0"
 
 [[package]]
 name = "wasmd-validation"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "wasmd-types",
 ]
 
 [[package]]
 name = "wasmd-wasi"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-wit"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "wit-parser",

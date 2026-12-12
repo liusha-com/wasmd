@@ -2,15 +2,10 @@
 
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     fs,
-    io::Read as _,
+    io::{BufReader, Read as _},
     path::{Component, Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -19,7 +14,7 @@ use serde_json::json;
 use tiny_http::{Header, Response, Server, StatusCode};
 use wasmd::{
     ComponentLinker, Config, Engine, InstanceAllocator, Linker, PoolConfig, PoolReuseConfig,
-    PoolStore, RuntimeConfig, SnapshotCacheConfig, Store, Trap, WasiCtx, add_wasi_to_linker,
+    PoolStore, SnapshotCacheConfig, Store, Trap, WasiCtx, add_wasi_to_linker,
 };
 use wasmd_wasi_02::{
     IncomingHttpRequest, Wasi02Ctx, add_to_linker as add_wasi_02_to_linker, handle_incoming,
@@ -28,13 +23,13 @@ use wasmd_wasi_03::{add_to_linker as add_wasi_03_to_linker, handle_incoming_03};
 
 use crate::{CliError, EXIT_INPUT, EXIT_TRAP};
 
-static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
-
 struct ServeOptions {
     module: PathBuf,
     listen: String,
+    guest_port: u16,
     mounts: Vec<(String, PathBuf)>,
     environment: Vec<(String, String)>,
+    arguments: Vec<String>,
     max_body_bytes: u64,
     max_header_bytes: u64,
     fuel: u64,
@@ -145,50 +140,131 @@ struct GuestResponse {
     body_file: Option<String>,
 }
 
-pub(crate) fn run_service(arguments: &[OsString], identity: &str) -> Result<String, CliError> {
-    let mut options = parse_options(arguments)?;
-    if !options.mounts.iter().any(|(guest, _)| guest == "/data") {
-        options
-            .mounts
-            .push(crate::volumes::default_mount(identity)?);
-    }
-    crate::volumes::create(&options.mounts)?;
-    let runtime = RuntimeConfig {
-        max_memory_pages: 4096,
-        max_call_depth: 4096,
-        max_value_stack: 1_000_000,
-        ..RuntimeConfig::default()
-    };
-    let engine = Engine::new(
+fn server_shutdown(
+    server: &Arc<Server>,
+    private: Option<&Arc<Server>>,
+) -> Arc<dyn Fn() + Send + Sync> {
+    let public = Arc::downgrade(server);
+    let internal = private.map(Arc::downgrade);
+    Arc::new(move || {
+        // Stop accepting requests while the worker queue drains.
+        if let Some(server) = public.upgrade() {
+            server.unblock();
+        }
+        if let Some(server) = internal.as_ref().and_then(std::sync::Weak::upgrade) {
+            server.unblock();
+        }
+    })
+}
+
+pub(crate) fn service_engine(runtime: wasmd::RuntimeConfig) -> Engine {
+    Engine::new(
         &Config::new()
             .with_decoder_config(crate::cli_decoder_config())
             .with_runtime_config(runtime),
-    );
-    let bytes = crate::encode_path(&options.module)?;
-    let artifact = if wasmd::is_component_binary(&bytes) {
-        ServiceArtifact::Component(Box::new(engine.compile_component(&bytes).map_err(
-            |error| {
-                CliError::new(
-                    "WASMD_CLI_COMPILE",
-                    "compile",
-                    error.to_string(),
-                    EXIT_INPUT,
-                )
-            },
-        )?))
-    } else {
-        ServiceArtifact::Core(engine.compile(bytes).map_err(|error| {
-            CliError::new(
-                "WASMD_CLI_COMPILE",
-                "compile",
-                error.to_string(),
-                EXIT_INPUT,
-            )
-        })?)
+    )
+}
+
+fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact, CliError> {
+    let bytes = crate::encode_path(module)?;
+    let compile_error = |error: wasmd::Error| {
+        CliError::new(
+            "WASMD_CLI_COMPILE",
+            "compile",
+            error.to_string(),
+            EXIT_INPUT,
+        )
     };
+    if wasmd::is_component_binary(&bytes) {
+        let component = engine.compile_component(&bytes).map_err(compile_error)?;
+        if !crate::launch::has_http_handler(&component) {
+            return Err(CliError::usage(
+                "--publish requires a WASI HTTP handler for component binaries",
+            ));
+        }
+        Ok(ServiceArtifact::Component(Box::new(component)))
+    } else {
+        let module = engine.compile(bytes).map_err(compile_error)?;
+        if !has_core_entrypoint(&module) {
+            return Err(CliError::usage(
+                "--publish requires a Core HTTP module to export a zero-argument _start function",
+            ));
+        }
+        Ok(ServiceArtifact::Core(module))
+    }
+}
+
+fn has_core_entrypoint(module: &wasmd::Module) -> bool {
+    let core = module.core();
+    let Some(start) = core.exports.iter().find(|export| export.name == "_start") else {
+        return false;
+    };
+    let wasmd::ExportDescription::Function(index) = start.description else {
+        return false;
+    };
+    let imports = core
+        .imports
+        .iter()
+        .filter_map(|import| match import.description {
+            wasmd::ImportDescription::Function(ty) => Some(ty),
+            _ => None,
+        });
+    imports
+        .chain(core.functions.iter().map(|function| function.type_index))
+        .nth(index.as_u32() as usize)
+        .and_then(|ty| core.types[ty.as_u32() as usize].as_function())
+        .is_some_and(|ty| ty.parameters.is_empty())
+}
+
+pub(crate) fn run_service(
+    run: crate::launch::Options,
+    detected: Option<(Engine, wasmd::Component)>,
+) -> Result<String, CliError> {
+    let runtime = run.runtime(true);
+    let mut options = parse_options(run)?;
+    // Keep the exact component that selected HTTP mode, including its engine.
+    let (engine, artifact) = if let Some((engine, component)) = detected {
+        (engine, ServiceArtifact::Component(Box::new(component)))
+    } else {
+        let engine = service_engine(runtime);
+        let artifact = published_artifact(&engine, &options.module)?;
+        (engine, artifact)
+    };
+    let automatic_data = !options.mounts.iter().any(|(guest, _)| guest == "/data");
+    if automatic_data {
+        let identity = fs::canonicalize(&options.module).unwrap_or_else(|_| options.module.clone());
+        options
+            .mounts
+            .push(crate::volumes::default_mount(&identity.to_string_lossy())?);
+    }
     let server = Server::http(&options.listen).map_err(|error| {
         CliError::input(format!("cannot listen on {}: {error}", options.listen))
     })?;
+    let public = server.server_addr().to_ip().expect("TCP listener");
+    // A listener bound to a specific LAN interface cannot be reached on
+    // loopback. Feed a private listener into the same bounded worker queue.
+    let private = if crate::deployment::is_child()
+        && !public.ip().is_loopback()
+        && !public.ip().is_unspecified()
+    {
+        Some(Server::http("127.0.0.1:0").map_err(|err| CliError::input(err.to_string()))?)
+    } else {
+        None
+    };
+    let internal = private
+        .as_ref()
+        .map_or(public, |s| s.server_addr().to_ip().expect("TCP listener"));
+    let _volume_leases = crate::volumes::create(&options.mounts, automatic_data)?;
+    crate::deployment::network::register(internal, public)?;
+    let server = Arc::new(server);
+    let private = private.map(Arc::new);
+    let shutdown = Some(server_shutdown(&server, private.as_ref()));
+    let _instance = crate::instances::track(
+        &options.module,
+        Some(format!("{public}->{}/tcp", options.guest_port)),
+        shutdown.clone(),
+    );
+    crate::deployment::processes::service_ready(shutdown).map_err(CliError::input)?;
     eprintln!(
         "Wasmd serving {} on http://{} with WASI data {}",
         options.module.display(),
@@ -201,6 +277,19 @@ pub(crate) fn run_service(arguments: &[OsString], identity: &str) -> Result<Stri
             .1
             .display()
     );
+    serve_requests(&engine, &artifact, &options, &server, private);
+    // Close the listener before the instance lease is released.
+    drop(server);
+    Ok(json!({"ok":true,"command":"run"}).to_string())
+}
+
+fn serve_requests(
+    engine: &Engine,
+    artifact: &ServiceArtifact,
+    options: &ServeOptions,
+    server: &Server,
+    private: Option<Arc<Server>>,
+) {
     let (sender, receiver) = mpsc::sync_channel::<tiny_http::Request>(options.queue_capacity);
     let receiver = Mutex::new(receiver);
     std::thread::scope(|scope| {
@@ -212,27 +301,32 @@ pub(crate) fn run_service(arguments: &[OsString], identity: &str) -> Result<Stri
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .recv();
                     let Ok(request) = request else { break };
-                    respond_request(&engine, &artifact, &options, request);
+                    respond_request(engine, artifact, options, request);
                 }
             });
         }
-        for request in server.incoming_requests() {
-            match sender.try_send(request) {
-                Ok(()) => {}
-                Err(
-                    mpsc::TrySendError::Full(request) | mpsc::TrySendError::Disconnected(request),
-                ) => {
-                    let _ = request.respond(Response::from_string(
+        if let Some(private) = private {
+            let tx = sender.clone();
+            scope.spawn(move || enqueue_requests(&private, &tx));
+        }
+        enqueue_requests(server, &sender);
+        drop(sender);
+    });
+}
+
+fn enqueue_requests(server: &Server, sender: &mpsc::SyncSender<tiny_http::Request>) {
+    for request in server.incoming_requests() {
+        match sender.try_send(request) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(request) | mpsc::TrySendError::Disconnected(request)) => {
+                let _ = request.respond(Response::from_string(
                         r#"{"error":{"code":"WASMD_SERVE_BUSY","message":"request queue is full"}}"#,
                     ).with_status_code(StatusCode(503)).with_header(
                         Header::from_bytes("content-type", "application/json").expect("static header"),
                     ));
-                }
             }
         }
-        drop(sender);
-    });
-    Ok(json!({"ok":true,"command":"run"}).to_string())
+    }
 }
 
 fn respond_request(
@@ -242,21 +336,8 @@ fn respond_request(
     mut request: tiny_http::Request,
 ) {
     let started = Instant::now();
-    let response =
-        handle_request(engine, artifact, options, &mut request).unwrap_or_else(|error| {
-            let body = json!({"error":{"code":error.code,"message":error.message}})
-                .to_string()
-                .into_bytes();
-            GuestResponseData {
-                status: if error.code == "WASMD_SERVE_CAPACITY" {
-                    503
-                } else {
-                    500
-                },
-                headers: vec![("content-type".to_owned(), b"application/json".to_vec())],
-                body,
-            }
-        });
+    let response = handle_request(engine, artifact, options, &mut request)
+        .unwrap_or_else(|error| request_error(&error));
     let status = response.status;
     let mut outgoing =
         Response::from_data(response.body).with_status_code(StatusCode(response.status));
@@ -293,6 +374,48 @@ struct GuestResponseData {
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
+}
+
+fn request_error(error: &CliError) -> GuestResponseData {
+    let (status, message) = match error.code {
+        "WASMD_SERVE_CAPACITY" => (503, "service capacity exhausted"),
+        "WASMD_SERVE_LINK" => (500, "guest initialization failed"),
+        "WASMD_SERVE_TRAP"
+            if error
+                .message
+                .ends_with("wasi:http handler returned HTTP-request-denied") =>
+        {
+            (500, "HTTP-request-denied")
+        }
+        "WASMD_SERVE_TRAP" => (500, "guest failed to handle the request"),
+        _ => (500, "service could not complete the request"),
+    };
+    eprintln!(
+        "{}",
+        json!({"event":"wasmd.serve.error", "code":error.code,
+        "message":error.message, "guest_stderr":error.stderr})
+    );
+    GuestResponseData {
+        status,
+        headers: vec![("content-type".to_owned(), b"application/json".to_vec())],
+        body: json!({"error":{"code":error.code,"message":message}})
+            .to_string()
+            .into_bytes(),
+    }
+}
+
+fn guest_error(error: &impl std::fmt::Display, stderr: &[u8]) -> CliError {
+    const MAX_LOG_BYTES: usize = 4096;
+    let mut result = CliError::new("WASMD_SERVE_TRAP", "serve", error.to_string(), EXIT_TRAP);
+    if !stderr.is_empty() {
+        let mut message =
+            String::from_utf8_lossy(&stderr[..stderr.len().min(MAX_LOG_BYTES)]).into_owned();
+        if stderr.len() > MAX_LOG_BYTES {
+            message.push_str(" [truncated]");
+        }
+        result.stderr = Some(message);
+    }
+    result
 }
 
 #[allow(clippy::too_many_lines)]
@@ -345,6 +468,9 @@ fn handle_component_request(
         .wall_clock()
         .monotonic_clock()
         .http_timeout(Duration::from_millis(options.timeout_ms));
+    for argument in &options.arguments {
+        builder = builder.argument(argument);
+    }
     for (guest, host) in &options.mounts {
         builder = builder.preopened_dir(host, guest);
     }
@@ -353,6 +479,10 @@ fn handle_component_request(
     }
     for authority in &options.allowed_http_authorities {
         builder = builder.allow_http_to(authority);
+    }
+    builder = crate::deployment::network::apply_routes(builder)?;
+    if crate::deployment::is_child() {
+        builder = builder.inherit_output();
     }
     let context = Arc::new(
         builder
@@ -381,16 +511,8 @@ fn handle_component_request(
         handle_incoming(&instance, &mut store, &context, incoming)
     };
     drop(timer);
-    let response = invocation.map_err(|error| {
-        let stderr_bytes = context.stderr_bytes().unwrap_or_default();
-        let stderr = String::from_utf8_lossy(&stderr_bytes);
-        let message = if stderr.is_empty() {
-            error.to_string()
-        } else {
-            format!("{error}; guest stderr:\n{stderr}")
-        };
-        CliError::new("WASMD_SERVE_TRAP", "serve", message, EXIT_TRAP)
-    })?;
+    let response = invocation
+        .map_err(|error| guest_error(&error, &context.stderr_bytes().unwrap_or_default()))?;
     Ok(GuestResponseData {
         status: response.status,
         headers: response.headers,
@@ -410,16 +532,11 @@ fn handle_request(
     let ServiceArtifact::Core(module) = artifact else {
         unreachable!();
     };
-    let exchange = std::env::temp_dir().join(format!(
-        "wasmd-service-{}-{}",
-        std::process::id(),
-        REQUEST_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&exchange)
-        .map_err(|error| CliError::input(format!("{}: {error}", exchange.display())))?;
-    let result = handle_request_in_exchange(engine, module, options, request, &exchange);
-    let _ = fs::remove_dir_all(&exchange);
-    result
+    let exchange = tempfile::Builder::new()
+        .prefix("wasmd-service-")
+        .tempdir()
+        .map_err(|error| CliError::input(format!("cannot create request exchange: {error}")))?;
+    handle_request_in_exchange(engine, module, options, request, exchange.path())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -475,6 +592,12 @@ fn handle_request_in_exchange(
     let mut builder = WasiCtx::builder()
         .arg(options.module.to_string_lossy().as_bytes())
         .preopened_dir(exchange, "/exchange");
+    if crate::deployment::is_child() {
+        builder = builder.inherit_output();
+    }
+    for argument in &options.arguments {
+        builder = builder.arg(argument.as_bytes());
+    }
     for (guest, host) in &options.mounts {
         builder = builder.preopened_dir(host, guest);
     }
@@ -498,22 +621,12 @@ fn handle_request_in_exchange(
     drop(timer);
     match invocation {
         Ok(_) | Err(Trap::ProcessExit(0)) => {}
-        Err(error) => {
-            let stderr_bytes = context.stderr();
-            let stderr = String::from_utf8_lossy(&stderr_bytes);
-            return Err(CliError::new(
-                "WASMD_SERVE_TRAP",
-                "serve",
-                format!("{error}: {stderr}"),
-                EXIT_TRAP,
-            ));
-        }
+        Err(error) => return Err(guest_error(&error, &context.stderr())),
     }
-    let response: GuestResponse = serde_json::from_slice(
-        &fs::read(exchange.join("response.json"))
-            .map_err(|error| CliError::input(format!("guest produced no response: {error}")))?,
-    )
-    .map_err(|error| CliError::input(format!("guest response is invalid: {error}")))?;
+    let envelope = fs::File::open(exchange.join("response.json"))
+        .map_err(|error| CliError::input(format!("guest produced no response: {error}")))?;
+    let response: GuestResponse = serde_json::from_reader(BufReader::new(envelope))
+        .map_err(|error| CliError::input(format!("guest response is invalid: {error}")))?;
     let body = if let Some(file) = response.body_file {
         let file = Path::new(&file);
         if file.components().count() != 1
@@ -521,9 +634,15 @@ fn handle_request_in_exchange(
         {
             return Err(CliError::input("guest response body path is invalid"));
         }
-        let bytes = fs::read(exchange.join(file)).map_err(|error| {
-            CliError::input(format!("cannot read guest response body: {error}"))
-        })?;
+        let mut bytes = Vec::new();
+        fs::File::open(exchange.join(file))
+            .and_then(|body| {
+                body.take(options.max_body_bytes.saturating_add(1))
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|error| {
+                CliError::input(format!("cannot read guest response body: {error}"))
+            })?;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > options.max_body_bytes {
             return Err(CliError::input("guest response body is too large"));
         }
@@ -583,22 +702,46 @@ fn link_error(store: &Store, error: &impl std::fmt::Display) -> CliError {
     CliError::new(code, "serve", error.to_string(), EXIT_TRAP)
 }
 
-#[allow(clippy::too_many_lines)]
-fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
-    let Some(module) = arguments.first() else {
-        return Err(CliError::usage(
-            "usage: wasmd run <service.wasm> [-p HOST_PORT:GUEST_PORT] [-v NAME:/data] [OPTIONS]",
-        ));
-    };
+pub(crate) fn is_service_option(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--workers"
+            | "--queue-capacity"
+            | "--max-body-bytes"
+            | "--max-header-bytes"
+            | "--lifecycle"
+            | "--lifecycle-metrics"
+            | "--pool-max-instances"
+            | "--pool-max-bytes"
+            | "--pool-idle-memory-bytes"
+            | "--snapshot-max-bytes"
+            | "--snapshot-max-entries"
+            | "--allow-http"
+    )
+}
+
+fn parse_options(run: crate::launch::Options) -> Result<ServeOptions, CliError> {
+    if run.fuel == Some(0) {
+        return Err(CliError::usage("--fuel must be a positive integer"));
+    }
+    let (listen, guest_port) = run.publish.unwrap_or_else(|| {
+        if crate::deployment::is_child() {
+            ("127.0.0.1:0".to_owned(), 8080)
+        } else {
+            ("0.0.0.0:8080".to_owned(), 8080)
+        }
+    });
     let mut options = ServeOptions {
-        module: PathBuf::from(module),
-        listen: "0.0.0.0:8080".to_owned(),
-        mounts: Vec::new(),
-        environment: Vec::new(),
+        module: run.module,
+        listen,
+        guest_port,
+        mounts: run.mounts,
+        environment: run.environment,
+        arguments: run.arguments,
         max_body_bytes: 512 * 1024 * 1024,
         max_header_bytes: 64 * 1024,
-        fuel: 100_000_000,
-        timeout_ms: 30_000,
+        fuel: run.fuel.unwrap_or(100_000_000),
+        timeout_ms: run.timeout_ms.unwrap_or(30_000),
         allowed_http_authorities: Vec::new(),
         lifecycle: Lifecycle::Fresh,
         allocator: None,
@@ -606,6 +749,14 @@ fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
         queue_capacity: 16,
         lifecycle_metrics: false,
     };
+    apply_http_options(&mut options, &run.extra)?;
+    Ok(options)
+}
+
+fn apply_http_options(
+    options: &mut ServeOptions,
+    flags: &[std::ffi::OsString],
+) -> Result<(), CliError> {
     let mut pool = PoolConfig {
         max_instances: 128,
         max_reserved_bytes: 1024 * 1024 * 1024,
@@ -620,13 +771,11 @@ fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
     };
     let mut pool_option = false;
     let mut snapshot_option = false;
-    let mut index = 1;
-    let mut published = false;
-    while index < arguments.len() {
-        let option = arguments[index].to_string_lossy();
-        let value = arguments
-            .get(index + 1)
-            .ok_or_else(|| CliError::usage(format!("missing value for {option}")))?
+    for pair in flags.chunks(2) {
+        let option = pair[0].to_string_lossy();
+        let value = pair
+            .get(1)
+            .ok_or_else(|| CliError::usage(format!("unsupported HTTP option {option:?}")))?
             .to_string_lossy();
         match option.as_ref() {
             "--lifecycle" => {
@@ -639,7 +788,7 @@ fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
                             "--lifecycle requires fresh, pool or snapshot",
                         ));
                     }
-                }
+                };
             }
             "--workers" => options.workers = parse_count(&option, &value, 256)?,
             "--queue-capacity" => options.queue_capacity = parse_count(&option, &value, 65_536)?,
@@ -648,7 +797,7 @@ fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(CliError::usage("--lifecycle-metrics requires on or off")),
-                }
+                };
             }
             "--pool-max-instances" => {
                 pool.max_instances = parse_count(&option, &value, 1_000_000)?;
@@ -670,36 +819,12 @@ fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
                 snapshots.max_entries = parse_count(&option, &value, 65_536)?;
                 snapshot_option = true;
             }
-            "-p" | "--publish" => {
-                if published {
-                    return Err(CliError::usage(
-                        "an HTTP component supports one published port",
-                    ));
-                }
-                options.listen = parse_publish(&value)?;
-                published = true;
-            }
-            "-v" | "--volume" => options.mounts.push(crate::volumes::parse(&value)?),
-            "--env" => {
-                let (key, value) = value
-                    .split_once('=')
-                    .ok_or_else(|| CliError::usage("--env requires KEY=VALUE"))?;
-                options.environment.push((key.to_owned(), value.to_owned()));
-            }
-            "--inherit-env" => {
-                let inherited = std::env::var(value.as_ref()).map_err(|_| {
-                    CliError::usage(format!("host environment variable {value} is not set"))
-                })?;
-                options.environment.push((value.into_owned(), inherited));
-            }
             "--max-body-bytes" => {
                 options.max_body_bytes = parse_positive(&option, &value)?;
             }
             "--max-header-bytes" => {
                 options.max_header_bytes = parse_positive(&option, &value)?;
             }
-            "--fuel" => options.fuel = parse_positive(&option, &value)?,
-            "--timeout-ms" => options.timeout_ms = parse_positive(&option, &value)?,
             "--allow-http" => options.allowed_http_authorities.push(value.into_owned()),
             _ => {
                 return Err(CliError::usage(format!(
@@ -707,7 +832,6 @@ fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
                 )));
             }
         }
-        index += 2;
     }
     if pool_option && options.lifecycle == Lifecycle::Fresh {
         return Err(CliError::usage(
@@ -729,15 +853,15 @@ fn parse_options(arguments: &[OsString]) -> Result<ServeOptions, CliError> {
             .map_err(|error| CliError::usage(error.to_string()))?,
         );
     }
-    Ok(options)
+    Ok(())
 }
 
-fn parse_publish(value: &str) -> Result<String, CliError> {
+pub(crate) fn parse_publish(value: &str) -> Result<(String, u16), CliError> {
     let value = value.strip_suffix("/tcp").unwrap_or(value);
     let (host, guest) = value
         .rsplit_once(':')
         .ok_or_else(|| CliError::usage("--publish requires [HOST_IP:]HOST_PORT:GUEST_PORT"))?;
-    guest
+    let guest = guest
         .parse::<u16>()
         .ok()
         .filter(|port| *port != 0)
@@ -751,7 +875,7 @@ fn parse_publish(value: &str) -> Result<String, CliError> {
         .parse::<u16>()
         .map_err(|_| CliError::usage("host port must be 0..65535"))?;
     // WASI HTTP exports a handler, not a socket: the host dispatches directly to it.
-    Ok(std::net::SocketAddr::new(address, port).to_string())
+    Ok((std::net::SocketAddr::new(address, port).to_string(), guest))
 }
 
 fn parse_bytes(name: &str, value: &str) -> Result<u64, CliError> {
@@ -782,22 +906,48 @@ fn parse_positive(name: &str, value: &str) -> Result<u64, CliError> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn published_core_checks_the_entrypoint_before_opening_a_listener() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("core.wat");
+        let engine = wasmd::Engine::default();
+        for source in [
+            "(module (func (export \"add\")))",
+            "(module (memory (export \"_start\") 1))",
+            "(module (func (export \"_start\") (param i32)))",
+        ] {
+            std::fs::write(&path, source).unwrap();
+            let error = super::published_artifact(&engine, &path).err().unwrap();
+            assert_eq!(error.code, "WASMD_CLI_USAGE");
+            assert!(error.message.contains("_start"));
+        }
+        std::fs::write(&path, r#"(module (import "wasi_snapshot_preview1" "sched_yield" (func $run (result i32))) (export "_start" (func $run)))"#).unwrap();
+        assert!(super::published_artifact(&engine, &path).is_ok());
+    }
+
+    #[test]
     fn publish_defaults_and_host_mapping() {
-        assert_eq!(super::parse_publish("9090:8080").unwrap(), "0.0.0.0:9090");
         assert_eq!(
-            super::parse_publish("127.0.0.1:9090:8080/tcp").unwrap(),
+            super::parse_publish("9090:8080").unwrap(),
+            ("0.0.0.0:9090".into(), 8080)
+        );
+        assert_eq!(
+            super::parse_publish("127.0.0.1:9090:8080/tcp").unwrap().0,
             "127.0.0.1:9090"
         );
         assert_eq!(
-            super::parse_publish("[::1]:9090:8080").unwrap(),
+            super::parse_publish("[::1]:9090:8080").unwrap().0,
             "[::1]:9090"
         );
-        let options = super::parse_options(&[std::ffi::OsString::from("http.wasm")]).unwrap();
+        let options = parse_options(&[OsString::from("http.wasm")]).unwrap();
         assert_eq!(options.listen, "0.0.0.0:8080");
         assert!(options.mounts.is_empty());
     }
-    use super::{ingress_limit_response, parse_options};
+    use super::ingress_limit_response;
     use std::ffi::OsString;
+
+    fn parse_options(args: &[OsString]) -> Result<super::ServeOptions, crate::CliError> {
+        super::parse_options(crate::launch::Options::parse(args)?)
+    }
 
     #[test]
     fn serve_routes_031_to_the_typed_async_handler() {
@@ -850,19 +1000,23 @@ mod tests {
     }
 
     #[test]
-    fn serve_options_collect_explicit_http_authorities() {
+    fn serve_options_collect_explicit_http_authorities_and_guest_arguments() {
         let arguments = [
             OsString::from("service.wasm"),
             OsString::from("--allow-http"),
             OsString::from("api.example.com:443"),
             OsString::from("--allow-http"),
             OsString::from("127.0.0.1:8081"),
+            OsString::from("--"),
+            OsString::from("--allow-http"),
+            OsString::from("--json"),
         ];
         let options = parse_options(&arguments).unwrap();
         assert_eq!(
             options.allowed_http_authorities,
             ["api.example.com:443", "127.0.0.1:8081"]
         );
+        assert_eq!(options.arguments, ["--allow-http", "--json"]);
     }
 
     #[test]

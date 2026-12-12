@@ -11,16 +11,21 @@ use std::sync::Arc;
 use wasmd::{Component as WasmdComponent, ComponentExternalKind, ComponentLinker};
 
 pub use wasmd_wasi_02::{
-    IncomingHttpRequest, OutgoingHttpResponse, Wasi02Ctx as Wasi03Ctx,
-    Wasi02CtxBuilder as Wasi03CtxBuilder, Wasi02Error as Wasi03Error, handle_incoming_03,
+    HttpFilterAction, HttpFilterRequest, HttpFilterRequestOptions, IncomingHttpRequest,
+    OutgoingHttpResponse, WASI_03_SUPPORTED_VERSIONS, Wasi02Ctx as Wasi03Ctx,
+    Wasi02CtxBuilder as Wasi03CtxBuilder, Wasi02Error as Wasi03Error,
+    add_wasi_03_http_filter_to_linker as add_http_filter_to_linker, handle_filter_request_03,
+    handle_filter_response_03, handle_incoming_03,
 };
 
 /// Legacy preferred version retained for API compatibility; see [`WASI_03_SUPPORTED_VERSIONS`].
 pub const WASI_03_VERSION: &str = "0.3.0";
-/// Exact stable patch versions registered by this host, without prerelease matching.
-pub const WASI_03_SUPPORTED_VERSIONS: &[&str] = &["0.3.0", "0.3.1"];
 /// Official source revision for the additional 0.3.1 contracts.
 pub const WASI_031_REVISION: &str = "59e48bfe3fae9bf2480eb15abd8f55999eb3b395";
+/// Official WebAssembly/WASI v0.3.2 source revision.
+pub const WASI_032_REVISION: &str = "bdadbbb8cadd287cc5014c4b5a0bf76efc60291c";
+/// Official WebAssembly/WASI v0.3.3 source revision.
+pub const WASI_033_REVISION: &str = "b21c0a17b777e13af68e2a34dd4e3b4ec4523b3e";
 /// Official WebAssembly/WASI commit defining [`WASI_03_VERSION`].
 pub const WASI_03_REVISION: &str = "3ee2a590c766594ae44a54730fc74fc27da5c609";
 /// Fully-qualified WIT world implemented by WASI 0.3 command components.

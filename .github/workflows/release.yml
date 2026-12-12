@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 env:
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: core.autocrlf
@@ -24,18 +28,28 @@ jobs:
           repository: WebAssembly/component-model
           ref: d98a0c4553fba25d707810777a589bf17a068db6
           path: upstream-component-model
+      - name: Check Bash syntax
+        run: find scripts -name '*.sh' -print0 | xargs -0 -n1 bash -n
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
       - name: Verify Linux installer failure and update paths
         run: bash scripts/test-installer.sh
+      - name: Test release verification
+        run: bash scripts/test-release-verifier.sh
       - name: Verify maintained HTTP transport publication contract
-        shell: pwsh
-        run: ./scripts/check-http-transport.ps1
+        run: bash scripts/check-http-transport.sh
       - name: Verify locked Component Model profile
         run: cargo run --locked -p wasmd-cli -- test-component upstream-component-model --revision d98a0c4553fba25d707810777a589bf17a068db6 --report target/component-model-conformance.md --json
       - name: Verify dependency policy
-        uses: EmbarkStudios/cargo-deny-action@b66acf5e9fe20f8aba065be86778a8a4c846f902 # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --locked --all-features
+      - name: Exercise a WASI command
+        run: |
+          rustup target add wasm32-wasip1
+          rustc --target wasm32-wasip1 -O -C strip=symbols examples/hello.rs -o target/hello.wasm
+          cargo run --locked -p wasmd-cli -- run target/hello.wasm
 
   artifacts:
     permissions:
@@ -45,66 +59,55 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            suffix: ""
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            suffix: .exe
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            suffix: ""
-          - os: macos-15
-            target: aarch64-apple-darwin
-            suffix: ""
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            suffix: ""
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-            suffix: ""
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            suffix: ""
     runs-on: ${{ matrix.os }}
     env:
+      TARGET: ${{ matrix.target }}
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup target add ${{ matrix.target }}
+      - run: rustup target add "$TARGET"
       - name: Install static Linux build dependencies
-        if: endsWith(matrix.target, '-linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools cmake
-      - run: cargo build --locked --release -p wasmd-cli --target ${{ matrix.target }}
+      - name: Check out the pinned Core specification
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: WebAssembly/spec
+          ref: fc209c5ed8afc4dfeb9252024d217da3376c7a6f
+          path: upstream-core
+          persist-credentials: false
+      - name: Verify the Core test inventory
+        run: bash scripts/check-spec.sh --spec-root upstream-core
+      - run: cargo build --locked --release -p wasmd-cli --target "$TARGET"
       - name: Stage release files
-        shell: pwsh
         run: |
-          New-Item -ItemType Directory dist
-          Copy-Item "target/${{ matrix.target }}/release/wasmd${{ matrix.suffix }}" dist/
-          Copy-Item LICENSE dist/
-          New-Item -ItemType Directory dist/licenses/tiny-http -Force
-          Copy-Item vendor/tiny_http/LICENSE-MIT dist/licenses/tiny-http/
-          Copy-Item vendor/tiny_http/LICENSE-APACHE dist/licenses/tiny-http/
-          Copy-Item vendor/tiny_http/WASMD_PATCH.md dist/licenses/tiny-http/
-          Copy-Item spec/wasi-02-inventory.json dist/
-          ./scripts/generate-sbom.ps1 -Target '${{ matrix.target }}' -Package wasmd-cli
-          Copy-Item sbom/wasmd.spdx.json dist/
-          rustc -vV | Out-File -Encoding utf8 dist/toolchain.txt
-          if ($LASTEXITCODE -ne 0) { throw "Toolchain identity failed" }
-          Copy-Item Cargo.lock dist/
-      - name: Exercise the Linux installer against the built archive
-        if: endsWith(matrix.target, '-linux-musl')
-        shell: bash
-        run: |
-          binary="$PWD/target/${{ matrix.target }}/release/wasmd"
-          "$binary" --version
-          bash scripts/test-installer.sh "$binary"
+          set -euo pipefail
+          mkdir -p dist/licenses/tiny-http
+          install -m 755 "target/$TARGET/release/wasmd" dist/wasmd
+          cp LICENSE Cargo.lock spec/wasi-02-inventory.json dist/
+          cp vendor/tiny_http/{LICENSE-MIT,LICENSE-APACHE,WASMD_PATCH.md} dist/licenses/tiny-http/
+          bash scripts/generate-sbom.sh --target "$TARGET" --package wasmd-cli --output dist/wasmd.spdx.json
+          rustc -vV > dist/toolchain.txt
       - name: Archive the exact release subject on its builder
-        shell: bash
         run: |
           mkdir -p release
-          tar -czf 'release/wasmd-${{ matrix.target }}.tar.gz' -C dist .
+          tar -czf "release/wasmd-$TARGET.tar.gz" -C dist .
+      - name: Check the release tag and install the final archive
+        run: |
+          binary="$PWD/dist/wasmd"
+          version=$("$binary" --version)
+          if [[ "$version" != "wasmd ${GITHUB_REF_NAME#v}" ]]; then
+            echo "::error::Built $version does not match tag $GITHUB_REF_NAME"
+            exit 1
+          fi
+          bash scripts/test-installer.sh "$binary" "release/wasmd-$TARGET.tar.gz"
+          bash scripts/test-release-runtime.sh "$binary"
+      - name: Run Core conformance with the release binary
+        run: timeout 10m dist/wasmd test-spec upstream-core/test/core --report target/core-conformance.md --json
       - name: Sign build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         id: provenance
@@ -117,10 +120,12 @@ jobs:
           subject-path: release/*.tar.gz
           sbom-path: dist/wasmd.spdx.json
       - name: Retain offline verification bundles
-        shell: pwsh
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM_BUNDLE: ${{ steps.sbom.outputs.bundle-path }}
         run: |
-          Copy-Item '${{ steps.provenance.outputs.bundle-path }}' 'release/wasmd-${{ matrix.target }}.provenance.sigstore.json'
-          Copy-Item '${{ steps.sbom.outputs.bundle-path }}' 'release/wasmd-${{ matrix.target }}.sbom.sigstore.json'
+          cp -- "$PROVENANCE_BUNDLE" "release/wasmd-$TARGET.provenance.sigstore.json"
+          cp -- "$SBOM_BUNDLE" "release/wasmd-$TARGET.sbom.sigstore.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wasmd-${{ matrix.target }}
@@ -139,19 +144,25 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-          pattern: wasmd-*
+          pattern: wasmd-*-unknown-linux-musl
       - name: Verify signed subjects and create checksums
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum wasmd-x86_64-unknown-linux-musl.tar.gz \
+            wasmd-aarch64-unknown-linux-musl.tar.gz > SHA256SUMS)
           bash scripts/verify-release.sh dist "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA"
           cp scripts/install.sh dist/install.sh
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          fail_on_unmatched_files: true
           files: |
-            dist/*.tar.gz
+            dist/wasmd-x86_64-unknown-linux-musl.tar.gz
+            dist/wasmd-aarch64-unknown-linux-musl.tar.gz
             dist/SHA256SUMS
-            dist/*.sigstore.json
+            dist/wasmd-x86_64-unknown-linux-musl.provenance.sigstore.json
+            dist/wasmd-x86_64-unknown-linux-musl.sbom.sigstore.json
+            dist/wasmd-aarch64-unknown-linux-musl.provenance.sigstore.json
+            dist/wasmd-aarch64-unknown-linux-musl.sbom.sigstore.json
             dist/install.sh

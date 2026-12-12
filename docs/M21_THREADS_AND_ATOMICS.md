@@ -399,15 +399,15 @@ and cancel-on-drop recovery of a single-worker executor. Binary unit tests check
 memory indices directly: the WAT encoder can omit an explicit textual zero, so that syntax alone
 cannot prove the binary multi-memory gate.
 
-```powershell
+```bash
 cargo test --workspace --all-features --locked -j 1
 cargo clippy --workspace --all-targets --all-features --locked -j 1 -- -D warnings
 cargo fmt --all -- --check
 git diff --check
 cargo run --locked -j 1 -p wasmd --example atomic_wait_notify
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-spec.ps1
-cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- D:\code\spec\test\core target/m21-3-interpreter-core.md interpreter
-cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- D:\code\spec\test\core target/m21-3-cranelift-core.md cranelift
+bash scripts/check-spec.sh
+cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- ../spec/test/core target/m21-3-interpreter-core.md interpreter
+cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- ../spec/test/core target/m21-3-cranelift-core.md cranelift
 ```
 
 **M21.3 is complete locally.** Its backend-integration follow-up is recorded below.
@@ -490,7 +490,7 @@ Final source verified locally on Windows x86_64 (2026-09-05):
   and `target/m21-4-cranelift-core.md`. These verify the unchanged default Core profile, not full
   Threads conformance or native instruction coverage for every Core instruction.
 
-```powershell
+```bash
 cargo test --workspace --all-features --locked -j 1
 cargo test --locked -j 1 -p wasmd --no-default-features
 cargo clippy --workspace --all-targets --all-features --locked -j 1 -- -D warnings
@@ -498,9 +498,9 @@ cargo clippy -p wasmd --no-default-features --all-targets --locked -j 1 -- -D wa
 cargo fmt --all -- --check
 git diff --check
 cargo run --locked -j 1 -p wasmd --no-default-features --example atomic_wait_notify
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-spec.ps1
-cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- D:\code\spec\test\core target/m21-4-interpreter-core.md interpreter
-cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- D:\code\spec\test\core target/m21-4-cranelift-core.md cranelift
+bash scripts/check-spec.sh
+cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- ../spec/test/core target/m21-4-interpreter-core.md interpreter
+cargo run --locked -j 1 -p wasmd-spec-test --features cranelift --bin wasmd-spec-test -- ../spec/test/core target/m21-4-cranelift-core.md cranelift
 ```
 
 M21.5 remains responsible for full Threads specification-vector acceptance; this checkpoint
@@ -532,8 +532,7 @@ included in either the default profile or this completion claim.
   execution; the acceptance script additionally checks the Git revision and normative
   execution/validation prose hashes. No source fixture was changed or omitted.
 - [Baseline, provenance and harness limits](../spec/THREADS_BASELINE.md), plus the
-  [one-command local gate](../scripts/check-m21-5.ps1), compatible with Windows PowerShell
-  5.1. A missing upstream checkout can be fetched with `-Fetch`; existing specification
+  [one-command local gate](../scripts/check-m21-5.sh), for Bash on Linux or WSL. A missing upstream checkout can be fetched with `--fetch`; existing specification
   checkouts are never reset or updated by this script.
 - Nine harness regressions cover nested reporting, child failure propagation, wrong/missing
   traps, cancellation of indefinite waits, missing joins/unknown agents/disallowed sharing,
@@ -576,8 +575,8 @@ and `core-{interpreter,cranelift}.md`. The default Core commit remains
 `fc209c5ed8afc4dfeb9252024d217da3376c7a6f`, with unchanged content-manifest SHA-256
 `c423f43190b91ce64a98aeb01124ec4f453bb16e201cc88dc29078321d198b23`.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m21-5.ps1 -Fetch
+```bash
+bash scripts/check-m21-5.sh --fetch
 ```
 
 ### Completion boundary

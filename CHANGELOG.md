@@ -1,6 +1,70 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (unreleased)
+
+### Added
+
+- Unified command and HTTP options under `wasmd run`. Both modes accept volume
+  and environment grants, fuel, time and memory limits, and `--json`. WASI HTTP
+  components are detected automatically. `-p` also serves legacy Core HTTP
+  modules, and `--invoke` selects command execution. Existing HTTP tuning flags
+  are available in `wasmd run --help-all`.
+- Added `wasmd ps` to list running standalone instances and Compose services
+  across projects sharing a Wasmd configuration directory. `--all` includes
+  exited runs and retained service records, `--quiet` prints IDs, and `--json`
+  returns an `instances` array. `wasmd compose ps` uses the same columns and
+  flags within one project. Its JSON output now uses `instances` in place of
+  the `services` and `ports` maps. Both commands omit the project field.
+- Added `wasmd stop` and `wasmd rm` for individual standalone runs and Compose
+  services. Both accept multiple targets and `--json` and preserve volumes.
+  Stopped instances remain in `wasmd ps -a`. Use `wasmd rm --force` to stop and
+  remove running instances.
+- The Compose echo example now serves a browser page at <http://localhost:8080/>.
+  Its same-origin `POST /echo` requests go through the gateway to `catalog:8137`.
+  Only those requests add records to the history volume.
+- Added `wasmd compose` for projects described by `wasmd.yaml`, including
+  foreground and detached startup, live logs, service status, configuration
+  validation, startup dependencies, persistent volumes and WASI HTTP networks.
+  `wasmd compose down --remove` permanently deletes unused volumes the project
+  created and owns. Plain `wasmd compose down` preserves volume data.
+  `compose ps` lists running services by default. `compose ps --all` includes
+  stopped and exited services until either form
+  of `compose down` clears their records. Logs remain available through `compose logs`.
+  Each service can use a public GitHub Release asset or a local Wasm file.
+  This replaces built-in Registry login, logout, namespace, push and pull.
+- Added `wasmd volume prune` to preview or remove unused volumes with names
+  matching `run-[0-9a-f]{24}` across projects. `--all` includes all unused named volumes.
+  `wasmd volume rm` removes specific unused volumes by name.
+- Added the WASI 0.3.2 and 0.3.3 command and HTTP service contracts alongside earlier
+  0.3 hosts. WASI 0.3.3 supports cooperative thread switching, two thread-local context
+  slots and the experimental HTTP filter world through an opt-in Rust embedding API.
+
+### Changed
+
+- Release jobs and developer checks now run in Bash on Linux and WSL. See
+  the [script guide](scripts/README.md) for prerequisites and examples.
+- GitHub Releases provide two static Linux CLI archives for amd64 and arm64.
+  The installer and `wasmd upgrade` use the same archives on glibc and musl
+  systems. Users of the 0.1.1 GNU build can migrate by running the Linux
+  installer again.
+- Both Linux builds now check the final archive through an isolated install
+  and exercise Core conformance, the CLI, HTTP, Compose and volume retention
+  before signing.
+
+### Fixed
+
+- Scalar and SIMD rounding now produce arithmetic NaNs even on systems whose
+  math library returns signaling NaNs unchanged.
+- Protect volumes in bind-mounted directories from removal even when the
+  volume directory is first created after the service starts.
+- Validate the Core HTTP entry point before listening, avoid creating a volume
+  on a failed bind and enforce response size limits during file reads.
+  Internal error details go to server logs instead of HTTP clients.
+- Reject malformed or duplicate checksum entries during installation.
+- Updated the locked versions of `quinn-proto`, `quinn-udp`, `rustix` and
+  `tokio` and refreshed the dependency inventory.
+
+## Earlier development milestones
 
 ### Added
 

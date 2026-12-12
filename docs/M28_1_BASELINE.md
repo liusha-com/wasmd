@@ -55,15 +55,15 @@ update host-declaration tests. Passing current baseline tests cannot close M28.
 Prepare independent clean checkouts at fixed revisions first. This round uses `target/wasi-0.3.1-m28` for WASI
 and existing `target/component-model-d98a0c4` for the Component Model, then runs:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m28-1.ps1 `
-  -PythonExecutable C:\path\to\python.exe `
-  -WasiSpecRoot D:\code\wasmd\target\wasi-0.3.1-m28 `
-  -ComponentSpecRoot D:\code\wasmd\target\component-model-d98a0c4
+```bash
+bash scripts/check-m28-1.sh \
+  --python-executable python3 \
+  --wasi-spec-root target/wasi-0.3.1-m28 \
+  --component-spec-root target/component-model-d98a0c4
 ```
 
-`Bypass` applies only to the new PowerShell process, without changing system execution policy. The Python
-checker uses only the standard library. Each gate writes a new GUID directory; Cargo uses `--locked -j 1`
+The Python checker uses only the standard library. Each run writes to a fresh directory under
+`target/`. Cargo uses `--locked -j 1`
 for five Rust probes, five related crates, strict Clippy, fmt, and diff checks. This phase does not claim new
 full Core/Component/WASI or dual-backend/platform acceptance runs; complete matrices follow in final acceptance.
 

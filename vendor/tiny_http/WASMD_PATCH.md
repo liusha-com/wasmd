@@ -44,7 +44,7 @@ unused private `SequentialWriter` re-export, and annotate the intentional compil
   `tiny_http 0.12.0` instead.
 - Binary release archives carry this fork's MIT and Apache-2.0 licenses plus this
   notice under `licenses/tiny-http/`. The SBOM identifies the maintained package.
-- `scripts/check-http-transport.ps1` checks dependency identity, Cargo's package
+- `scripts/check-http-transport.sh` checks dependency identity, Cargo's package
   inventory, source/license inclusion and the deterministic scheduling regression.
   It does not publish, reserve a crate name or claim registry ownership.
 

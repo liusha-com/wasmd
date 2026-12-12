@@ -8,7 +8,7 @@ pub(super) fn add_to_linker(
     interface: &str,
 ) {
     let limit = context.max_stream_bytes;
-    let variant_errors = interface.ends_with("@0.3.1");
+    let variant_errors = uses_variant_errors(interface);
     let fs_err = move |code| normalize_031_error(super::fs_err(code), variant_errors);
     linker.define_instance_resource_func(
         interface,
@@ -433,9 +433,9 @@ mod tests {
         );
     }
 
-    fn stable_031(source: &str) -> String {
-        source.replace("@0.3.0", "@0.3.1")
-            .replace(&format!("(type $e (enum {ERRORS})) (export \"error-code\" (type $error (eq $e)))"), &super::super::super::contract_031::error_declarations("filesystem"))
+    fn stable_component(source: &str, version: &str) -> String {
+        source.replace("@0.3.0", &format!("@{version}"))
+            .replace(&format!("(type $e (enum {ERRORS})) (export \"error-code\" (type $error (eq $e)))"), &super::super::super::contract_031::error_declarations("filesystem", version))
             .replace(&format!("(type $error (enum {ERRORS}))"), "(alias export $fs \"error-code\" (type $error))")
             .replace("(memory (export \"mem\") 1)", "(memory (export \"mem\") 1) (func (export \"realloc\") (param i32 i32 i32 i32) (result i32) i32.const 2048)")
             .replace("(canon future.read $future async (memory (core memory $memory \"mem\")))", "(canon future.read $future async (memory (core memory $memory \"mem\")) (realloc (core func $memory \"realloc\")))")
@@ -443,34 +443,36 @@ mod tests {
 
     #[test]
     fn wasi_031_file_streams_use_stable_variant_errors_and_explicit_descriptors() {
-        let fixture = Fixture::new();
-        std::fs::write(fixture.0.join("data"), b"abcdef").unwrap();
-        let input = stable_031(&input_component());
-        assert_eq!(
-            invoke_output(&input, fixture.file(true, false), 64, "run"),
-            CanonicalValue::U32(0x6362)
-        );
-        assert_eq!(
-            invoke_output(&input, fixture.file(true, false), 3, "run"),
-            CanonicalValue::U32(0x100_6362)
-        );
-        assert_eq!(
-            invoke_output(&input, fixture.file(false, false), 64, "run"),
-            CanonicalValue::U32(0x100_0000)
-        );
-        let output = stable_031(&output_component(false));
-        assert_eq!(
-            invoke_output(&output, fixture.file(true, false), 64, "denied"),
-            CanonicalValue::U32(1)
-        );
-        assert_eq!(
-            invoke_output(&output, fixture.file(true, true), 64, "run"),
-            CanonicalValue::U32(0)
-        );
-        assert_eq!(
-            std::fs::read(fixture.0.join("data")).unwrap(),
-            b"abHello, wasmd!\n"
-        );
+        for &version in &WASI_03_SUPPORTED_VERSIONS[1..] {
+            let fixture = Fixture::new();
+            std::fs::write(fixture.0.join("data"), b"abcdef").unwrap();
+            let input = stable_component(&input_component(), version);
+            assert_eq!(
+                invoke_output(&input, fixture.file(true, false), 64, "run"),
+                CanonicalValue::U32(0x6362)
+            );
+            assert_eq!(
+                invoke_output(&input, fixture.file(true, false), 3, "run"),
+                CanonicalValue::U32(0x100_6362)
+            );
+            assert_eq!(
+                invoke_output(&input, fixture.file(false, false), 64, "run"),
+                CanonicalValue::U32(0x100_0000)
+            );
+            let output = stable_component(&output_component(false), version);
+            assert_eq!(
+                invoke_output(&output, fixture.file(true, false), 64, "denied"),
+                CanonicalValue::U32(1)
+            );
+            assert_eq!(
+                invoke_output(&output, fixture.file(true, true), 64, "run"),
+                CanonicalValue::U32(0)
+            );
+            assert_eq!(
+                std::fs::read(fixture.0.join("data")).unwrap(),
+                b"abHello, wasmd!\n"
+            );
+        }
     }
 
     #[test]

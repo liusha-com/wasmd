@@ -33,9 +33,9 @@ and memory copies. Current ABI: `0x00010001`, 18 symbols; original 1.0 symbols/d
 See the [M25.2 contract](M25_2_CONTROLLED_EMBEDDING.md) for additions, callback lifetimes, and limits.
 References below to no callbacks/empty Linker describe original 1.0 entry points, not the explicit 1.1 opt-in APIs.
 
-```powershell
+```bash
 cargo build -p wasmd-c-api --locked -j 1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-c-api-native.ps1
+bash scripts/check-c-api-native.sh
 ```
 
 For optional Cranelift, explicitly add `--features cranelift` and call `engine_new(1, ...)`.
@@ -125,8 +125,8 @@ represent allocations retained by children.
 
 ## Testing and reproduction
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-1.ps1
+```bash
+bash scripts/check-m25-1.sh
 ```
 
 Serial `--locked -j 1`: workspace all-features, interpreter-only, strict Clippy, rustdoc, formatting, 20 C API

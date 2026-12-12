@@ -1,128 +1,270 @@
-//! Shared local/package entry point for commands and HTTP services.
-use crate::CliError;
-use std::{ffi::OsString, path::Path};
+//! A single run interface for command guests and HTTP services.
+use crate::{CliError, parse_positive_u32, parse_positive_u64, parse_positive_usize};
+use std::{
+    ffi::{OsStr, OsString},
+    path::PathBuf,
+};
+use wasmd::RuntimeConfig;
 
-pub(crate) fn run(arguments: &[OsString]) -> Result<String, CliError> {
-    let mut target = None;
-    let mut options = Vec::new();
-    let mut registry = None;
-    let mut service = false;
-    let mut index = 0;
-    while index < arguments.len() {
-        let option = arguments[index].to_string_lossy();
-        if option == "--" {
-            options.extend_from_slice(&arguments[index..]);
-            break;
-        }
-        if !option.starts_with('-') {
-            if target.is_none() {
-                target = Some(arguments[index].clone());
-                index += 1;
-                continue;
+const HELP: &str = "\
+Usage: wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
+
+Run a command to completion or serve a WASI HTTP handler automatically.
+
+  -p, --publish [IP:]HOST:GUEST  Publish HTTP (default 0.0.0.0:8080) or select Core HTTP
+  -v, --volume SOURCE:/path      Mount a named volume or host directory
+  -e, --env KEY=VALUE            Set a guest environment variable
+      --inherit-env [GUEST=]HOST Pass one host environment variable
+      --allow-http AUTHORITY     Allow outgoing HTTP from a service (repeatable)
+      --invoke NAME              Run a specific export instead of auto-detection
+      --arg TYPE:VALUE           Pass a typed argument to an export
+      --fuel N                   Instruction budget per command or HTTP request
+      --timeout-ms N             Execution deadline per command or HTTP request
+      --max-memory-pages N       Maximum pages per linear memory
+      --json                     Use machine-readable output
+  -h, --help                     Show this help
+      --help-all                 Include advanced options";
+
+const ADVANCED: &str = "\
+Runtime limits:
+  --max-table-elements N     Per-table element limit
+  --max-call-depth N         Wasm call depth limit
+  --max-value-stack N        Operand stack value limit
+  --max-gc-objects N         Live GC object limit
+
+Command execution:
+  --wasi                     Enable WASI Preview 1 explicitly for Core modules
+  --wasi-02                  Link stable WASI 0.2 component imports
+  --wasi-03                  Link stable WASI 0.3.0 through 0.3.3 host imports
+  --dir GUEST=HOST           Preopen one host directory
+  --deterministic SEED:CLOCK Deterministic random and clock sources
+  --wasi-arg VALUE           Pass a guest argument (also supported by HTTP)
+
+Command diagnostics:
+  --backtrace                Core failure trace (numeric coordinates by default)
+  --metrics PATH             Write a new bounded run snapshot JSON (never overwrite)
+  --metrics-events N         Lifetime event budget, 0..10000000 (default: 100000)
+  --debug-names              Opt in to untrusted function/source labels
+  --backtrace-frames N       Retained inner frames, 0..1024 (default: 128)
+  --diagnostic-bytes N       Diagnostic JSON bytes, 512..1048576 (default: 65536)
+  --coredump PATH            Create a redacted partial Wasm dump (never overwrite)
+  --coredump-bytes N         Dump byte ceiling, 0..16777216 (default: 65536)
+
+HTTP tuning:
+  --max-body-bytes N         Maximum HTTP request/response body
+  --max-header-bytes N       Maximum aggregate HTTP header bytes
+  --workers N                Concurrent request workers, 1..256 (default: 1)
+  --queue-capacity N         Pending request capacity (default: 16, full: 503)
+  --lifecycle MODE           fresh (default), pool, or snapshot (pool fallback)
+  --pool-max-instances N     Live Core reservations, including Component internals (128)
+  --pool-max-bytes N         Aggregate defined memory/table growth capacity (1 GiB)
+  --pool-idle-memory-bytes N Scrubbed idle linear-memory capacity (64 MiB)
+  --snapshot-max-bytes N     Aggregate logical image payload (64 MiB)
+  --snapshot-max-entries N   Cached module identities, including fallbacks (128)
+  --lifecycle-metrics on|off Per-completed-request JSON counters to stderr (off)
+
+HTTP services get a persistent /data volume by default. The HTTP deadline covers
+guest initialization and execution, excluding host HTTP I/O.";
+
+pub(crate) fn is_flag(option: &str) -> bool {
+    matches!(
+        option,
+        "-h" | "--help"
+            | "--help-all"
+            | "--wasi"
+            | "--wasi-02"
+            | "--wasi-03"
+            | "--backtrace"
+            | "--debug-names"
+    )
+}
+
+#[derive(Default)]
+pub(crate) struct Options {
+    pub(crate) module: PathBuf,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) environment: Vec<(String, String)>,
+    pub(crate) mounts: Vec<(String, PathBuf)>,
+    pub(crate) fuel: Option<u64>,
+    pub(crate) timeout_ms: Option<u64>,
+    pub(crate) invoke: Option<String>,
+    pub(crate) publish: Option<(String, u16)>,
+    // Only mode-specific flags reach the command and server parsers.
+    pub(crate) extra: Vec<OsString>,
+    runtime: RuntimeConfig,
+    memory_pages: Option<u32>,
+    call_depth: Option<u32>,
+    help: Option<String>,
+}
+
+impl Options {
+    pub(crate) fn parse(args: &[OsString]) -> Result<Self, CliError> {
+        let mut options = Self::default();
+        let mut module = None;
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let option = arg.to_string_lossy();
+            if option == "--" || !option.starts_with('-') {
+                if option != "--" {
+                    if module.is_none() {
+                        module = Some(PathBuf::from(arg));
+                        continue;
+                    }
+                    options.arguments.push(option.into_owned());
+                }
+                options
+                    .arguments
+                    .extend(args.map(|s| s.to_string_lossy().into_owned()));
+                break;
             }
-            options.extend_from_slice(&arguments[index..]);
-            break;
+            match option.as_ref() {
+                "-h" | "--help" | "--help-all" => {
+                    options.help = Some(if option == "--help-all" {
+                        format!("{HELP}\n\n{ADVANCED}")
+                    } else {
+                        HELP.to_owned()
+                    });
+                    return Ok(options);
+                }
+                "--listen" | "--data" => {
+                    return Err(CliError::usage(
+                        "use -p HOST_PORT:GUEST_PORT and -v NAME:/data instead of --listen/--data",
+                    ));
+                }
+                flag if is_flag(flag) => options.extra.push(arg.clone()),
+                flag => {
+                    let value = args
+                        .next()
+                        .ok_or_else(|| CliError::usage(format!("missing value for {flag}")))?;
+                    options.pair(flag, value)?;
+                }
+            }
         }
-        if matches!(option.as_ref(), "--listen" | "--data") {
+        options.module = module.ok_or_else(|| CliError::usage(HELP))?;
+        if options.invoke.is_some() && options.publish.is_some() {
             return Err(CliError::usage(
-                "use -p HOST_PORT:GUEST_PORT and -v NAME:/data instead of --listen/--data",
+                "--invoke cannot be combined with --publish",
             ));
         }
-        service |= matches!(
-            option.as_ref(),
-            "-p" | "--publish"
-                | "--workers"
-                | "--queue-capacity"
-                | "--max-body-bytes"
-                | "--max-header-bytes"
-                | "--lifecycle"
-                | "--lifecycle-metrics"
-                | "--pool-max-instances"
-                | "--pool-max-bytes"
-                | "--pool-idle-memory-bytes"
-                | "--snapshot-max-bytes"
-                | "--snapshot-max-entries"
-                | "--allow-http"
-        );
-        let flag = matches!(
-            option.as_ref(),
-            "--wasi" | "--wasi-02" | "--wasi-03" | "--backtrace" | "--debug-names"
-        );
-        if flag {
-            options.push(arguments[index].clone());
-            index += 1;
-            continue;
-        }
-        let value = arguments
-            .get(index + 1)
-            .ok_or_else(|| CliError::usage(format!("missing value for {option}")))?;
-        if option == "--registry" {
-            registry = Some(value.to_string_lossy().into_owned());
-        } else {
-            options.extend_from_slice(&arguments[index..index + 2]);
-        }
-        index += 2;
+        Ok(options)
     }
-    let target = target.ok_or_else(|| {
-        CliError::usage("usage: wasmd run [OPTIONS] <module|namespace/package[:version]> [OPTIONS]")
-    })?;
-    let text = target.to_string_lossy();
-    let local = Path::new(&target).exists()
-        || crate::looks_like_module(&text)
-        || Path::new(&target).is_absolute()
-        || text.starts_with('.')
-        || !text.contains('/');
-    let (path, identity) = if local {
-        let path = std::path::PathBuf::from(&target);
-        let identity = std::fs::canonicalize(&path)
-            .unwrap_or_else(|_| path.clone())
-            .to_string_lossy()
-            .into_owned();
-        (path, identity)
-    } else {
-        crate::registry::resolve_run(&text, registry.as_deref())?
-    };
-    if !service && !options.iter().any(|option| option == "--invoke") {
-        service = is_http(&path);
+
+    fn pair(&mut self, flag: &str, raw: &OsStr) -> Result<(), CliError> {
+        let value = raw.to_string_lossy();
+        match flag {
+            "-p" | "--publish" => {
+                if self.publish.is_some() {
+                    return Err(CliError::usage(
+                        "an HTTP component supports one published port",
+                    ));
+                }
+                self.publish = Some(crate::server::parse_publish(&value)?);
+            }
+            "-v" | "--volume" => self.mounts.push(crate::volumes::parse(&value)?),
+            "-e" | "--env" | "--inherit-env" => self
+                .environment
+                .push(crate::environment_entry(flag, &value)?),
+            "--invoke" => self.invoke = Some(value.into_owned()),
+            "--wasi-arg" => self.arguments.push(value.into_owned()),
+            "--fuel" => {
+                self.fuel = Some(
+                    value
+                        .parse()
+                        .map_err(|_| CliError::usage("fuel must be an unsigned integer"))?,
+                );
+            }
+            "--timeout-ms" => self.timeout_ms = Some(parse_positive_u64("timeout-ms", &value)?),
+            "--max-memory-pages" => {
+                self.memory_pages = Some(parse_positive_u32("max-memory-pages", &value)?);
+            }
+            "--max-call-depth" => {
+                self.call_depth = Some(parse_positive_u32("max-call-depth", &value)?);
+            }
+            "--max-table-elements" => {
+                self.runtime.max_table_elements = parse_positive_u32("max-table-elements", &value)?;
+            }
+            "--max-value-stack" => {
+                self.runtime.max_value_stack = parse_positive_usize("max-value-stack", &value)?;
+            }
+            "--max-gc-objects" => {
+                self.runtime.max_gc_objects = parse_positive_usize("max-gc-objects", &value)?;
+            }
+            _ => self.extra.extend([OsString::from(flag), raw.to_owned()]),
+        }
+        Ok(())
     }
-    let mut args = vec![path.into_os_string()];
-    args.extend(options);
-    if service {
-        crate::server::run_service(&args, &identity)
-    } else {
-        crate::run_command(&args)
+
+    // Preserve the different defaults for a one-shot command and a long-lived service.
+    pub(crate) fn runtime(&self, http: bool) -> RuntimeConfig {
+        let mut config = self.runtime;
+        config.max_memory_pages =
+            self.memory_pages
+                .unwrap_or(if http { 4096 } else { config.max_memory_pages });
+        config.max_call_depth =
+            self.call_depth
+                .unwrap_or(if http { 4096 } else { config.max_call_depth });
+        config
     }
 }
 
-fn is_http(path: &Path) -> bool {
-    // Detection is best effort; the command runner retains its existing diagnostics.
-    let Ok(bytes) = crate::encode_path(path) else {
-        return false;
-    };
-    if !wasmd::is_component_binary(&bytes) {
-        return false;
+pub(crate) fn run(arguments: &[OsString]) -> Result<String, CliError> {
+    let options = Options::parse(arguments)?;
+    if let Some(help) = options.help {
+        return Ok(help);
     }
-    let engine =
-        wasmd::Engine::new(&wasmd::Config::new().with_decoder_config(crate::cli_decoder_config()));
-    let Ok(component) = engine.compile_component(&bytes) else {
-        return false;
-    };
-    component
-        .exports()
-        .iter()
-        .any(|export| export.name.name.starts_with("wasi:http/incoming-handler@"))
-        || wasmd_wasi_03::handler_export_name(&component).is_some()
+    let detected = detect_http(&options);
+    if options.publish.is_some() || detected.is_some() {
+        crate::server::run_service(options, detected)
+    } else {
+        crate::run_command(options)
+    }
+}
+
+// Explicit publication also supports the Core Preview 1 exchange-directory
+// protocol. Only a component handler can select HTTP without a port mapping.
+fn detect_http(options: &Options) -> Option<(wasmd::Engine, wasmd::Component)> {
+    if options.publish.is_some() || options.invoke.is_some() {
+        return None;
+    }
+    // Keep the normal command diagnostics if decoding or compilation fails.
+    let bytes = crate::encode_path(&options.module).ok()?;
+    if !wasmd::is_component_binary(&bytes) {
+        return None;
+    }
+    let engine = crate::server::service_engine(options.runtime(true));
+    let component = engine.compile_component(&bytes).ok()?;
+    has_http_handler(&component).then_some((engine, component))
+}
+
+pub(crate) fn has_http_handler(component: &wasmd::Component) -> bool {
+    component.exports().iter().any(|export| {
+        export.kind == wasmd::ComponentExternalKind::Instance
+            && wasmd_wasi_02::WASI_HTTP_INCOMING_HANDLER_EXPORTS
+                .contains(&export.name.name.as_str())
+    }) || wasmd_wasi_03::handler_export_name(component).is_some()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Options, detect_http};
+    use std::ffi::OsString;
+
     #[test]
     fn detects_http_components_without_publish_flag() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-        assert!(super::is_http(
-            &root.join("component/wasi02-http-no-response.wat")
-        ));
-        assert!(!super::is_http(&root.join("add.wat")));
-        assert!(!super::is_http(&root.join("component/wasi031-command.wat")));
+        let options = |name: &str| Options::parse(&[root.join(name).into_os_string()]).unwrap();
+        let mut service = options("component/wasi02-http-no-response.wat");
+        assert!(detect_http(&service).is_some());
+        assert!(detect_http(&options("server.wasm")).is_some());
+        service.invoke = Some("run".into());
+        assert!(detect_http(&service).is_none());
+        assert!(detect_http(&options("add.wat")).is_none());
+        assert!(detect_http(&options("component/wasi031-command.wat")).is_none());
+    }
+
+    #[test]
+    fn invocation_and_publication_are_mutually_exclusive() {
+        let args = ["--invoke", "main", "test.wasm", "-p", "8080:8080"].map(OsString::from);
+        assert!(Options::parse(&args).is_err_and(|e| e.message.contains("--invoke")));
     }
 }

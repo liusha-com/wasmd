@@ -1,4 +1,4 @@
-"""Reproduce embedded WIT packages from the two pinned official Git revisions."""
+"""Reproduce embedded WIT packages from the pinned official Git revisions."""
 import argparse
 import hashlib
 import json
@@ -6,8 +6,12 @@ import pathlib
 import re
 import subprocess
 
-REVISIONS = {"0.3.0": "3ee2a590c766594ae44a54730fc74fc27da5c609",
-             "0.3.1": "59e48bfe3fae9bf2480eb15abd8f55999eb3b395"}
+REVISIONS = {
+    "0.3.0": "3ee2a590c766594ae44a54730fc74fc27da5c609",
+    "0.3.1": "59e48bfe3fae9bf2480eb15abd8f55999eb3b395",
+    "0.3.2": "bdadbbb8cadd287cc5014c4b5a0bf76efc60291c",
+    "0.3.3": "b21c0a17b777e13af68e2a34dd4e3b4ec4523b3e",
+}
 FAMILIES = ["clocks", "random", "sockets", "filesystem", "cli", "http"]
 
 

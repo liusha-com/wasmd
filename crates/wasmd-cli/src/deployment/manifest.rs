@@ -1,0 +1,630 @@
+use super::{
+    network,
+    processes::{self, ServiceSpec},
+    source, storage,
+};
+use crate::CliError;
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::Path,
+    process::Command,
+};
+
+type Variables = BTreeMap<String, String>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    name: Option<String>,
+    #[serde(deserialize_with = "unique_map")]
+    services: BTreeMap<String, Service>,
+    #[serde(default, deserialize_with = "unique_map")]
+    volumes: BTreeMap<String, Option<storage::Volume>>,
+    #[serde(default, deserialize_with = "unique_map")]
+    networks: BTreeMap<String, Option<network::Network>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Service {
+    source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expose: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub networks: Option<network::Membership>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    volumes: Vec<String>,
+    #[serde(skip)]
+    volume_rules: crate::volumes::Rules,
+    #[serde(
+        default,
+        deserialize_with = "environment",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    environment: Variables,
+    #[serde(default, skip_serializing_if = "EnvFiles::is_empty")]
+    env_file: EnvFiles,
+    #[serde(default, alias = "command", skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_http: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fuel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout_ms: Option<String>,
+}
+
+fn environment<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Variables, D::Error> {
+    struct Env;
+    impl<'de> de::Visitor<'de> for Env {
+        type Value = Variables;
+
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a mapping or list of KEY=VALUE entries")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Variables, A::Error> {
+            unique_map(de::value::MapAccessDeserializer::new(map))
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Variables, A::Error> {
+            let mut result = Variables::new();
+            while let Some(entry) = seq.next_element::<String>()? {
+                let (key, value) = entry
+                    .split_once('=')
+                    .ok_or_else(|| de::Error::custom("environment entries require KEY=VALUE"))?;
+                if result.insert(key.to_owned(), value.to_owned()).is_some() {
+                    return Err(de::Error::custom(format!(
+                        "duplicate environment key {key}"
+                    )));
+                }
+            }
+            Ok(result)
+        }
+    }
+    deserializer.deserialize_any(Env)
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(untagged)]
+enum EnvFiles {
+    #[default]
+    None,
+    One(String),
+    Many(Vec<String>),
+}
+
+impl EnvFiles {
+    fn is_empty(&self) -> bool {
+        self.paths().is_empty()
+    }
+
+    fn paths(&self) -> &[String] {
+        match self {
+            Self::None => &[],
+            Self::One(path) => std::slice::from_ref(path),
+            Self::Many(paths) => paths,
+        }
+    }
+}
+
+pub(super) fn unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct Visitor<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> de::Visitor<'de> for Visitor<V> {
+        type Value = BTreeMap<String, V>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a mapping with unique names")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut values = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry::<String, V>()? {
+                match values.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(value);
+                    }
+                    std::collections::btree_map::Entry::Occupied(entry) => {
+                        return Err(de::Error::custom(format!("duplicate name {}", entry.key())));
+                    }
+                }
+            }
+            Ok(values)
+        }
+    }
+    deserializer.deserialize_map(Visitor(std::marker::PhantomData))
+}
+
+fn dotenv(path: &Path, optional: bool) -> Result<Variables, CliError> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if optional && err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Variables::new());
+        }
+        Err(err) => return Err(CliError::input(format!("{}: {err}", path.display()))),
+    };
+    dotenvy::from_read_iter(file)
+        .collect::<Result<_, _>>()
+        .map_err(|_| {
+            CliError::input(format!(
+                "could not parse environment file {}",
+                path.display()
+            ))
+        })
+}
+
+fn valid_key(key: &str) -> bool {
+    key.as_bytes()
+        .first()
+        .is_some_and(|c| *c == b'_' || c.is_ascii_alphabetic())
+        && key.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric())
+}
+
+// Expand scalar values after YAML parsing so substituted data cannot add YAML fields.
+fn expand(value: &str, vars: &Variables) -> Result<String, CliError> {
+    let mut output = String::new();
+    let mut rest = value;
+    while let Some((literal, tail)) = rest.split_once('$') {
+        output.push_str(literal);
+        if let Some(tail) = tail.strip_prefix('$') {
+            output.push('$');
+            rest = tail;
+        } else if let Some(expression) = tail.strip_prefix('{') {
+            let (expression, tail) = expression
+                .split_once('}')
+                .ok_or_else(|| CliError::usage("unterminated variable in deployment manifest"))?;
+            let (name, default) = expression
+                .split_once(":-")
+                .map_or((expression, None), |(k, v)| (k, Some(v)));
+            if !valid_key(name) {
+                return Err(CliError::usage(
+                    "invalid variable name in deployment manifest",
+                ));
+            }
+            let found = env::var(name).ok().or_else(|| vars.get(name).cloned());
+            let text = found
+                .as_deref()
+                .filter(|v| !v.is_empty() || default.is_none())
+                .or(default)
+                .ok_or_else(|| CliError::usage(format!("deployment variable {name} is not set")))?;
+            output.push_str(text);
+            rest = tail;
+        } else {
+            output.push('$');
+            rest = tail;
+        }
+    }
+    output.push_str(rest);
+    Ok(output)
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+}
+
+fn default_project(base: &Path) -> String {
+    use sha2::{Digest as _, Sha256};
+    let directory = base.file_name().unwrap_or_default().to_string_lossy();
+    let name: String = directory
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .skip_while(|c| !c.is_ascii_alphanumeric())
+        .collect();
+    if name.is_empty() || !directory.is_ascii() {
+        let digest = hex::encode(Sha256::digest(base.as_os_str().as_encoded_bytes()));
+        format!("wasmd-{}", &digest[..12])
+    } else {
+        name
+    }
+}
+
+fn validate_dependencies(services: &BTreeMap<String, Service>) -> Result<(), CliError> {
+    let mut pending: BTreeSet<_> = services.keys().collect();
+    for (name, service) in services {
+        for peer in &service.depends_on {
+            if !services.contains_key(peer) {
+                return Err(CliError::usage(format!(
+                    "service {name} depends on undefined service {peer}"
+                )));
+            }
+        }
+    }
+    while !pending.is_empty() {
+        let ready: Vec<_> = pending
+            .iter()
+            .copied()
+            .filter(|s| {
+                services[*s]
+                    .depends_on
+                    .iter()
+                    .all(|peer| !pending.contains(peer))
+            })
+            .collect();
+        if ready.is_empty() {
+            return Err(CliError::usage(format!(
+                "depends_on cycle in services {pending:?}"
+            )));
+        }
+        for service in ready {
+            pending.remove(service);
+        }
+    }
+    Ok(())
+}
+
+struct Project {
+    manifest: Manifest,
+    routes: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Project {
+    fn load(path: &Path) -> Result<Self, CliError> {
+        let base = path
+            .parent()
+            .ok_or_else(|| CliError::input("deployment manifest has no parent directory"))?;
+        let file = fs::File::open(path)
+            .map_err(|err| CliError::input(format!("{}: {err}", path.display())))?;
+        let mut manifest: Manifest = yaml_serde::from_reader(file)
+            .map_err(|err| CliError::input(format!("{}: {err}", path.display())))?;
+        if manifest.services.is_empty() {
+            return Err(CliError::usage(
+                "deployment must define at least one service",
+            ));
+        }
+        let vars = dotenv(&base.join(".env"), true)?;
+        let project = manifest
+            .name
+            .as_ref()
+            .map_or_else(|| Ok(default_project(base)), |name| expand(name, &vars))?;
+        if !valid_name(&project) {
+            return Err(CliError::usage("invalid Compose project name"));
+        }
+        for volume in manifest.volumes.values_mut().flatten() {
+            if let Some(name) = &mut volume.name {
+                *name = expand(name, &vars)?;
+            }
+        }
+        storage::validate(&project, &manifest.volumes)?;
+        let mut names = BTreeSet::new();
+        for (name, service) in &mut manifest.services {
+            if !valid_name(name) || !names.insert(name.to_ascii_lowercase()) {
+                return Err(CliError::usage(format!(
+                    "invalid or ambiguous deployment service name {name:?}"
+                )));
+            }
+            service
+                .prepare(base, &vars, &project, &manifest.volumes)
+                .map_err(|mut err| {
+                    err.message = format!("service {name}: {}", err.message);
+                    err
+                })?;
+        }
+        manifest.name = Some(project);
+        validate_dependencies(&manifest.services)?;
+        let routes = network::routes(&manifest.services, &manifest.networks)?;
+        Ok(Self { manifest, routes })
+    }
+}
+
+pub(super) fn config(path: &Path, names_only: bool, json: bool) -> Result<String, CliError> {
+    let mut manifest = Project::load(path)?.manifest;
+    if names_only {
+        let names: Vec<_> = manifest.services.keys().cloned().collect();
+        return Ok(if json {
+            serde_json::json!({"command":"config","services":names}).to_string()
+        } else {
+            names.join("\n")
+        });
+    }
+    for service in manifest.services.values_mut() {
+        for value in service.environment.values_mut() {
+            "<redacted>".clone_into(value);
+        }
+    }
+    if json {
+        return Ok(serde_json::json!({"command":"config","config":manifest}).to_string());
+    }
+    yaml_serde::to_string(&manifest).map_err(|err| CliError::input(err.to_string()))
+}
+
+pub(super) fn commands(path: &Path) -> Result<Vec<ServiceSpec>, CliError> {
+    let mut project = Project::load(path)?;
+    let base = path.parent().expect("validated project directory");
+    let dir = std::path::absolute(processes::project_dir(path).map_err(CliError::input)?)
+        .map_err(|err| CliError::input(err.to_string()))?;
+    let config = std::path::absolute(crate::config_dir()?)
+        .map_err(|err| CliError::input(err.to_string()))?;
+    let exe = env::current_exe().map_err(|err| CliError::input(err.to_string()))?;
+    let generation = hex::encode(
+        getrandom::u64()
+            .map_err(|error| CliError::input(error.to_string()))?
+            .to_ne_bytes(),
+    );
+    let project_name = project.manifest.name.as_deref().expect("validated project");
+    project
+        .manifest
+        .services
+        .into_iter()
+        .map(|(name, service)| {
+            let mut command = service.command(base, &config, &exe).map_err(|mut err| {
+                err.message = format!("service {name}: {}", err.message);
+                err
+            })?;
+            let peers = project
+                .routes
+                .remove(&name)
+                .expect("validated service routes");
+            network::configure(&mut command, &dir, &generation, &name, &service, peers)?;
+            Ok(ServiceSpec {
+                instance: crate::instances::Instance::service(
+                    &generation,
+                    project_name,
+                    &name,
+                    &service.source,
+                ),
+                command,
+                depends_on: service.depends_on,
+            })
+        })
+        .collect()
+}
+
+impl Service {
+    fn prepare(
+        &mut self,
+        base: &Path,
+        vars: &Variables,
+        project: &str,
+        volumes: &BTreeMap<String, Option<storage::Volume>>,
+    ) -> Result<(), CliError> {
+        self.source = expand(&self.source, vars)?;
+        if let Some(sha) = &mut self.sha256 {
+            *sha = expand(sha, vars)?;
+        }
+        source::validate(&self.source, self.sha256.as_deref())?;
+        for value in self
+            .ports
+            .iter_mut()
+            .chain(&mut self.expose)
+            .chain(&mut self.volumes)
+            .chain(&mut self.args)
+            .chain(&mut self.allow_http)
+            .chain(&mut self.depends_on)
+        {
+            *value = expand(value, vars)?;
+        }
+        for value in &mut self.ports {
+            if !value.contains(':') {
+                *value = format!("0:{value}");
+            }
+        }
+        if let Some(networks) = &mut self.networks {
+            match networks {
+                network::Membership::List(names) => {
+                    for name in names {
+                        *name = expand(name, vars)?;
+                    }
+                }
+                network::Membership::Map(entries) => {
+                    for attachment in entries.values_mut().flatten() {
+                        for alias in &mut attachment.aliases {
+                            *alias = expand(alias, vars)?;
+                        }
+                    }
+                }
+            }
+        }
+        (self.volumes, self.volume_rules) = storage::mounts(project, volumes, &self.volumes)?;
+        for (flag, value) in [
+            ("fuel", &mut self.fuel),
+            ("timeout_ms", &mut self.timeout_ms),
+        ] {
+            if let Some(value) = value {
+                *value = expand(value, vars)?;
+                let number = value
+                    .parse::<u64>()
+                    .map_err(|_| CliError::usage(format!("invalid number for {flag}")))?;
+                if flag == "timeout_ms" && number == 0 {
+                    return Err(CliError::usage(format!("invalid number for {flag}")));
+                }
+            }
+        }
+        let mut environment = Variables::new();
+        for file in self.env_file.paths() {
+            environment.extend(dotenv(&base.join(expand(file, vars)?), false)?);
+        }
+        self.env_file = EnvFiles::None;
+        for (key, value) in &self.environment {
+            environment.insert(key.clone(), expand(value, vars)?);
+        }
+        if let Some(key) = environment.keys().find(|key| !valid_key(key)) {
+            return Err(CliError::usage(format!(
+                "invalid guest environment key {key:?}"
+            )));
+        }
+        self.environment = environment;
+        Ok(())
+    }
+
+    fn command(&self, base: &Path, config: &Path, exe: &Path) -> Result<Command, CliError> {
+        let path = source::resolve(
+            &self.source,
+            self.sha256.as_deref(),
+            base,
+            &config.join("cache").join("github"),
+        )?;
+        let mut command = Command::new(exe);
+        command
+            .current_dir(base)
+            .env("WASMD_CONFIG", config)
+            .env(
+                crate::volumes::RULES,
+                serde_json::to_string(&self.volume_rules)
+                    .map_err(|e| CliError::input(e.to_string()))?,
+            )
+            .arg("run")
+            .arg(path);
+        if self.ports.is_empty() && !self.expose.is_empty() {
+            command
+                .arg("-p")
+                .arg(format!("127.0.0.1:0:{}", network::guest_port(self)?));
+        }
+        for (flag, values) in [("-p", &self.ports), ("-v", &self.volumes)] {
+            for value in values {
+                command.arg(flag).arg(value);
+            }
+        }
+        for (flag, value) in [("--fuel", &self.fuel), ("--timeout-ms", &self.timeout_ms)] {
+            if let Some(value) = value {
+                command.arg(flag).arg(value);
+            }
+        }
+        for (i, (key, value)) in self.environment.iter().enumerate() {
+            let private_key = format!("WASMD_DEPLOY_VALUE_{i}");
+            command
+                .arg("--inherit-env")
+                .arg(format!("{key}={private_key}"))
+                .env(private_key, value);
+        }
+        if !self.args.is_empty() {
+            command.arg("--").args(&self.args);
+        }
+        Ok(command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn expansion_uses_project_values_defaults_and_escaped_dollars() {
+        const NAME: &str = "WASMD_TEST_UNSET_MANIFEST_KEY";
+        let vars = Variables::from([(NAME.to_owned(), "a: b # data".to_owned())]);
+        assert_eq!(
+            expand("${WASMD_TEST_UNSET_MANIFEST_KEY}", &vars).unwrap(),
+            "a: b # data"
+        );
+        assert_eq!(
+            expand(
+                "${WASMD_TEST_UNSET_MANIFEST_KEY:-fallback}",
+                &Variables::new()
+            )
+            .unwrap(),
+            "fallback"
+        );
+        assert_eq!(
+            expand("$$${WASMD_TEST_UNSET_MANIFEST_KEY:-7}", &Variables::new()).unwrap(),
+            "$7"
+        );
+        assert_eq!(expand("$${LITERAL}-$5", &vars).unwrap(), "${LITERAL}-$5");
+        assert!(expand("${WASMD_TEST_UNSET_MANIFEST_KEY}", &Variables::new()).is_err());
+        assert!(expand("${1invalid}", &vars).is_err());
+        assert!(expand("${unfinished", &vars).is_err());
+    }
+
+    #[test]
+    fn project_env_is_for_interpolation_and_service_env_is_explicit() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::write(dir.join("component.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        fs::write(
+            dir.join(".env"),
+            "WASMD_TEST_FILE=component.wasm\nWASMD_TEST_PRIVATE=hidden-project-value\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("first.env"),
+            "DB_PASSWORD=first\nPATH=guest-path\n",
+        )
+        .unwrap();
+        fs::write(dir.join("second.env"), "DB_PASSWORD=second\nMODE=old\n").unwrap();
+        let path = dir.join("wasmd.yaml");
+        fs::write(
+            &path,
+            r#"services:
+  worker:
+    source: "${WASMD_TEST_FILE}"
+    fuel: 900
+    timeout_ms: "${WASMD_TEST_TIMEOUT_MS:-750}"
+    env_file: [first.env, second.env]
+    environment:
+      MODE: "new"
+    args: ["--json"]
+"#,
+        )
+        .unwrap();
+        let mut services = commands(&path).unwrap();
+        let ServiceSpec {
+            instance,
+            command: cmd,
+            ..
+        } = services.pop().unwrap();
+        assert_eq!(instance.name, "worker");
+        assert_eq!(cmd.get_current_dir(), Some(dir));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == [OsStr::new("--fuel"), OsStr::new("900")])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == [OsStr::new("--timeout-ms"), OsStr::new("750")])
+        );
+        assert!(args.ends_with(&[OsStr::new("--"), OsStr::new("--json")]));
+        let envs: BTreeMap<_, _> = cmd.get_envs().collect();
+        for (key, expected) in [
+            ("DB_PASSWORD", "second"),
+            ("MODE", "new"),
+            ("PATH", "guest-path"),
+        ] {
+            let (_, mapping) = args
+                .windows(2)
+                .filter(|pair| pair[0] == "--inherit-env")
+                .filter_map(|pair| pair[1].to_str().unwrap().split_once('='))
+                .find(|(name, _)| *name == key)
+                .unwrap();
+            assert_eq!(envs[OsStr::new(mapping)], Some(OsStr::new(expected)));
+            assert!(!args.contains(&OsStr::new(expected)));
+        }
+        assert!(!envs.contains_key(OsStr::new("PATH")));
+        assert!(
+            !envs
+                .values()
+                .any(|v| *v == Some(OsStr::new("hidden-project-value")))
+        );
+    }
+
+    #[test]
+    fn invalid_manifests_reject_unknown_fields_duplicate_services_and_duplicate_env_keys() {
+        for input in [
+            "services: {web: {source: a.wasm, image: db}}",
+            "services: {web: {source: a.wasm}, web: {source: b.wasm}}",
+            "services: {web: {source: a.wasm, environment: {A: x, A: y}}}",
+            "services: {web: {ports: ['123:80']}}",
+        ] {
+            assert!(yaml_serde::from_str::<Manifest>(input).is_err(), "{input}");
+        }
+    }
+}

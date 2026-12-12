@@ -2,6 +2,30 @@
 use std::{fs, process::Command};
 
 #[test]
+fn wasi_033_command_switches_cooperative_threads() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wasmd"))
+        .args([
+            "run",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../examples/component/wasi033-threads.wat"
+            ),
+            "--json",
+            "--timeout-ms",
+            "2000",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+}
+
+#[test]
 fn command_discovery_preserves_explicit_other_version_linking() {
     let root = std::env::temp_dir().join(format!("wasmd-cli-m28-6-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
@@ -33,12 +57,12 @@ fn command_discovery_preserves_explicit_other_version_linking() {
 }
 
 #[test]
-fn standard_async_commands_run_at_both_stable_versions() {
+fn standard_async_commands_run_at_each_supported_version() {
     let root = std::env::temp_dir().join(format!("wasmd-cli-m28-5-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let path = root.join("command.wat");
     let source = include_str!("../../../examples/component/wasi031-command.wat");
-    for version in ["0.3.0", "0.3.1"] {
+    for version in ["0.3.0", "0.3.1", "0.3.2", "0.3.3"] {
         fs::write(&path, source.replace("@0.3.1", &format!("@{version}"))).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_wasmd"))
             .arg("run")
@@ -54,7 +78,7 @@ fn standard_async_commands_run_at_both_stable_versions() {
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["ok"], true);
     }
-    for version in ["0.3.2", "0.4.0", "0.3.1-rc.1"] {
+    for version in ["0.3.4", "0.4.0", "0.3.3-rc.1"] {
         fs::write(&path, source.replace("@0.3.1", &format!("@{version}"))).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_wasmd"))
             .arg("run")

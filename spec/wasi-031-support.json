@@ -1,9 +1,12 @@
 {
   "schema": "wasmd.wasi-versioned-support/v1",
-  "registered_versions": ["0.3.0", "0.3.1"],
+  "registered_versions": ["0.3.0", "0.3.1", "0.3.2", "0.3.3"],
   "legacy_preferred_version": "0.3.0",
   "wasi_031_revision": "59e48bfe3fae9bf2480eb15abd8f55999eb3b395",
+  "wasi_032_revision": "bdadbbb8cadd287cc5014c4b5a0bf76efc60291c",
+  "wasi_033_revision": "b21c0a17b777e13af68e2a34dd4e3b4ec4523b3e",
   "component_model_revision": "d98a0c4553fba25d707810777a589bf17a068db6",
+  "component_model_033_test_revision": "79e3205ce5226dbe7dcd0ab9e6279624b9785c8c",
   "complete_031_compatibility_claim": false,
   "final_acceptance": "pending_platform_matrix",
   "local_evidence": {
@@ -24,6 +27,7 @@
     "stdio": "explicit context streams; finite stdin snapshot and bounded multi-batch output",
     "tcp_udp_dns": "built-in profile grants no sockets; constructors/DNS return typed access-denied",
     "http": "bounded body/header sizes; outgoing authority allow-list; request timeouts",
+    "http_filter_033": "explicit Rust linker opt-in, host-routed request and response phases, finite buffered bodies and initial headers",
     "clocks": "explicit wall/monotonic clock capabilities",
     "environment": "explicit values only; no ambient inheritance",
     "random": "secure source by default; deterministic context suppresses secure-random registration"

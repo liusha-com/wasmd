@@ -43,9 +43,11 @@ In `test/async/cancel-stream.wast`, a pending read of 100 bytes receives four by
 peer. Cancellation then expects `0x42` (CANCELLED with four bytes), rather than `0x40`
 (COMPLETED with four bytes). The analogous writer case has the same discrepancy.
 
-Wasmd currently preserves an already-ready event, following the prose. Its local regression
-checks partial progress and buffer reclamation. The approved policy retains the already-ready
-COMPLETED event.
+The M17.8 implementation delivered COMPLETED under this older pin. WASI 0.3.3
+adopts the revised stream and future semantics. Wasmd now determines stream status
+at event delivery, preserves the copied count and returns CANCELLED with four bytes
+in this case. A peer drop before delivery takes precedence over cancellation.
+See [Component Model change #719](https://github.com/WebAssembly/component-model/pull/719).
 
 ## 3. Synchronous blocking and start-function diagnostics
 

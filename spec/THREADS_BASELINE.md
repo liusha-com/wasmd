@@ -60,8 +60,8 @@ and a non-cooperating host callback are not forcibly preempted.
 
 From the repository root, Windows PowerShell 5.1 is sufficient:
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m21-5.ps1 -Fetch
+```bash
+bash scripts/check-m21-5.sh --fetch
 ```
 
 `-Fetch` only creates a missing `target/threads-spec` checkout. It pins the revision

@@ -9,7 +9,7 @@ Date: 2026-09-07. **Local engineering deliverables verified; final M25.5 exit cr
 - [Shared fuzz driver](../fuzz/fuzz_targets/c_api_driver.rs): numeric bits, memory bounds/growth, three release orders, explicit import success/failure/bad-result/reentry, early Store release.
 - [Linux ASan runner](../scripts/fuzz-c-api.sh): bounded duration/input/RSS/per-case timeout, isolated corpora, toolchain/lock/binary hashes; fuzz workspace adds Cranelift and an independent lock.
 - [Real C DLL cost baseline](M25_5_C_API_COST_EVIDENCE.md): 9 cases × 30 batches × 2 backends, complete-cell validation, 9 corrupt-report negatives.
-- [Full Windows gates](../scripts/check-m25-5.ps1): independent M25.5 output, preserving prior logs.
+- [Full acceptance checks](../scripts/check-m25-5.sh): independent M25.5 output, preserving prior logs.
 
 ## Windows x86_64 measurements
 
@@ -69,8 +69,8 @@ Includes Windows/Python logs, specification reports, final isolated CSV/JSON, bu
 
 Windows reproduction (requires pinned Core/Threads checkouts and wasm32-wasip1 toolchain):
 
-```powershell
-powershell -NoProfile -File scripts/check-m25-5.ps1 -CoreSpecRoot D:\code\spec -ThreadsSpecRoot D:\code\wasmd\target\threads-spec -StressRounds 20
+```bash
+bash scripts/check-m25-5.sh --core-spec-root ../spec --threads-spec-root target/threads-spec --stress-rounds 20
 ```
 
 This script does not automatically run Python, Linux ASan, or C Release benchmarks. Their evidence/reproduction are in [Python follow-up](M25_4_FOLLOWUP_ACCEPTANCE.md), above, and [cost documentation](M25_5_C_API_COST_EVIDENCE.md).

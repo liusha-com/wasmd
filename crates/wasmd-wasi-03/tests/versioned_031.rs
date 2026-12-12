@@ -1,7 +1,7 @@
 //! M28.5 stable 0.3.1 host contracts and capability regression.
 use std::sync::Arc;
 use wasmd::{AsyncExecutor, CanonicalValue, ComponentLinker, Engine};
-use wasmd_wasi_03::{Wasi03Ctx, add_to_linker, command_export_name};
+use wasmd_wasi_03::{WASI_03_SUPPORTED_VERSIONS, Wasi03Ctx, add_to_linker, command_export_name};
 
 fn compile(engine: &Engine, source: &str) -> wasmd::Component {
     engine
@@ -11,7 +11,7 @@ fn compile(engine: &Engine, source: &str) -> wasmd::Component {
 
 #[test]
 fn stable_terminal_queries_report_no_terminal_for_captured_streams() {
-    for version in ["0.3.0", "0.3.1"] {
+    for version in WASI_03_SUPPORTED_VERSIONS {
         for (terminal, resource) in [
             ("stdin", "input"),
             ("stdout", "output"),
@@ -61,7 +61,7 @@ fn stable_terminal_queries_report_no_terminal_for_captured_streams() {
 
 #[test]
 fn stable_request_option_getters_preserve_configured_values() {
-    for version in ["0.3.0", "0.3.1"] {
+    for version in WASI_03_SUPPORTED_VERSIONS {
         for name in [
             "connect-timeout",
             "first-byte-timeout",
@@ -148,7 +148,7 @@ fn stable_request_option_getters_preserve_configured_values() {
 #[test]
 fn mixed_versions_share_granted_context_but_not_resource_identity() {
     let engine = Engine::default();
-    let imports = ["0.3.0", "0.3.1"].iter().enumerate().map(|(i, version)| format!(r#"
+    let imports = WASI_03_SUPPORTED_VERSIONS.iter().enumerate().map(|(i, version)| format!(r#"
         (import "wasi:http/types@{version}" (instance $t{i}
             (export "fields" (type $f (sub resource)))
             (export "[constructor]fields" (func (result (own $f))))
@@ -166,19 +166,38 @@ fn mixed_versions_share_granted_context_but_not_resource_identity() {
     let instance = engine
         .instantiate_component(&component, &linker, &mut store)
         .unwrap();
-    assert_eq!(
-        instance.invoke(&mut store, "args-0", &[]).unwrap(),
-        instance.invoke(&mut store, "args-1", &[]).unwrap()
-    );
-    let old = instance.invoke(&mut store, "new-0", &[]).unwrap().unwrap();
-    let new = instance.invoke(&mut store, "new-1", &[]).unwrap().unwrap();
-    assert!(
-        instance
-            .invoke(&mut store, "copy-0", &[old.clone()])
-            .is_ok()
-    );
-    assert!(instance.invoke(&mut store, "copy-1", &[new]).is_ok());
-    assert!(instance.invoke(&mut store, "copy-1", &[old]).is_err());
+    for i in 0..WASI_03_SUPPORTED_VERSIONS.len() {
+        assert_eq!(
+            instance
+                .invoke(&mut store, &format!("args-{i}"), &[])
+                .unwrap(),
+            Some(CanonicalValue::List(vec![CanonicalValue::String(
+                "shared".into()
+            )]))
+        );
+        for j in 0..WASI_03_SUPPORTED_VERSIONS.len() {
+            let fields = instance
+                .invoke(&mut store, &format!("new-{i}"), &[])
+                .unwrap()
+                .unwrap();
+            let copied = instance.invoke(
+                &mut store,
+                &format!("copy-{j}"),
+                std::slice::from_ref(&fields),
+            );
+            assert_eq!(
+                copied.is_ok(),
+                i == j,
+                "fields from version {i} passed to {j}"
+            );
+            if i != j {
+                assert!(copied.unwrap_err().to_string().contains("nominal"));
+                instance
+                    .invoke(&mut store, &format!("copy-{i}"), &[fields])
+                    .unwrap();
+            }
+        }
+    }
 }
 
 #[test]
@@ -187,7 +206,7 @@ fn unsupported_versions_and_incompatible_stable_signatures_fail_before_execution
     let context = Arc::new(Wasi03Ctx::builder().build().unwrap());
     let mut linker = ComponentLinker::new();
     add_to_linker(&mut linker, &context);
-    for version in ["0.3.2", "0.4.0", "0.3.1-rc.1"] {
+    for version in ["0.3.4", "0.4.0", "0.3.3-rc.1"] {
         let component = compile(
             &engine,
             &format!(

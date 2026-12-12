@@ -31,8 +31,8 @@ Lifecycle reuses compiled Modules and **excludes module compilation**. Batch mea
 
 ## Reproduction and data quality
 
-```powershell
-powershell -NoProfile -File scripts/benchmark-c-api.ps1 -PythonExecutable C:\path\to\python.exe
+```bash
+bash scripts/benchmark-c-api.sh --python-executable python3
 ```
 
 Run after other task builds/tests finish. Scripts create fresh GUID output directories, preserving old reports. The [checker](../scripts/check-c-api-benchmark.py) validates complete 9 × 30 cells, duplicates/missing entries, backends, schema, iterations, positive timings, and uint64 checksums; 9 corrupt-report negatives passed. Checksum ranges alone do not prove semantics; C consumer result/status checks and functional tests jointly constrain them.

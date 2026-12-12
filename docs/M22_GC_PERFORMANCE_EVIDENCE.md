@@ -12,8 +12,8 @@ process RSS measurement or claim of superiority over another runtime.
 
 From the Wasmd repository root, with the existing Rust toolchain:
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/benchmark-gc.ps1
+```bash
+bash scripts/benchmark-gc.sh
 ```
 
 Defaults: release build, 3 independent processes per backend, 30 measured samples per cell,
@@ -26,7 +26,7 @@ fixed. That limits, but does not eliminate, order/thermal/allocator effects.
 `-Samples`, `-Objects`, `-Runs` and `-OutputDirectory` are configurable. Base objects must be
 a multiple of 16 in 128–4,096. Samples are limited to 1–1,000 and runs to 1–20. Output uses
 fixed per-run filenames: choose a different directory to preserve a previous measurement.
-The script requires no PowerShell 7, downloads, network access, commit/push or remote CI.
+Run the Bash script locally with the locked dependencies available.
 
 For direct control of one process:
 
@@ -207,7 +207,7 @@ checks. Both backends additionally passed 42 cells each at the supported maximum
 
 The three new Rust tests check CLI bounds, nearest-rank statistics/empty phases and every
 matrix cell's deterministic lifetime/work assertions, including both backend selections.
-The same suite also passed without default features. `test-gc-benchmark-checker.ps1` rejected
+The same suite also passed without default features. The original checker test rejected
 six corrupted-report classes: debug profile, missing/duplicate cell, missing samples,
 changed logical work and leaked charges. Valid reports passed the checker before those
 negative checks. Workspace tests: **485 passed, 0 failed, 1 existing ignored release

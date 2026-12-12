@@ -6,29 +6,31 @@ set -euo pipefail
 main() {
   local version=${1:-latest} repository=${WASMD_RELEASE_REPOSITORY:-liusha-com/wasmd}
   local platform architecture target archive base resolved expected actual member listing
+  local release_tag='^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$'
   local install_dir bin_dir work staged profile path_line shell_name installed_version bin_staged=''
   local -a privileged=()
   if [[ $version == --help || $version == -h ]]; then
     cat <<'HELP'
-Usage: install.sh [vMAJOR.MINOR.PATCH]
-Installs the latest stable Wasmd release, or the specified release tag.
-Linux x86_64 and aarch64 are supported, including musl-based distributions.
+Usage: install.sh [latest | RELEASE_TAG]
+Installs the latest stable Wasmd release by default. Pass a tag such as v0.2.0
+to install that release. Official binaries are built with musl for 64-bit Linux
+on x86_64 (amd64) and aarch64 (arm64).
 
 WASMD_INSTALL             Installation root (default: /usr/local; binary goes in bin/)
 WASMD_NO_MODIFY_PATH=1    Do not edit shell startup files
-WASMD_RELEASE_REPOSITORY Release repository (default: liusha-com/wasmd)
+WASMD_RELEASE_REPOSITORY  Release repository (default: liusha-com/wasmd)
 HELP
     return
   fi
   fail() { printf 'wasmd install: %s\n' "$*" >&2; exit 1; }
   [[ $# -le 1 ]] || fail 'Expected at most one release version. Use --help.'
   [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 'Invalid release repository.'
-  [[ $version == latest || $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || fail 'Use a release tag such as v0.1.0.'
+  [[ $version == latest || $version =~ $release_tag ]] || fail 'Use latest or a release tag such as v0.2.0.'
   for tool in curl tar sha256sum uname mktemp mkdir chmod mv rm grep awk install; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required command not found: $tool"
   done
   platform=$(uname -s)
-  [[ $platform == Linux ]] || fail "This installer supports Linux; detected $platform. See https://wasmd.com/docs/getting-started/ for other platforms."
+  [[ $platform == Linux ]] || fail "Detected $platform. Official release binaries require 64-bit Linux on x86_64 or aarch64."
   architecture=$(uname -m)
   case "$architecture" in
     x86_64 | amd64) target=x86_64-unknown-linux-musl ;;
@@ -46,7 +48,7 @@ HELP
       --write-out '%{url_effective}' "$base/latest") || fail "Cannot find a public release in $repository. Check your network or specify a published version."
     [[ $resolved == "$base/tag/"* ]] || fail 'GitHub did not resolve a release tag.'
     version=${resolved#"$base/tag/"}
-    [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || fail 'Unexpected release tag returned by GitHub.'
+    [[ $version =~ $release_tag ]] || fail 'Unexpected release tag returned by GitHub.'
   fi
   archive="wasmd-$target.tar.gz"
   work=$(mktemp -d)
@@ -61,7 +63,12 @@ HELP
       --output "$work/$member" "$base/download/$version/$member" \
       || fail "Download failed: $member ($version). Your existing binary has not been changed."
   done
-  expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
+  expected=$(awk -v name="$archive" '
+    $2 == name || $2 == "*" name {
+      if (NF != 2 || found++) exit 1
+      print $1
+    }
+  ' "$work/SHA256SUMS") || fail "Invalid or duplicate SHA-256 entry for $archive."
   [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || fail "Missing, duplicate, or invalid SHA-256 entry for $archive."
   actual=$(sha256sum "$work/$archive")
   [[ ${actual%% *} == "${expected,,}" ]] || fail 'SHA-256 mismatch. Your existing binary has not been changed.'
@@ -117,7 +124,7 @@ HELP
     esac
   fi
   printf '\nFor this terminal (Bash/Zsh), run:\n  %s\n  wasmd --help\n' "$path_line"
-  printf '\nTo update, run the installer again.\n'
+  printf '\nTo update to the latest stable release, run wasmd upgrade or rerun this installer.\n'
   rm -rf -- "$work"
   trap - EXIT INT TERM
 }

@@ -33,7 +33,7 @@ fn add_preopens(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, version:
 
 fn add_types(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, version: &str) {
     let interface = format!("wasi:filesystem/types@{version}");
-    if matches!(version, "0.3.0" | "0.3.1") {
+    if WASI_03_SUPPORTED_VERSIONS.contains(&version) {
         streams_03::add_to_linker(linker, context, &interface);
     } else {
         add_descriptor_streams(linker, context, &interface);
@@ -1063,7 +1063,13 @@ fn byte_list(bytes: Vec<u8>) -> CanonicalValue {
     CanonicalValue::List(bytes.into_iter().map(CanonicalValue::U8).collect())
 }
 
-// Preserve preview2 enum errors while emitting the stable 0.3.1 variant shape.
+// The original 0.3.0 host and Preview 2 use enum errors.
+fn uses_variant_errors(interface: &str) -> bool {
+    interface.rsplit_once('@').is_some_and(|(_, version)| {
+        version != "0.3.0" && WASI_03_SUPPORTED_VERSIONS.contains(&version)
+    })
+}
+
 fn normalize_031_error(mut value: CanonicalValue, variant: bool) -> CanonicalValue {
     if variant {
         if let CanonicalValue::Result {
@@ -1095,7 +1101,7 @@ fn define_resource(
     + Sync
     + 'static,
 ) {
-    let variant = interface.as_ref().ends_with("@0.3.1");
+    let variant = uses_variant_errors(interface.as_ref());
     linker.define_instance_resource_func(interface.as_ref(), name, move |store, host, values| {
         callback(store, host, values)
             .map(|result| result.map(|value| normalize_031_error(value, variant)))

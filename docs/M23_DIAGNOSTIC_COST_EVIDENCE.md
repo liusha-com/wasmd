@@ -2,8 +2,8 @@
 
 This is a local observational measurement, not a universal speedup, zero-overhead, allocation-free,
 hard-real-time or cross-runtime performance claim. The combined acceptance command is
-`powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m23-6.ps1`.
-The performance-only command is `scripts/benchmark-diagnostics.ps1`; the default output directory
+`bash scripts/check-m23-6.sh`.
+The performance-only command is `scripts/benchmark-diagnostics.sh`; the default output directory
 is `target/m23-6-performance/`. All Rust builds use the lockfile and serial `-j 1`.
 
 ## Method

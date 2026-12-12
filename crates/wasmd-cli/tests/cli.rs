@@ -38,8 +38,18 @@ fn inspect_debug_annotations_are_json_escaped_and_nonfatal() {
 
 #[test]
 fn process_exit_codes_and_json_are_stable() {
-    let usage = binary().arg("unknown-command").output().unwrap();
-    assert_eq!(usage.status.code(), Some(2));
+    let dir = tempfile::tempdir().unwrap();
+    for removed_or_unknown in ["up", "down", "unknown-command"] {
+        let usage = binary()
+            .current_dir(dir.path())
+            .env("WASMD_CONFIG", dir.path().join("home"))
+            .args([removed_or_unknown, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(usage.status.code(), Some(2), "{removed_or_unknown}");
+        let error: serde_json::Value = serde_json::from_slice(&usage.stderr).unwrap();
+        assert_eq!(error["code"], "WASMD_CLI_USAGE");
+    }
 
     let missing = binary()
         .args(["validate", "missing.wasm", "--json"])
@@ -55,7 +65,16 @@ fn process_exit_codes_and_json_are_stable() {
 fn help_and_version_are_human_readable() {
     let help = binary().arg("--help").output().unwrap();
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage:"));
+    let usage = std::str::from_utf8(&help.stdout).unwrap();
+    assert!(usage.contains("Usage:"));
+    let commands: Vec<_> = usage
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("wasmd "))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert!(commands.contains(&"compose"));
+    assert!(!commands.contains(&"up"));
+    assert!(!commands.contains(&"down"));
     assert!(help.stderr.is_empty());
 
     let version = binary().arg("--version").output().unwrap();
@@ -386,6 +405,142 @@ fn process_runs_wasi_with_explicit_capabilities() {
     assert_eq!(value["stdout"], "wasi");
     assert_eq!(value["results"], serde_json::json!([]));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn foreground_deployment_keeps_guest_output_out_of_the_json_envelope() {
+    let directory = tempfile::tempdir().unwrap();
+    let wasm = wasmd_text::encode(r#"(module
+        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 64) "guest-out\0aguest-err\0a")
+        (func (export "_start")
+          (i32.store (i32.const 0) (i32.const 64))
+          (i32.store (i32.const 4) (i32.const 10))
+          (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+          (i32.store (i32.const 0) (i32.const 74))
+          (drop (call $write (i32.const 2) (i32.const 0) (i32.const 1) (i32.const 8)))))"#).unwrap();
+    fs::write(directory.path().join("guest.wasm"), wasm).unwrap();
+    fs::write(
+        directory.path().join("wasmd.yaml"),
+        "services:\n  job:\n    source: ./guest.wasm\n",
+    )
+    .unwrap();
+    for json in [true, false] {
+        let mut command = binary();
+        command
+            .current_dir(directory.path())
+            .env("WASMD_CONFIG", directory.path().join("config"))
+            .args(["compose", "up"]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains("guest-err"));
+        if json {
+            let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(envelope["command"], "up");
+            assert_eq!(envelope["detached"], false);
+            assert!(stderr.contains("guest-out"));
+        } else {
+            assert!(
+                String::from_utf8(output.stdout)
+                    .unwrap()
+                    .contains("guest-out")
+            );
+            assert!(!stderr.contains("guest-out"));
+        }
+    }
+}
+
+#[test]
+fn default_manifest_runs_a_cached_release_and_a_private_local_file_together() {
+    use sha2::{Digest as _, Sha256};
+
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path();
+    let config = project.join("config");
+    let release = "https://github.com/example/project/releases/download/v1/hello.wasm";
+    let hello = include_bytes!("../../../examples/hello.wasm");
+    let digest = hex::encode(Sha256::digest(hello));
+    let cache = config
+        .join("cache/github")
+        .join(hex::encode(Sha256::digest(release)));
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join(format!("{digest}.wasm")), hello).unwrap();
+    let private =
+        wasmd_text::encode(r#"(module (func (export "_start") (result i32) i32.const 37))"#)
+            .unwrap();
+    fs::write(project.join("private.wasm"), private).unwrap();
+    fs::write(
+        project.join(".env"),
+        "WASMD_TEST_PRIVATE_MODULE=./private.wasm\n",
+    )
+    .unwrap();
+    fs::write(project.join("wasmd.yaml"), format!(
+        "services:\n  public:\n    source: {release}\n    sha256: {digest}\n  private:\n    source: ${{WASMD_TEST_PRIVATE_MODULE}}\n"
+    )).unwrap();
+
+    let output = binary()
+        .current_dir(project)
+        .env("WASMD_CONFIG", config)
+        .args(["compose", "up"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("Hello, world from Rust on Wasmd!"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("i32:37"), "{stdout}");
+}
+
+#[test]
+fn run_forwards_mapped_environment_and_literal_guest_flags() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("inspect.wat");
+    fs::write(&path, r#"(module
+      (import "wasi_snapshot_preview1" "environ_sizes_get" (func $sizes (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "environ_get" (func $env (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "args_get" (func $args (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (drop (call $sizes (i32.const 0) (i32.const 4)))
+        (if (i32.ne (i32.load (i32.const 0)) (i32.const 1)) (then unreachable))
+        (drop (call $env (i32.const 16) (i32.const 128)))
+        (i32.store (i32.const 20) (i32.sub (i32.load (i32.const 4)) (i32.const 1)))
+        (drop (call $args (i32.const 64) (i32.const 1024)))
+        (i32.store (i32.const 24) (i32.load (i32.const 68)))
+        (i32.store (i32.const 28) (i32.const 6))
+        (drop (call $write (i32.const 1) (i32.const 16) (i32.const 2) (i32.const 8)))))"#).unwrap();
+    for (mapping, guest) in [("DEMO=HOST_SOURCE", "DEMO"), ("HOST_SOURCE", "HOST_SOURCE")] {
+        for guest_flag in ["--", "--wasi-arg"] {
+            let output = binary()
+                .arg("run")
+                .arg(&path)
+                .args(["--inherit-env", mapping, guest_flag, "--json"])
+                .env("HOST_SOURCE", "value=from host")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{guest}=value=from host--json")
+            );
+        }
+    }
 }
 
 #[test]

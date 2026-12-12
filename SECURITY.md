@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-The latest Wasmd 1.x release receives security fixes. Older major versions and development snapshots are unsupported.
+The latest stable Wasmd release receives security fixes. Older major versions and development snapshots are unsupported.
 
 ## Reporting a vulnerability
 
@@ -14,7 +14,15 @@ We aim to acknowledge a report within 3 business days, provide an initial assess
 
 Wasmd treats WebAssembly bytes, WAT/WAST text, cache files, guest memory and WASI paths as untrusted. Decoder and validator limits, capability-based WASI and runtime resource budgets are part of the boundary. A host application that grants directories, environment variables, host functions or network imports is explicitly extending that boundary and remains responsible for those capabilities.
 
-WASI Preview 1 is supported; network access is denied by default. Component Model and WASI Preview 2 are not part of the 1.0 security claim.
+WASI Preview 1 guest network access is denied by default. Guest network
+permissions and the HTTP listener on the host are independent. In 0.2.0,
+`wasmd run` can detect an HTTP component and listen on all IPv4 interfaces.
+Use an explicit loopback address for a local service. Keep the Wasmd state
+directory and control tokens outside guest mounts. See the
+[Linux deployment guide](docs/production.md) for operational controls.
+
+Component Model and WASI 0.2 and 0.3 support do not extend the scope of the
+historical 1.0 security claim.
 
 ## Hardening and release verification
 

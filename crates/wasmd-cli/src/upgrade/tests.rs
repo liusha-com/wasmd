@@ -59,20 +59,21 @@ fn only_newer_stable_semver_releases_qualify() {
 }
 
 #[test]
-fn targets_match_the_seven_published_archives() {
-    for (os, arch, musl, expected) in [
-        ("windows", "x86_64", false, "x86_64-pc-windows-msvc"),
-        ("macos", "x86_64", false, "x86_64-apple-darwin"),
-        ("macos", "aarch64", false, "aarch64-apple-darwin"),
-        ("linux", "x86_64", false, "x86_64-unknown-linux-gnu"),
-        ("linux", "x86_64", true, "x86_64-unknown-linux-musl"),
-        ("linux", "aarch64", false, "aarch64-unknown-linux-gnu"),
-        ("linux", "aarch64", true, "aarch64-unknown-linux-musl"),
+fn linux_upgrades_use_the_static_archives_regardless_of_host_libc() {
+    for (arch, expected) in [
+        ("x86_64", "x86_64-unknown-linux-musl"),
+        ("aarch64", "aarch64-unknown-linux-musl"),
     ] {
-        assert_eq!(release_target(os, arch, musl).unwrap(), expected);
+        assert_eq!(release_target("linux", arch).unwrap(), expected);
     }
-    assert!(release_target("windows", "aarch64", false).is_err());
-    assert!(release_target("linux", "riscv64", false).is_err());
+    for (os, arch) in [
+        ("windows", "x86_64"),
+        ("macos", "aarch64"),
+        ("linux", "riscv64"),
+    ] {
+        let failed = release_target(os, arch).unwrap_err();
+        assert!(failed.message.contains(&format!("{os}/{arch}")));
+    }
 }
 
 #[test]
@@ -96,7 +97,7 @@ fn archive_rejects_missing_duplicate_and_link_binaries_without_unpacking_paths()
         ],
     ] {
         let dir = tempfile::tempdir().unwrap();
-        assert!(extract(&archive(&entries), &dir.path().join("candidate"), false).is_err());
+        assert!(extract(&archive(&entries), &dir.path().join("candidate")).is_err());
         assert!(!dir.path().join("other").exists());
     }
     let dir = tempfile::tempdir().unwrap();
@@ -104,14 +105,53 @@ fn archive_rejects_missing_duplicate_and_link_binaries_without_unpacking_paths()
     extract(
         &archive(&[
             ("other", tar::EntryType::Regular),
-            ("./wasmd.exe", tar::EntryType::Regular),
+            ("./wasmd", tar::EntryType::Regular),
         ]),
         &binary,
-        true,
     )
     .unwrap();
     assert_eq!(fs::read(binary).unwrap(), b"test");
     assert!(!dir.path().join("other").exists());
+}
+
+#[test]
+fn prepares_both_linux_archives_from_the_release_checksum_manifest() {
+    let archive = archive(&[("wasmd", tar::EntryType::Regular)]);
+    let hash = hex::encode(Sha256::digest(&archive));
+    let manifest = format!(
+        "{hash}  wasmd-x86_64-unknown-linux-musl.tar.gz\n{hash}  wasmd-aarch64-unknown-linux-musl.tar.gz\n"
+    );
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr());
+    let worker = std::thread::spawn(move || {
+        for arch in ["x86_64", "aarch64"] {
+            for (name, body) in [
+                ("SHA256SUMS".to_owned(), manifest.as_bytes()),
+                (
+                    format!("wasmd-{arch}-unknown-linux-musl.tar.gz"),
+                    archive.as_slice(),
+                ),
+            ] {
+                let request = server
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request.url(), format!("/v0.2.0/{name}"));
+                request
+                    .respond(tiny_http::Response::from_data(body))
+                    .unwrap();
+            }
+        }
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for arch in ["x86_64", "aarch64"] {
+        let binary = dir.path().join(arch);
+        let target = release_target("linux", arch).unwrap();
+        prepare(&client, &base, "v0.2.0", target, &binary).unwrap();
+        assert_eq!(fs::read(binary).unwrap(), b"test");
+    }
+    worker.join().unwrap();
 }
 
 #[test]

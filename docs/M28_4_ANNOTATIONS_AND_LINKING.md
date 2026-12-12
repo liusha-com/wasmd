@@ -54,11 +54,11 @@ See [8 runtime tests](../crates/wasmd/tests/component_annotations.rs),
 
 ## Reproduction and acceptance
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m28-4.ps1 `
-  -PythonExecutable C:\path\to\python.exe `
-  -WasiSpecRoot D:\code\wasmd\target\wasi-0.3.1-m28 `
-  -ComponentSpecRoot D:\code\wasmd\target\component-model-d98a0c4
+```bash
+bash scripts/check-m28-4.sh \
+  --python-executable python3 \
+  --wasi-spec-root target/wasi-0.3.1-m28 \
+  --component-spec-root target/component-model-d98a0c4
 ```
 
 Gates run serially with `--locked -j 1`: official identity, targeted tests, 11-crate all-features regressions,

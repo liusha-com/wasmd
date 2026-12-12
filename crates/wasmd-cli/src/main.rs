@@ -2,10 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+mod deployment;
 mod diagnostics;
+mod instances;
 mod launch;
 mod metrics;
-mod registry;
 mod server;
 mod upgrade;
 mod volumes;
@@ -22,7 +23,7 @@ use std::{
 };
 use wasmd::{
     CanonicalValue, ComponentExecutionErrorKind, ComponentLinker, Config, DecoderConfig, Engine,
-    ErrorKind, Linker, RuntimeConfig, Trap, Value, WasiCtx, add_wasi_to_linker,
+    ErrorKind, Linker, Trap, Value, WasiCtx, add_wasi_to_linker,
 };
 use wasmd_wasi_02::{Wasi02Ctx, add_to_linker as add_wasi_02_to_linker, command_export_name};
 use wasmd_wasi_03::{
@@ -35,7 +36,6 @@ const EXIT_COMPILE: i32 = 4;
 const EXIT_LINK: i32 = 5;
 const EXIT_TRAP: i32 = 6;
 const EXIT_SPEC: i32 = 7;
-const EXIT_REGISTRY: i32 = 8;
 const WORKER_THREAD_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn cli_decoder_config() -> DecoderConfig {
@@ -45,10 +45,20 @@ pub(crate) fn cli_decoder_config() -> DecoderConfig {
     }
 }
 
+pub(crate) fn config_dir() -> Result<PathBuf, CliError> {
+    if let Some(path) = std::env::var_os("WASMD_CONFIG").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join(".wasmd"))
+        .ok_or_else(|| CliError::input("cannot locate the user configuration directory"))
+}
+
 fn main() {
-    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let json_output = arguments.iter().any(|value| value == "--json");
-    match execute_on_worker(arguments) {
+    let (arguments, json_output) = cli_arguments(std::env::args_os().skip(1));
+    match execute_on_worker(arguments, json_output) {
+        Ok(output) if output.is_empty() => {}
         Ok(output) => {
             if json_output {
                 println!("{output}");
@@ -83,11 +93,11 @@ fn main() {
     }
 }
 
-fn execute_on_worker(arguments: Vec<OsString>) -> Result<String, CliError> {
+fn execute_on_worker(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliError> {
     std::thread::Builder::new()
         .name("wasmd-worker".to_owned())
         .stack_size(WORKER_THREAD_STACK_BYTES)
-        .spawn(move || execute(arguments))
+        .spawn(move || execute(arguments, json_output))
         .map_err(|error| CliError::input(format!("cannot start runtime worker: {error}")))?
         .join()
         .map_err(|_| {
@@ -153,8 +163,70 @@ impl CliError {
     }
 }
 
-fn execute(arguments: Vec<OsString>) -> Result<String, CliError> {
-    let mut arguments = arguments.into_iter().filter(|value| value != "--json");
+// Keep option values and the guest's argument tail byte-for-byte intact.
+fn cli_arguments(mut input: impl Iterator<Item = OsString>) -> (Vec<OsString>, bool) {
+    let mut output = Vec::new();
+    let mut json = false;
+    let mut run = false;
+    let mut has_module = false;
+    while let Some(argument) = input.next() {
+        let text = argument.to_string_lossy();
+        if text == "--json" {
+            json = true;
+            continue;
+        }
+        if text == "--" || (run && has_module && !text.starts_with('-')) {
+            output.push(argument);
+            output.extend(input);
+            break;
+        }
+        if output.is_empty() {
+            has_module = looks_like_module(&text);
+            run = text == "run" || has_module;
+        } else if text.starts_with('-') {
+            let compose_flag = output.first().is_some_and(|arg| arg == "compose")
+                && (matches!(
+                    text.as_ref(),
+                    "--follow"
+                        | "--services"
+                        | "--help"
+                        | "-h"
+                        | "--all"
+                        | "-a"
+                        | "--quiet"
+                        | "-q"
+                        | "-aq"
+                        | "-qa"
+                ) || (text == "-f" && output.iter().any(|arg| arg == "logs")));
+            let volume_flag = output.first().is_some_and(|arg| arg == "volume")
+                && matches!(
+                    text.as_ref(),
+                    "--all" | "-a" | "--force" | "-f" | "--dry-run"
+                );
+            let instance_flag = output
+                .first()
+                .is_some_and(|arg| arg == "ps" || arg == "rm" || arg == "stop")
+                && !matches!(text.as_ref(), "-t" | "--timeout");
+            let takes_value = !compose_flag
+                && !instance_flag
+                && !volume_flag
+                && !launch::is_flag(&text)
+                && !matches!(text.as_ref(), "--async" | "-d" | "--detach" | "--remove");
+            output.push(argument);
+            if takes_value {
+                output.extend(input.next());
+            }
+            continue;
+        } else if run {
+            has_module = true;
+        }
+        output.push(argument);
+    }
+    (output, json)
+}
+
+fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliError> {
+    let mut arguments = arguments.into_iter();
     let command = arguments
         .next()
         .and_then(|value| value.into_string().ok())
@@ -168,11 +240,10 @@ fn execute(arguments: Vec<OsString>) -> Result<String, CliError> {
         "test-spec" => test_spec_command(&arguments),
         "test-component" => test_component_command(&arguments),
         "test-wasi" => test_wasi_command(&arguments),
-        "login" => registry::login_command(&arguments),
-        "logout" => registry::logout_command(&arguments),
-        "push" => registry::push_command(&arguments),
-        "pull" => registry::pull_command(&arguments),
-        "namespace" => registry::namespace_command(&arguments),
+        "ps" => instances::command(&arguments, json_output),
+        "stop" | "rm" => instances::manage(&command, &arguments, json_output),
+        "compose" => deployment::compose(&arguments, json_output),
+        "__supervise" => deployment::supervise(&arguments),
         "volume" => volumes::command(&arguments),
         "upgrade" => upgrade::command(&arguments),
         "help" | "--help" | "-h" => Ok(usage()),
@@ -193,6 +264,27 @@ fn looks_like_module(value: &str) -> bool {
     Path::new(value).extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("wasm") || extension.eq_ignore_ascii_case("wat")
     })
+}
+
+fn environment_entry(option: &str, value: &str) -> Result<(String, String), CliError> {
+    if matches!(option, "-e" | "--env") {
+        let (key, value) = value
+            .split_once('=')
+            .ok_or_else(|| CliError::usage("--env requires KEY=VALUE"))?;
+        return Ok((key.to_owned(), value.to_owned()));
+    }
+    let (guest, host) = value.split_once('=').unwrap_or((value, value));
+    if guest.is_empty() || host.is_empty() || host.contains('=') {
+        return Err(CliError::usage(
+            "--inherit-env requires KEY or GUEST_KEY=HOST_KEY",
+        ));
+    }
+    let inherited = std::env::var(host).map_err(|_| {
+        CliError::usage(format!(
+            "host environment variable {host} is not set or is not UTF-8"
+        ))
+    })?;
+    Ok((guest.to_owned(), inherited))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -266,55 +358,45 @@ fn write_human_output(output: &str) -> io::Result<()> {
                 )?;
             }
         }
-        Some("login") => writeln!(
-            io::stdout(),
-            "Login Succeeded: {}",
-            value["registry"].as_str().unwrap_or("registry")
-        )?,
-        Some("logout") => writeln!(
-            io::stdout(),
-            "Removed credentials for {}",
-            value["registry"].as_str().unwrap_or("registry")
-        )?,
-        Some("push") => {
-            writeln!(
-                io::stdout(),
-                "{}: Pushed",
-                value["reference"].as_str().unwrap_or("module")
-            )?;
-            writeln!(
-                io::stdout(),
-                "digest: {}",
-                value["digest"].as_str().unwrap_or("unknown")
-            )?;
-        }
-        Some("pull") => {
-            writeln!(
-                io::stdout(),
-                "{}: Pulled",
-                value["reference"].as_str().unwrap_or("module")
-            )?;
-            writeln!(
-                io::stdout(),
-                "digest: {}",
-                value["digest"].as_str().unwrap_or("unknown")
-            )?;
-            writeln!(
-                io::stdout(),
-                "image cache: {}",
-                value["output"].as_str().unwrap_or("unknown")
-            )?;
-        }
-        Some("namespace") => {
-            if value["action"].as_str() == Some("create") {
+        Some("up") => {
+            let file = value["file"].as_str().unwrap_or("wasmd.yaml");
+            if value["detached"].as_bool() == Some(true) {
                 writeln!(
                     io::stdout(),
-                    "Created namespace {}",
-                    value["namespace"].as_str().unwrap_or("namespace")
+                    "Started deployment from {file} in the background"
                 )?;
             } else {
-                serde_json::to_writer_pretty(io::stdout(), &value).map_err(io::Error::other)?;
-                writeln!(io::stdout())?;
+                writeln!(io::stdout(), "Deployment from {file} finished")?;
+            }
+        }
+        Some(command @ ("down" | "volume prune" | "volume rm")) => {
+            if command == "down" {
+                writeln!(
+                    io::stdout(),
+                    "Stopped deployment from {}",
+                    value["file"].as_str().unwrap_or("wasmd.yaml")
+                )?;
+            } else if value["cancelled"] == true {
+                writeln!(io::stdout(), "Cancelled. No volumes removed.")?;
+            } else if value["candidate_volumes"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+                && value["removed_volumes"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            {
+                writeln!(io::stdout(), "No unused volumes matched.")?;
+            }
+            for (field, action) in [
+                ("candidate_volumes", "Would remove volume"),
+                ("removed_volumes", "Removed volume"),
+                ("in_use_volumes", "Retained volume in use"),
+            ] {
+                if let Some(names) = value[field].as_array() {
+                    for name in names.iter().filter_map(serde_json::Value::as_str) {
+                        writeln!(io::stdout(), "{action} {name}")?;
+                    }
+                }
             }
         }
         _ => writeln!(io::stdout(), "{output}")?,
@@ -937,140 +1019,75 @@ fn bind_command(arguments: &[OsString]) -> Result<String, CliError> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn run_command(arguments: &[OsString]) -> Result<String, CliError> {
-    run_command_inner(arguments)
-}
-
-#[allow(clippy::too_many_lines)]
-fn run_command_inner(arguments: &[OsString]) -> Result<String, CliError> {
-    let Some(path) = arguments.first() else {
-        return Err(CliError::usage(
-            "usage: wasmd run <module> [OPTIONS] [-- PROGRAM_ARGS...]",
-        ));
-    };
-    let path = PathBuf::from(path);
-    let mut invoke = None;
+fn run_command(options: launch::Options) -> Result<String, CliError> {
+    let runtime = options.runtime(false);
+    let launch::Options {
+        module: path,
+        arguments: wasi_arguments,
+        environment: wasi_environment,
+        mounts: mut preopens,
+        fuel,
+        timeout_ms,
+        invoke,
+        extra: arguments,
+        ..
+    } = options;
     let mut values = Vec::new();
-    let mut fuel = None;
-    let mut wasi = false;
+    let mut wasi =
+        !wasi_arguments.is_empty() || !wasi_environment.is_empty() || !preopens.is_empty();
     let mut wasi_preview1_requested = false;
     let mut wasi_02 = false;
     let mut wasi_03 = false;
-    let mut wasi_arguments = Vec::new();
-    let mut wasi_environment = Vec::new();
-    let mut preopens = Vec::new();
+    let volume_count = preopens.len();
+    let mut volume_leases = Vec::new();
     let mut deterministic = None;
-    let mut timeout_ms = None;
     let mut diagnostics = diagnostics::Options::default();
     let mut metrics_options = metrics::Options::default();
-    let mut runtime = RuntimeConfig::default();
-    let mut index = 1;
+    let mut index = 0;
     while index < arguments.len() {
-        if metrics_options.parse(arguments, &mut index)? {
-            continue;
-        }
-        if diagnostics.parse(arguments, &mut index)? {
+        if metrics_options.parse(&arguments, &mut index)?
+            || diagnostics.parse(&arguments, &mut index)?
+        {
             continue;
         }
         let option = arguments[index].to_string_lossy();
-        if option == "--wasi" {
-            wasi = true;
-            wasi_preview1_requested = true;
-            index += 1;
-            continue;
-        }
-        if option == "--wasi-02" {
-            wasi_02 = true;
-            index += 1;
-            continue;
-        }
-        if option == "--wasi-03" {
-            wasi_03 = true;
-            index += 1;
-            continue;
-        }
-        if option == "--" {
-            wasi = true;
-            wasi_arguments.extend(
-                arguments[index + 1..]
-                    .iter()
-                    .map(|value| value.to_string_lossy().into_owned()),
-            );
-            break;
-        }
-        if !option.starts_with('-') {
-            wasi = true;
-            wasi_arguments.extend(
-                arguments[index..]
-                    .iter()
-                    .map(|value| value.to_string_lossy().into_owned()),
-            );
-            break;
-        }
-        let value = arguments
-            .get(index + 1)
-            .ok_or_else(|| CliError::usage(format!("missing value for {option}")))?;
+        index += 1;
         match option.as_ref() {
-            "--invoke" => invoke = Some(value.to_string_lossy().into_owned()),
-            "--arg" => values.push(value.to_string_lossy().into_owned()),
-            "--fuel" => {
-                fuel = Some(
-                    value
-                        .to_string_lossy()
-                        .parse::<u64>()
-                        .map_err(|_| CliError::usage("fuel must be an unsigned integer"))?,
-                );
-            }
-            "--wasi-arg" => {
+            "--wasi" => {
                 wasi = true;
-                wasi_arguments.push(value.to_string_lossy().into_owned());
+                wasi_preview1_requested = true;
             }
-            "--env" => {
-                wasi = true;
-                wasi_environment.push(value.to_string_lossy().into_owned());
+            "--wasi-02" => wasi_02 = true,
+            "--wasi-03" => wasi_03 = true,
+            "--arg" | "--dir" | "--deterministic" => {
+                let value = arguments[index].to_string_lossy();
+                index += 1;
+                match option.as_ref() {
+                    "--arg" => values.push(value.into_owned()),
+                    "--dir" => {
+                        wasi = true;
+                        let mount = parse_preopen(&value)?;
+                        volume_leases.extend(volumes::bind_lease(&mount.1)?);
+                        preopens.push(mount);
+                    }
+                    _ => {
+                        wasi = true;
+                        deterministic = Some(parse_deterministic(&value)?);
+                    }
+                }
             }
-            "--dir" => {
-                wasi = true;
-                preopens.push(parse_preopen(&value.to_string_lossy())?);
-            }
-            "-v" | "--volume" => {
-                wasi = true;
-                let mount = volumes::parse(&value.to_string_lossy())?;
-                volumes::create(std::slice::from_ref(&mount))?;
-                preopens.push(mount);
-            }
-            "--deterministic" => {
-                wasi = true;
-                deterministic = Some(parse_deterministic(&value.to_string_lossy())?);
-            }
-            "--timeout-ms" => {
-                timeout_ms = Some(parse_positive_u64("timeout-ms", &value.to_string_lossy())?);
-            }
-            "--max-memory-pages" => {
-                runtime.max_memory_pages =
-                    parse_positive_u32("max-memory-pages", &value.to_string_lossy())?;
-            }
-            "--max-table-elements" => {
-                runtime.max_table_elements =
-                    parse_positive_u32("max-table-elements", &value.to_string_lossy())?;
-            }
-            "--max-call-depth" => {
-                runtime.max_call_depth =
-                    parse_positive_u32("max-call-depth", &value.to_string_lossy())?;
-            }
-            "--max-value-stack" => {
-                runtime.max_value_stack =
-                    parse_positive_usize("max-value-stack", &value.to_string_lossy())?;
-            }
-            "--max-gc-objects" => {
-                runtime.max_gc_objects =
-                    parse_positive_usize("max-gc-objects", &value.to_string_lossy())?;
+            _ if server::is_service_option(&option) => {
+                return Err(CliError::usage(format!(
+                    "{option} requires an HTTP component or -p for a Core HTTP service"
+                )));
             }
             _ => return Err(CliError::usage(format!("unknown run option {option:?}"))),
         }
-        index += 2;
     }
     diagnostics.validate()?;
+    if volume_count > 0 {
+        volume_leases.extend(volumes::create(&preopens[..volume_count], false)?);
+    }
     let metrics_session = metrics_options.start()?;
     let result = (|| {
         let engine = Engine::new(
@@ -1123,13 +1140,13 @@ fn run_command_inner(arguments: &[OsString]) -> Result<String, CliError> {
                     .capture_stderr()
                     .wall_clock()
                     .monotonic_clock();
+                if deployment::is_child() {
+                    builder = deployment::network::apply_routes(builder.inherit_output())?;
+                }
                 for argument in &wasi_arguments {
                     builder = builder.argument(argument);
                 }
-                for entry in &wasi_environment {
-                    let (key, value) = entry
-                        .split_once('=')
-                        .ok_or_else(|| CliError::usage("--env requires KEY=VALUE"))?;
+                for (key, value) in &wasi_environment {
                     builder = builder.environment(key, value);
                 }
                 for (guest, host) in &preopens {
@@ -1146,6 +1163,7 @@ fn run_command_inner(arguments: &[OsString]) -> Result<String, CliError> {
             } else {
                 None
             };
+            let _instance = instances::track(&path, None, None);
             return run_component(
                 &engine,
                 &component,
@@ -1185,14 +1203,14 @@ fn run_command_inner(arguments: &[OsString]) -> Result<String, CliError> {
         let mut linker = Linker::new();
         let wasi_context = if wasi {
             let mut builder = WasiCtx::builder().arg(path.to_string_lossy().as_bytes());
+            if deployment::is_child() {
+                builder = builder.inherit_output();
+            }
             for argument in wasi_arguments {
                 builder = builder.arg(argument);
             }
-            for entry in wasi_environment {
-                let (key, value) = entry
-                    .split_once('=')
-                    .ok_or_else(|| CliError::usage("--env requires KEY=VALUE"))?;
-                builder = builder.env(key, value);
+            for (key, value) in wasi_environment {
+                builder = builder.env(&key, &value);
             }
             for (guest, host) in preopens {
                 builder = builder.preopened_dir(host, guest);
@@ -1210,6 +1228,7 @@ fn run_command_inner(arguments: &[OsString]) -> Result<String, CliError> {
         } else {
             None
         };
+        let _instance = instances::track(&path, None, None);
         let instance = engine
             .instantiate(&module, &linker, &mut store)
             .map_err(|error| {
@@ -1224,6 +1243,7 @@ fn run_command_inner(arguments: &[OsString]) -> Result<String, CliError> {
                     &store,
                 )
             })?;
+        deployment::processes::service_ready(None).map_err(CliError::input)?;
         let timeout = timeout_ms.map(|milliseconds| {
             store.set_epoch_deadline(1);
             let (completed, receiver) = mpsc::channel();
@@ -1345,6 +1365,7 @@ fn run_component(
                 .map_err(|error| component_execution_error(&error))?;
         }
     }
+    deployment::processes::service_ready(None).map_err(CliError::input)?;
     let timeout = timeout_ms.map(|milliseconds| {
         store.set_epoch_deadline(1);
         let (completed, receiver) = mpsc::channel();
@@ -1944,84 +1965,27 @@ fn usage() -> String {
     concat!(
         "Wasmd WebAssembly runtime\n\nUsage:\n",
         "  wasmd <module.wasm|module.wat> [OPTIONS] [-- PROGRAM_ARGS...]\n",
-        "  wasmd run [OPTIONS] <module|namespace/package[:version]> [OPTIONS] [-- PROGRAM_ARGS...]\n",
-        "  wasmd volume create <NAME> | inspect <NAME> | ls\n",
+        "  wasmd run [OPTIONS] <module> [OPTIONS] [-- PROGRAM_ARGS...]\n",
+        "  wasmd ps [-a|--all] [-q|--quiet] [--json] (all projects and standalone runs)\n",
+        "  wasmd stop [-t|--timeout SECONDS] TARGET [TARGET...]\n",
+        "  wasmd rm [-f|--force] TARGET [TARGET...]\n",
+        "  wasmd compose [-f FILE] [up [-d] | down [--remove] | ps [-a|--all] [-q|--quiet] [--json] | logs [-f] [SERVICE...] | config] (default: wasmd.yaml)\n",
+        "  wasmd volume create <NAME> | inspect <NAME> | ls | rm NAME [NAME...]\n",
+        "  wasmd volume prune [--dry-run] [-a|--all] [-f|--force]\n",
         "  wasmd validate <module-component-or-wit> [--json]\n",
         "  wasmd inspect <module-component-or-wit> [--json]\n",
         "  wasmd bind <component> <wit-package> --world <WORLD> [--json]\n",
         "  wasmd upgrade [--json]\n",
-        "  wasmd login [REGISTRY] [--token-stdin]\n",
-        "  wasmd logout [REGISTRY]\n",
-        "  wasmd namespace create <NAME> [--description TEXT] [--registry URL]\n",
-        "  wasmd namespace inspect <NAME> [--registry URL]\n",
-        "  wasmd push <module.wasm> <namespace/package:version> [OPTIONS]\n",
-        "  wasmd pull <namespace/package[:version]> [OPTIONS]\n",
         "  wasmd test-spec <core-test-root> [--report PATH] [--json]\n",
         "  wasmd test-component <test-root> --revision COMMIT [--async] [--filter PATTERN] [--report PATH] [--json]\n",
         "  wasmd test-wasi <wasi-testsuite-root> --revision COMMIT [--report PATH] [--json]\n\n",
-        "HTTP run options (automatically detected for HTTP components):\n",
-        "  -p, --publish [IP:]HOST:GUEST  Publish TCP handler (default: 0.0.0.0:8080)\n",
-        "  -v, --volume NAME:/path    Persistent named volume (repeatable; HOST_PATH also accepted)\n",
-        "                            HTTP services get a persistent /data volume by default\n",
-        "  --env KEY=VALUE            Explicit guest environment capability\n",
-        "  --inherit-env KEY          Grant one value from the host environment\n",
-        "  --max-body-bytes N         Maximum HTTP request/response body\n",
-        "  --max-header-bytes N       Maximum aggregate HTTP header bytes\n",
-        "  --fuel N                   Per-request instruction fuel limit\n",
-        "  --timeout-ms N             Guest initialization/handler deadline (not HTTP I/O)\n",
-        "  --allow-http AUTHORITY     Grant outgoing HTTP to one authority (repeatable)\n",
-        "  --lifecycle MODE           fresh (default), pool, or snapshot (pool fallback)\n",
-        "  --workers N                Concurrent request workers, 1..256 (default: 1)\n",
-        "  --queue-capacity N         Pending request capacity (default: 16); full = 503\n",
-        "  --pool-max-instances N     Live Core reservations, including Component internals (128)\n",
-        "  --pool-max-bytes N         Aggregate defined memory/table growth capacity (1 GiB)\n",
-        "  --pool-idle-memory-bytes N Scrubbed idle linear-memory capacity (64 MiB)\n",
-        "  --snapshot-max-bytes N     Aggregate logical image payload (64 MiB)\n",
-        "  --snapshot-max-entries N   Cached module identities, including fallbacks (128)\n",
-        "  --lifecycle-metrics on|off Per-completed-request JSON counters to stderr (off)\n\n",
-        "Registry options:\n",
-        "  --registry URL             Select a registry (default: https://hub.wasmd.com)\n",
-        "  --token-stdin              Read login token from standard input\n",
-        "                             Pull stores images in WASMD_CONFIG/images (default: ~/.wasmd/images)\n",
-        "  --artifact NAME            Artifact name (default: module or first Wasm artifact)\n",
-        "  --readme PATH              Push overview from this UTF-8 Markdown file (default: repository README.md)\n",
-        "  --no-readme                Push without changing the package overview\n",
-        "  --force                    Re-download an already cached image\n",
-        "  --description TEXT         Namespace/package description\n",
-        "  --license SPDX             SPDX license expression for push\n",
-        "  --repository URL           Source repository URL for push\n\n",
-        "Run options:\n",
-        "  --invoke NAME              Invoke an export (default: wasi:cli/run or _start)\n",
-        "  --arg TYPE:VALUE           Core or scalar/string component argument\n",
-        "  --fuel N                   Instruction fuel limit\n",
-        "  --timeout-ms N             Wall-clock execution deadline\n",
-        "  --max-memory-pages N       Per-memory page limit\n",
-        "  --max-table-elements N     Per-table element limit\n",
-        "  --max-call-depth N         Wasm call depth limit\n",
-        "  --max-value-stack N        Operand stack value limit\n",
-        "  --max-gc-objects N         Live GC object limit\n",
-        "  --backtrace                Core failure trace (numeric coordinates by default)\n",
-        "  --metrics PATH             Write a new bounded run snapshot JSON (never overwrite)\n",
-        "  --metrics-events N         Lifetime event budget, 0..10000000 (default: 100000)\n",
-        "  --debug-names              Opt in to untrusted function/source labels\n",
-        "  --backtrace-frames N       Retained inner frames, 0..1024 (default: 128)\n",
-        "  --diagnostic-bytes N       Diagnostic JSON bytes, 512..1048576 (default: 65536)\n",
-        "  --coredump PATH            Create a redacted partial Wasm dump; never overwrite\n",
-        "  --coredump-bytes N         Dump byte ceiling, 0..16777216 (default: 65536)\n",
-        "  --wasi                     Enable WASI explicitly (auto-detected for WASI modules)\n",
-        "  --wasi-02                  Link stable WASI 0.2 component imports\n",
-        "  --wasi-03                  Link WASI 0.3.0 / 0.3.1 host-profile imports\n",
-        "  --env KEY=VALUE            Grant one environment variable\n",
-        "  --dir GUEST=HOST           Preopen one host directory\n",
-        "  --deterministic SEED:CLOCK Deterministic random and clock sources\n",
-        "  --json                     Emit the stable machine-readable envelope",
+        "Use 'wasmd run --help' for run options or 'wasmd run --help-all' for advanced settings.",
     )
     .into()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::execute;
     use std::{ffi::OsString, fs};
 
     #[test]
@@ -2035,6 +1999,7 @@ mod tests {
         )
         .unwrap();
         let args = |values: &[&str]| values.iter().map(OsString::from).collect();
+        let execute = |arguments| super::execute(arguments, false);
         assert!(
             execute(args(&["validate", wat.to_str().unwrap()]))
                 .unwrap()

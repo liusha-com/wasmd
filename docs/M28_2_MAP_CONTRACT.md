@@ -56,11 +56,11 @@ The existing duplicate-key preservation probe remains an M28.1 regression; no so
 
 ## Reproduction and acceptance
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m28-2.ps1 `
-  -PythonExecutable C:\path\to\python.exe `
-  -WasiSpecRoot D:\code\wasmd\target\wasi-0.3.1-m28 `
-  -ComponentSpecRoot D:\code\wasmd\target\component-model-d98a0c4
+```bash
+bash scripts/check-m28-2.sh \
+  --python-executable python3 \
+  --wasi-spec-root target/wasi-0.3.1-m28 \
+  --component-spec-root target/component-model-d98a0c4
 ```
 
 Gates use independent GUID output directories and serial Windows `--locked -j 1`. They first verify clean

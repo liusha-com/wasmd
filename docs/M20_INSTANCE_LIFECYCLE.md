@@ -110,7 +110,7 @@ The benchmark JSON now includes `preinstantiation`: 64 imported host functions, 
 prelink cost, ordinary instantiation cost and reused-plan instantiation cost. Both paths allocate
 a fresh Store and fresh memory and include destruction. Compiling WAT and creating the Linker are
 outside these measurements; no host I/O or OS process startup is measured. Existing benchmark
-fields remain unchanged. `scripts/benchmark.ps1` also displays the new fields.
+fields remain unchanged. `scripts/benchmark.sh` also displays the new fields.
 
 The existing native CI matrix includes the pre-instantiation tests in release mode. Remote CI
 remains unexecuted until a separately authorized submission; no platform pass is inferred from
@@ -536,8 +536,8 @@ order. Timer latency excludes application queue wait; use the external HTTP benc
 end-to-end latency. Queue-level rejections do not enter the guest lifecycle log.
 
 ```powershell
-.\target\release\wasmd.exe serve D:\code\registry\artifacts\registry.wasm `
-  --listen 127.0.0.1:8080 --data D:\code\registry\data\wasm `
+.\target\release\wasmd.exe run .\private\service.wasm `
+  -p 127.0.0.1:8080:8080 -v service-data:/data `
   --fuel 2000000000 --timeout-ms 180000 `
   --lifecycle snapshot --workers 4 --queue-capacity 32 `
   --pool-max-instances 128 --pool-max-bytes 2147483648 `
@@ -545,9 +545,8 @@ end-to-end latency. Queue-level rejections do not enter the guest lifecycle log.
   --lifecycle-metrics on
 ```
 
-Add the existing explicit `--inherit-env WASMD_REGISTRY_ADMIN_TOKEN` capability only when
-needed; no secret is automatically inherited. Runtime concurrency does not make guest persistent
-storage operations transactional: use one worker unless the application supports concurrent writers.
+Use `--inherit-env SERVICE_TOKEN` when the service needs that host variable.
+Use one worker for persistent storage unless the application supports concurrent writers.
 An imported Rust/WASI module may entirely fall back even in snapshot mode; counters report reality.
 
 ### Budget and transport boundaries
@@ -566,22 +565,22 @@ patch rationale and deterministic regression are in `vendor/tiny_http/WASMD_PATC
 
 ### Reproducible local acceptance
 
-```powershell
+```bash
 cargo test --locked -j 1 -p wasmd --all-features --test lifecycle
 cargo test --locked -j 1 -p wasmd --no-default-features --test lifecycle
 cargo test --locked -j 1 -p wasmd-cli --test serve_lifecycle
 cargo test --locked -j 1 --workspace --all-features
 cargo clippy --locked -j 1 --workspace --all-features --all-targets -- -D warnings
-rustc --edition 2018 --test vendor/tiny_http/src/util/task_pool.rs -o target/m20-5-task-pool-tests.exe
-.\target\m20-5-task-pool-tests.exe
+rustc --edition 2018 --test vendor/tiny_http/src/util/task_pool.rs -o target/m20-5-task-pool-tests
+.\target/m20-5-task-pool-tests
 cargo run --release --locked -j 1 -p wasmd-bench --bin wasmd-lifecycle-bench -- target/m20-5-lifecycle.json 200
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\benchmark-serve.ps1 -Module D:\code\registry\artifacts\registry.wasm -BuildLabel release
+bash scripts/benchmark-serve.sh --module ./api.wasm --build-label release
 ```
 
 The Core benchmark reports compile time separately, first request cold time, warm per-request
 p50/p95/p99, initialization/invocation distributions, throughput, live/idle/image accounting, and
 1/4/8-worker read-only versus first-write COW workloads. This is not a full application throughput
-claim. `benchmark-serve.ps1` runs genuine HTTP GETs in isolated temporary data directories under
+claim. `benchmark-serve.sh` runs genuine HTTP GETs in isolated temporary data directories under
 `target`, requires identical successful response hashes across policies, and reports cold/warm/
 tail latency for concurrent closed-loop batches. Logs/data are retained for review. Neither tool
 claims OS RSS, open-loop saturation or a universal speedup; timings depend on hardware/build/load.
@@ -591,7 +590,7 @@ gates on Linux/Windows/macOS and x86_64/ARM64. **No remote CI, commit or push is
 Cross-platform release acceptance remains open. The CLI now explicitly depends on the maintained
 `wasmd-tiny-http = 0.12.0-wasmd.1` package (local alias `tiny_http`), rather than a root Cargo
 `[patch]`. Exact package identity survives Cargo packaging, preventing silent fallback to the
-unpatched upstream crate. `scripts/check-http-transport.ps1` validates identity, package inventory,
+unpatched upstream crate. `scripts/check-http-transport.sh` validates identity, package inventory,
 license inclusion and the scheduling regression. The fork must be published by an authorized
 maintainer before a crates.io CLI release; no name reservation, publication or downstream install
 is claimed. Source and binary-archive builds do not require that publication.
@@ -669,11 +668,11 @@ also passes (`target/m20-5-final-clippy.log`), as do formatting and patch whites
 
 The final-source release benchmark also builds and runs under the standard profile:
 
-```powershell
+```bash
 cargo run --release --locked -j 1 -p wasmd-bench --bin wasmd-lifecycle-bench -- target/m20-5-lifecycle-release.json 200
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/benchmark-serve.ps1 `
-  -Module D:\code\registry\artifacts\registry.wasm `
-  -Report D:\code\wasmd\target\m20-5-http-release.json -BuildLabel release
+bash scripts/benchmark-serve.sh \
+  --module ./api.wasm \
+  --report target/m20-5-http-release.json --build-label release
 ```
 
 Retained optimized measurements (Windows x86_64, Rust 1.85.1):

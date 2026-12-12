@@ -1,0 +1,108 @@
+//! Deploy local and GitHub Release Wasm artifacts from a project manifest.
+mod compose;
+mod manifest;
+pub(crate) mod network;
+pub(crate) mod processes;
+mod source;
+mod storage;
+
+pub(crate) use compose::compose;
+pub(crate) use processes::is_child;
+
+use crate::CliError;
+use std::{ffi::OsString, path::PathBuf};
+
+pub(crate) const DIRECTORY: &str = "_WASMD_COMPOSE_DIRECTORY";
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Up,
+    Down,
+    Ps,
+    FileOnly,
+}
+
+struct Options {
+    file: PathBuf,
+    detach: bool,
+    remove: bool,
+    ps: crate::instances::PsOptions,
+}
+
+impl Options {
+    fn parse(arguments: &[OsString], mode: Mode) -> Result<Self, CliError> {
+        let mut arguments = arguments.iter();
+        let mut file = None;
+        let mut detach = false;
+        let mut remove = false;
+        let mut ps = crate::instances::PsOptions::default();
+        while let Some(arg) = arguments.next() {
+            match arg.to_str() {
+                Some("-d" | "--detach") if matches!(mode, Mode::Up) && !detach => detach = true,
+                Some("--remove") if matches!(mode, Mode::Down) && !remove => remove = true,
+
+                Some("-f" | "--file") if file.is_none() => {
+                    file = Some(PathBuf::from(arguments.next().ok_or_else(|| {
+                        CliError::usage("--file requires a path to a deployment manifest")
+                    })?));
+                }
+                _ if matches!(mode, Mode::Ps) => ps.flag(arg)?,
+                _ => {
+                    return Err(CliError::usage(format!(
+                        "unexpected deployment option {arg:?}"
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            file: file.unwrap_or_else(|| PathBuf::from("wasmd.yaml")),
+            detach,
+            remove,
+            ps,
+        })
+    }
+
+    fn manifest(&self) -> Result<PathBuf, CliError> {
+        self.file
+            .canonicalize()
+            .map_err(|err| CliError::input(format!("{}: {err}", self.file.display())))
+    }
+}
+
+fn up(arguments: &[OsString], json_output: bool) -> Result<String, CliError> {
+    let options = Options::parse(arguments, Mode::Up)?;
+    let path = options.manifest()?;
+    if options.detach {
+        processes::detach(&path).map_err(CliError::input)?;
+    } else {
+        let manifest = path.clone();
+        processes::up(
+            &path,
+            move || manifest::commands(&manifest).map_err(|err| err.message),
+            json_output,
+        )
+        .map_err(CliError::input)?;
+    }
+    Ok(serde_json::json!({"command": "up", "file": path, "detached": options.detach}).to_string())
+}
+
+pub(crate) fn supervise(arguments: &[OsString]) -> Result<String, CliError> {
+    let path = Options::parse(arguments, Mode::FileOnly)?.manifest()?;
+    let manifest = path.clone();
+    processes::supervise(&path, move || {
+        manifest::commands(&manifest).map_err(|err| err.message)
+    })
+    .map_err(CliError::input)?;
+    Ok(String::new())
+}
+
+fn down(arguments: &[OsString]) -> Result<String, CliError> {
+    let options = Options::parse(arguments, Mode::Down)?;
+    let cleanup = processes::down(&options.file, options.remove).map_err(CliError::input)?;
+    let mut result = serde_json::json!({"command": "down", "file": options.file});
+    if options.remove {
+        result["removed_volumes"] = serde_json::json!(cleanup.removed);
+        result["in_use_volumes"] = serde_json::json!(cleanup.in_use);
+    }
+    Ok(result.to_string())
+}

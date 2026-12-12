@@ -15,8 +15,8 @@ Added Rust layout tests, C11/C++17 static assertions, and Windows/Unix dynamic/s
 Environment: x86_64-pc-windows-msvc, Rust 1.85.1, VS 2022 MSVC x64.
 Reproduction (serial Cargo `--locked -j 1`):
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-3.ps1
+```bash
+bash scripts/check-m25-3.sh
 ```
 
 | Check | Measured result |

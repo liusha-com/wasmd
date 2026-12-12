@@ -1,0 +1,209 @@
+//! Public Compose entry points, configuration validation and log streaming.
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn compose(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wasmd"));
+    command
+        .current_dir(dir)
+        .env("WASMD_CONFIG", dir.join("home"))
+        .arg("compose")
+        .args(args);
+    command
+}
+
+fn success(output: &Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+#[test]
+fn config_validates_the_graph_without_downloading_or_starting_services() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    fs::write(dir.join(".env"), "WASMD_DEMO_PORT=8200\n").unwrap();
+    fs::write(dir.join("service.env"), "TOKEN=keep-private\n").unwrap();
+    fs::write(
+        dir.join("demo.yaml"),
+        r"
+name: shop
+services:
+  front:
+    source: https://github.com/acme/project/releases/download/v1/front.wasm
+    ports: ['127.0.0.1:${WASMD_DEMO_PORT}:8080']
+    environment: ['URL=http://payments:8081']
+    env_file: service.env
+    networks: [edge, data]
+    depends_on: [api]
+  api:
+    source: ./private/api.wasm
+    expose: [8081]
+    volumes: ['db:/data']
+    networks:
+      data:
+        aliases: [payments]
+volumes:
+  db:
+networks:
+  edge:
+  data:
+    internal: true
+",
+    )
+    .unwrap();
+    let config = success(
+        &compose(dir, &["-f", "demo.yaml", "config", "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!config.contains("keep-private"));
+    let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    let services = &config["config"]["services"];
+    assert_eq!(services["api"]["volumes"][0], "shop_db:/data");
+    assert_eq!(services["front"]["ports"][0], "127.0.0.1:8200:8080");
+    assert_eq!(
+        services["api"]["networks"]["data"]["aliases"][0],
+        "payments"
+    );
+    let names = success(
+        &compose(dir, &["-f", "demo.yaml", "config", "--services"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(names.lines().collect::<Vec<_>>(), ["api", "front"]);
+    assert!(!dir.join("home").exists());
+}
+
+#[test]
+fn invalid_dependencies_or_networks_fail_before_launch() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    for (yaml, error) in [
+        (
+            "a: {source: a.wasm, depends_on: [b]}\n  b: {source: b.wasm, depends_on: [a]}",
+            "cycle",
+        ),
+        ("a: {source: a.wasm, depends_on: [b]}", "undefined service"),
+        (
+            "a: {source: a.wasm, networks: [absent]}",
+            "undefined network",
+        ),
+        (
+            "a: {source: a.wasm, network_mode: none, ports: ['8000:80']}",
+            "network_mode",
+        ),
+        (
+            "a: {source: a.wasm, networks: [private], allow_http: [localhost]}",
+            "internal",
+        ),
+        (
+            "a: {source: a.wasm, expose: [80], ports: ['8000:81']}",
+            "guest port",
+        ),
+        (
+            "a: {source: a.wasm, networks: {private: {aliases: [b]}}}\n  b: {source: b.wasm, networks: [private]}",
+            "ambiguous",
+        ),
+    ] {
+        fs::write(
+            dir.join("wasmd.yaml"),
+            format!("networks:\n  private: {{internal: true}}\nservices:\n  {yaml}\n"),
+        )
+        .unwrap();
+        let output = compose(dir, &["config"]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(error),
+            "{yaml}: {stderr}"
+        );
+    }
+}
+
+struct Stop<'a>(&'a Path);
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        let _ = compose(self.0, &["down"]).output();
+    }
+}
+
+#[test]
+fn compose_foreground_and_detached_logs_use_the_same_project() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let manifest = dir.join("wasmd.yaml");
+    fs::write(
+        dir.join("hello.wasm"),
+        include_bytes!("../../../examples/hello.wasm"),
+    )
+    .unwrap();
+    fs::write(
+        &manifest,
+        "services:\n  task:\n    source: hello.wasm\n    allow_http: [example.com:443]\n",
+    )
+    .unwrap();
+    let message = "task | Hello, world from Rust on Wasmd!";
+    for args in [&[][..], &["up"][..]] {
+        let text = success(&compose(dir, args).output().unwrap());
+        assert!(text.contains(message), "{text}");
+    }
+    let lines = success(
+        &compose(dir, &["logs", "--tail", "1", "task"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(lines.trim(), message);
+    fs::write(&manifest, "services:\n  task:\n    source: hello.wasm\n  server:\n    source: hello.wasm\n    expose: [9000]\n").unwrap();
+    let _stop = Stop(dir);
+    let up = success(&compose(dir, &["up", "-d", "--json"]).output().unwrap());
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&up).unwrap()["detached"],
+        true
+    );
+    let capture = dir.join("log.out");
+    let mut follower = compose(dir, &["logs", "-f", "server", "--json"])
+        .stdout(fs::File::create(&capture).unwrap())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !fs::read_to_string(&capture)
+        .unwrap()
+        .contains("Wasmd serving")
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "logs -f did not stream"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(follower.try_wait().unwrap().is_none());
+    let output = fs::read_to_string(capture).unwrap();
+    assert!(!output.contains("Hello, world"));
+    let first: serde_json::Value = serde_json::from_str(output.lines().next().unwrap()).unwrap();
+    assert_eq!(first["service"], "server");
+    success(&compose(dir, &["down"]).output().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while follower.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = follower.kill();
+            panic!("logs -f remained attached after down");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(follower.wait().unwrap().success());
+    assert!(
+        !compose(dir, &["logs", "unknown"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

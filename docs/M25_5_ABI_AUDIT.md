@@ -38,7 +38,7 @@ These groups contain exactly 18 entry points. Runtime/FFI execution is unchanged
 2. Windows/Linux C11/C++17 shared/static consumers and actual exports; Python prototype/layout checks. macOS remains untested, without automatic extension to all 64-bit platforms.
 3. `tests/lifecycle.rs`: 4 independent OS threads × 128 replays, error callbacks and release orders; repeated compile failures preserve all 256 slots, restored after release.
 4. `fuzz-c-api.sh`: isolated snapshots, independent fuzz lock, real libFuzzer + ASan, input-selected interpreter/Cranelift, valid owned buffers rather than dangling-pointer negatives.
-5. `benchmark-c-api.ps1`: real dynamically linked Release C consumer, complete-cell validation, bad-report rejection. ABI version is only a harness-floor reference, never subtracted to claim pure FFI cost.
+5. `benchmark-c-api.sh`: real dynamically linked Release C consumer, complete-cell validation, bad-report rejection. ABI version is only a harness-floor reference, never subtracted to claim pure FFI cost.
 
 Sanitizers dynamically discover defects; they are not formal proofs. Cranelift guest machine code does not automatically receive Rust ASan instrumentation. Fuzz inputs choose backends without guaranteed proportions. Extended multi-seed/platform campaigns must separately retain duration, executions, failures/timeouts/limits, corpora, and locks. See [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz/tutorial.html) and [LLVM libFuzzer options](https://llvm.org/docs/LibFuzzer.html).
 

@@ -114,9 +114,9 @@ disjoint measurements. None is a stable wall-clock acceptance threshold.
 
 Run [the example](../crates/wasmd/examples/gc_steps.rs):
 
-```powershell
+```bash
 cargo run --locked -j 1 -p wasmd --no-default-features --example gc_steps
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m22-3.ps1
+bash scripts/check-m22-3.sh
 ```
 
 The example creates five self-cycles, processes batches of 2/2/1, explicitly releases each

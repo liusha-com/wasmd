@@ -54,8 +54,8 @@ Prints two windows, each `calls=1 suppressed=1`, while both guest calls return 4
 
 ## Reproducible gates and evidence
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m24-5.ps1
+```bash
+bash scripts/check-m24-5.sh
 ```
 
 Serial `cargo --locked -j 1`: workspace/minimal configurations, separate export features, strict Clippy, formatting, docs, real Rust DWARF, 20 observer/GC/pool/CLI rounds, dual-backend suites, window examples, release costs, and checker negatives. Logs: `target/m24-5-acceptance/` and `target/m24-5-performance/`. Specification runners disable observers; targeted tests cover enabled observation, not full observer-on specifications.

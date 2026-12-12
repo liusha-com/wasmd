@@ -148,9 +148,9 @@ assert!(stats.max_pause >= stats.last_pause);
 array, oversized-array rejection and lifetime refund. Run the local acceptance script
 from the repository root using Windows PowerShell 5.1:
 
-```powershell
+```bash
 cargo run --locked -j 1 -p wasmd --no-default-features --example gc_telemetry
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m22-1.ps1
+bash scripts/check-m22-1.sh
 ```
 
 The script runs serial locked workspace and interpreter-only tests, both strict Clippy
@@ -163,7 +163,7 @@ or resets specifications, submits code or starts remote CI.
 ### M22.1 local acceptance (historical checkpoint)
 
 **M22.1 completed locally on Windows x86_64, Rust 1.85.1, on 2026-09-05.** The final
-`scripts/check-m22-1.ps1` run exited successfully with all gates enabled:
+M22.1 run exited successfully with all gates enabled:
 
 | Gate | Final result |
 |---|---|
@@ -241,7 +241,7 @@ conservative boundaries and the M22.3 acceptance requirements.
 
 ### Final local acceptance
 
-The complete `scripts/check-m22-2.ps1` gate exited successfully with final production and
+The complete M22.2 gate exited successfully with final production and
 test source. Its shared helper retains the original M22.1 defaults and writes M22.2 results
 to a separate directory.
 
@@ -269,8 +269,8 @@ logs, `gc-stress-{1..20}.log`, `roots-stress-{1..20}.log`, `graph-stress-{1..20}
 remain unchanged. No fixture rewriting/skipping, dependency/lockfile change, default feature
 change, metering/cache-version change, registry edit, commit/push or remote CI was performed.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-m22-2.ps1
+```bash
+bash scripts/check-m22-2.sh
 ```
 
 ### Decision and remaining scope
@@ -306,13 +306,13 @@ cleanup, 128-object foreign Arc cascades, and 256 seeded graphs checked against 
 reachability oracle with both partial and graph-covering batches. Neither timings nor
 conservative reclamation are falsely treated as deterministic speedup evidence.
 
-The runnable `gc_steps` example separates graph work and release; `scripts/check-m22-3.ps1`
+The runnable `gc_steps` example separates graph work and release; `scripts/check-m22-3.sh`
 adds both new test suites to 20-round stress runs while retaining all M22.1/M22.2 gates.
 Results belong in `target/m22-3-acceptance/`, separate from historical milestone logs.
 
 ### Final local acceptance
 
-`scripts/check-m22-3.ps1` completed successfully with final production/test source on
+The M22.3 gate completed successfully with final production/test source on
 Windows x86_64, using locked serial Cargo gates. No remote CI was started.
 
 | Gate | Result |
@@ -353,7 +353,7 @@ deterministic workloads, both backends, fresh/pooled allocation and full/batch-1
 collection. The new `wasmd-gc-bench` binary records raw samples, phase distributions,
 logical work/liveness, explicit deferred-release cost and cleanup/teardown separately.
 
-`scripts/benchmark-gc.ps1` passed three release runs per backend: **252 cells / 7,560 measured
+The GC benchmark passed three release runs per backend: **252 cells / 7,560 measured
 requests**, plus excluded warmups. Logical work agrees across all samples, runs, pools and
 backends. Both backends also passed 42 cells each at N=4,096. The report checker rejects
 configuration/matrix/work/lifetime inconsistencies without timing thresholds; six negative
@@ -377,7 +377,7 @@ conformance gate belongs to **M22.5, the next step**. Parent M22 remains open.
 
 **M22 is complete within the selected non-moving candidate-batch scope.**
 [Final acceptance](M22_FINAL_ACCEPTANCE.md) records the compatibility/limit matrix and
-the successful `scripts/check-m22-5.ps1` run on 2026-09-06. New tests cover a zero-Value
+the successful M22.5 run on 2026-09-06. New tests cover a zero-Value
 budget, the exact hard Value ceiling versus one extra slot, and concurrent root/edge
 replacement under both full and bounded collection. No production runtime policy changed.
 

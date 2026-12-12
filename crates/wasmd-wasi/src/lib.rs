@@ -249,6 +249,7 @@ struct WasiState {
 /// Immutable capabilities plus synchronized per-instance WASI state.
 #[derive(Debug)]
 pub struct WasiCtx {
+    inherit_output: bool,
     arguments: Vec<Vec<u8>>,
     environment: Vec<Vec<u8>>,
     deterministic_clock_nanos: Option<u64>,
@@ -295,6 +296,7 @@ impl WasiCtx {
 /// Builder that grants WASI capabilities explicitly.
 #[derive(Clone, Debug)]
 pub struct WasiCtxBuilder {
+    inherit_output: bool,
     arguments: Vec<Vec<u8>>,
     environment: Vec<Vec<u8>>,
     preopens: Vec<PreopenConfig>,
@@ -336,6 +338,7 @@ impl WasiCtxBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            inherit_output: false,
             arguments: Vec::new(),
             environment: Vec::new(),
             preopens: Vec::new(),
@@ -344,6 +347,13 @@ impl WasiCtxBuilder {
             deterministic_rng: None,
             limits: WasiLimits::default(),
         }
+    }
+
+    /// Streams writes to the host's stdout and stderr, bypassing in-memory capture.
+    #[must_use]
+    pub const fn inherit_output(mut self) -> Self {
+        self.inherit_output = true;
+        self
     }
 
     /// Adds one guest argument.
@@ -546,6 +556,7 @@ impl WasiCtxBuilder {
             .unwrap_or(2)
             .saturating_add(1);
         Ok(WasiCtx {
+            inherit_output: self.inherit_output,
             arguments: self.arguments,
             environment: self.environment,
             deterministic_clock_nanos: self.deterministic_clock_nanos,

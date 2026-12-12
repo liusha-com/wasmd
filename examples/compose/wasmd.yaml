@@ -1,0 +1,19 @@
+name: echo-demo
+services:
+  gateway:
+    source: ./gateway.wasm
+    ports: ["127.0.0.1:${GATEWAY_PORT:-8080}:8080"]
+    depends_on: [backend]
+    networks: [shared]
+  backend:
+    source: ./echo.wasm
+    expose: [8137]
+    volumes: ["history:/data"]
+    networks:
+      shared:
+        aliases: [catalog]
+volumes:
+  history:
+networks:
+  shared:
+    internal: true

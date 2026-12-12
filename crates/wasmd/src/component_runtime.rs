@@ -388,8 +388,9 @@ struct PendingPostReturn {
 
 #[derive(Default)]
 struct FunctionState {
-    active: bool,
-    pending: bool,
+    active_store: Option<Arc<()>>,
+    active_calls: usize,
+    pending: usize,
 }
 
 struct FunctionActivation {
@@ -398,10 +399,14 @@ struct FunctionActivation {
 
 impl Drop for FunctionActivation {
     fn drop(&mut self) {
-        self.state
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active = false;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active_calls -= 1;
+        if state.active_calls == 0 {
+            state.active_store = None;
+        }
     }
 }
 
@@ -433,7 +438,7 @@ impl Drop for PendingReset {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pending = false;
+            .pending -= 1;
     }
 }
 
@@ -572,11 +577,11 @@ impl ComponentFunc {
         store: &mut Store,
         arguments: &[CanonicalValue],
     ) -> Result<ComponentCall, ComponentExecutionError> {
-        let activation = self.reserve()?;
+        let activation = self.reserve(store)?;
         self.call_reserved(store, arguments, activation)
     }
 
-    fn reserve(&self) -> Result<FunctionActivation, ComponentExecutionError> {
+    fn reserve(&self, store: &Store) -> Result<FunctionActivation, ComponentExecutionError> {
         {
             let mut state = self.state.lock().map_err(|_| {
                 ComponentExecutionError::new(
@@ -584,19 +589,25 @@ impl ComponentFunc {
                     "component function state lock is poisoned",
                 )
             })?;
-            if state.pending {
+            if state.pending != 0 {
                 return Err(ComponentExecutionError::new(
                     ComponentExecutionErrorKind::PostReturn,
                     "post-return must finish before this function can be called again",
                 ));
             }
-            if state.active {
+            let store_id = store.continuation_identity();
+            if state
+                .active_store
+                .as_ref()
+                .is_some_and(|current| self.ty.async_ || !Arc::ptr_eq(current, &store_id))
+            {
                 return Err(ComponentExecutionError::new(
                     ComponentExecutionErrorKind::PostReturn,
                     "component function call is already active",
                 ));
             }
-            state.active = true;
+            state.active_store = Some(store_id);
+            state.active_calls += 1;
         }
         Ok(FunctionActivation {
             state: self.state.clone(),
@@ -627,7 +638,7 @@ impl ComponentFunc {
                         "component function state lock is poisoned",
                     )
                 })?
-                .pending = true;
+                .pending += 1;
         }
         let scope = scope_guard.release();
         Ok(ComponentCall {
@@ -648,7 +659,7 @@ impl ComponentFunc {
         store: Store,
         arguments: Vec<CanonicalValue>,
     ) -> Result<ComponentAsyncCall, ComponentAsyncStartError> {
-        let activation = match self.reserve() {
+        let activation = match self.reserve(&store) {
             Ok(activation) => activation,
             Err(error) => {
                 return Err(ComponentAsyncStartError {
@@ -760,8 +771,11 @@ impl ComponentCall {
         store: &mut Store,
     ) -> Result<Option<CanonicalValue>, ComponentExecutionError> {
         if let Some(post_return) = self.post_return.take() {
-            let _post_return_guard =
-                post_return::Guard::enter(post_return.task.clone(), Some(post_return.context))?;
+            let _post_return_guard = post_return::Guard::enter(
+                post_return.task.clone(),
+                store,
+                Some(post_return.context),
+            )?;
             let _reset = PendingReset {
                 state: self.state.clone(),
             };
@@ -1295,6 +1309,29 @@ impl ComponentResourceTable {
         self.universe.contains(token)
     }
 
+    // Host exports may be invoked directly, without a canon lower that would
+    // otherwise check the nominal type while importing the transfer token.
+    fn checked_transfer(&self, resource: u32, token: u32) -> Result<bool, ComponentExecutionError> {
+        let nominal = self
+            .universe
+            .0
+            .lock()
+            .map_err(|_| resource_error("resource transfer registry lock is poisoned"))?
+            .transfers
+            .get(&token)
+            .map(|object| object.nominal);
+        let Some(nominal) = nominal else {
+            return Ok(false);
+        };
+        let inner = self.lock()?;
+        if inner.sealed_bindings.contains(&resource)
+            && inner.bindings.get(&resource) != Some(&nominal)
+        {
+            return Err(resource_error("resource handle has the wrong nominal type"));
+        }
+        Ok(true)
+    }
+
     fn validate_handle(
         &self,
         handle: ComponentResourceHandle,
@@ -1454,6 +1491,44 @@ impl fmt::Debug for ComponentHostContext {
 }
 
 impl ComponentHostContext {
+    /// Retains a transferred readable future in a host resource.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown handle or a non-readable endpoint.
+    pub fn take_readable_future(
+        &self,
+        value: &CanonicalValue,
+    ) -> Result<ComponentReadableFuture, ComponentExecutionError> {
+        let CanonicalValue::Future(handle) = value else {
+            return Err(resource_error("expected a component future handle"));
+        };
+        let entry = self.futures.entry_any(*handle)?;
+        if entry.kind != FutureEndKind::Readable {
+            return Err(resource_error("host expected a readable future endpoint"));
+        }
+        Ok(ComponentReadableFuture {
+            table: self.futures.clone(),
+            handle: *handle,
+            ty: entry.ty,
+            owned: true,
+        })
+    }
+
+    /// Retains a transferred readable stream in a host resource until it is read,
+    /// returned to the guest, or dropped.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown handle or a non-readable endpoint.
+    pub fn take_readable_stream(
+        &self,
+        value: &CanonicalValue,
+    ) -> Result<ComponentReadableStream, ComponentExecutionError> {
+        let CanonicalValue::Stream(handle) = value else {
+            return Err(resource_error("expected a component stream handle"));
+        };
+        self.streams.own_readable(*handle)
+    }
+
     /// Creates a readable `future<T>` result endpoint which is already backed by `value`.
     pub fn new_ready_future_result(
         &self,
@@ -1848,24 +1923,23 @@ fn prepare_value(
             prepare_value(context, resources, *ty, value, scope)?
         }
         (WitTypeDefinitionKind::Own(resource), CanonicalValue::Own(handle)) => {
-            if resources.is_transfer(*handle)? {
+            let resource = context.resource_identity(resource.0 as u32)?;
+            if resources.checked_transfer(resource, *handle)? {
                 return Ok(value.clone());
             }
-            resources.representation(
-                context.resource_identity(resource.0 as u32)?,
-                ComponentResourceHandle(*handle),
-            )?;
+            resources.representation(resource, ComponentResourceHandle(*handle))?;
             value.clone()
         }
-        (WitTypeDefinitionKind::Borrow(resource), CanonicalValue::Borrow(handle)) => {
-            if resources.is_transfer(*handle)? {
-                return Ok(value.clone());
+        (
+            WitTypeDefinitionKind::Borrow(resource),
+            CanonicalValue::Borrow(handle) | CanonicalValue::Own(handle),
+        ) => {
+            let resource = context.resource_identity(resource.0 as u32)?;
+            if resources.checked_transfer(resource, *handle)? {
+                return Ok(CanonicalValue::Borrow(*handle));
             }
-            let borrowed = resources.prepare_borrow(
-                context.resource_identity(resource.0 as u32)?,
-                ComponentResourceHandle(*handle),
-                scope,
-            )?;
+            let borrowed =
+                resources.prepare_borrow(resource, ComponentResourceHandle(*handle), scope)?;
             CanonicalValue::Borrow(borrowed.0)
         }
         (WitTypeDefinitionKind::Record(fields), CanonicalValue::Record(values)) => {
@@ -2339,6 +2413,18 @@ struct FutureShared {
     state: Mutex<FutureSharedState>,
 }
 
+impl FutureSharedState {
+    fn take_event(&mut self, kind: FutureEndKind) -> Option<ComponentFutureStatus> {
+        let (event, endpoint) = match kind {
+            FutureEndKind::Readable => (&mut self.readable_event, &mut self.readable),
+            FutureEndKind::Writable => (&mut self.writable_event, &mut self.writable),
+        };
+        let status = event.take()?;
+        *endpoint = FutureEndState::Done;
+        Some(status)
+    }
+}
+
 #[derive(Clone)]
 struct FutureEntry {
     ty: u32,
@@ -2545,11 +2631,6 @@ impl ComponentFutureTable {
                 .state
                 .lock()
                 .map_err(|_| resource_error("component future state lock is poisoned"))?;
-            if state.readable_event.is_some() {
-                return Err(resource_error(
-                    "cannot have concurrent operations active on a future/stream",
-                ));
-            }
             if state.readable != FutureEndState::Idle {
                 return Err(resource_error(if state.readable == FutureEndState::Done {
                     "cannot read from future after previous read succeeded"
@@ -2564,6 +2645,7 @@ impl ComponentFutureTable {
                     return Err(resource_error("future already has a pending reader"));
                 }
                 None if state.writable_dropped => {
+                    state.readable_event = None;
                     state.readable = FutureEndState::Done;
                     return Ok(ComponentFutureStatus::Dropped);
                 }
@@ -2592,8 +2674,9 @@ impl ComponentFutureTable {
         match result {
             Ok(status) => {
                 state.readable = FutureEndState::Done;
-                state.writable = FutureEndState::Done;
-                state.writable_event = Some(ComponentFutureStatus::Completed);
+                if !state.writable_dropped {
+                    state.writable_event = Some(ComponentFutureStatus::Completed);
+                }
                 self.signal.notify();
                 Ok(status)
             }
@@ -2620,11 +2703,6 @@ impl ComponentFutureTable {
                 .state
                 .lock()
                 .map_err(|_| resource_error("component future state lock is poisoned"))?;
-            if state.writable_event.is_some() {
-                return Err(resource_error(
-                    "cannot have concurrent operations active on a future/stream",
-                ));
-            }
             if state.writable != FutureEndState::Idle {
                 return Err(resource_error(if state.writable == FutureEndState::Done {
                     "cannot write to future after previous write succeeded or readable end dropped"
@@ -2639,6 +2717,7 @@ impl ComponentFutureTable {
                     return Err(resource_error("future already has a pending writer"));
                 }
                 None if state.readable_dropped => {
+                    state.writable_event = None;
                     state.writable = FutureEndState::Done;
                     return Ok(ComponentFutureStatus::Dropped);
                 }
@@ -2667,7 +2746,6 @@ impl ComponentFutureTable {
             .map_err(|_| resource_error("component future state lock is poisoned"))?;
         match result {
             Ok(status) => {
-                state.readable = FutureEndState::Done;
                 state.writable = FutureEndState::Done;
                 state.readable_event = Some(ComponentFutureStatus::Completed);
                 self.signal.notify();
@@ -2692,21 +2770,17 @@ impl ComponentFutureTable {
             .state
             .lock()
             .map_err(|_| resource_error("component future state lock is poisoned"))?;
-        let ready = match kind {
-            FutureEndKind::Readable => state.readable_event.take(),
-            FutureEndKind::Writable => state.writable_event.take(),
-        };
-        if let Some(status) = ready {
-            return Ok(status);
-        }
         let endpoint = match kind {
-            FutureEndKind::Readable => &mut state.readable,
-            FutureEndKind::Writable => &mut state.writable,
+            FutureEndKind::Readable => state.readable,
+            FutureEndKind::Writable => state.writable,
         };
-        if *endpoint != FutureEndState::Copying {
+        if endpoint != FutureEndState::Copying {
             return Err(resource_error(
                 "future endpoint has no pending operation to cancel",
             ));
+        }
+        if let Some(status) = state.take_event(kind) {
+            return Ok(status);
         }
         let expected = match kind {
             FutureEndKind::Readable => matches!(state.pending, Some(PendingFutureCopy::Read(_))),
@@ -2742,11 +2816,7 @@ impl ComponentFutureTable {
                 FutureEndKind::Readable => state.readable,
                 FutureEndKind::Writable => state.writable,
             };
-            let pending_event = match kind {
-                FutureEndKind::Readable => state.readable_event.is_some(),
-                FutureEndKind::Writable => state.writable_event.is_some(),
-            };
-            if endpoint == FutureEndState::Copying || pending_event {
+            if endpoint == FutureEndState::Copying {
                 return Err(resource_error(
                     "future endpoint cannot be dropped while copying",
                 ));
@@ -2760,10 +2830,12 @@ impl ComponentFutureTable {
                 FutureEndKind::Readable => {
                     state.readable = FutureEndState::Done;
                     state.readable_dropped = true;
-                    if matches!(state.pending, Some(PendingFutureCopy::Write(_))) {
+                    if !state.writable_dropped && state.writable != FutureEndState::Done {
                         state.pending = None;
-                        state.writable = FutureEndState::Done;
-                        state.writable_event = Some(ComponentFutureStatus::Dropped);
+                        // A completed future still delivers its value when its reader drops.
+                        state
+                            .writable_event
+                            .get_or_insert(ComponentFutureStatus::Dropped);
                         self.signal.notify();
                     }
                 }
@@ -2774,7 +2846,7 @@ impl ComponentFutureTable {
         Ok(())
     }
 
-    /// Takes a completion event produced for an earlier blocked operation.
+    /// Takes the pending copy or peer-drop notification for a future end.
     pub fn take_ready(
         &self,
         handle: u32,
@@ -2785,10 +2857,7 @@ impl ComponentFutureTable {
             .state
             .lock()
             .map_err(|_| resource_error("component future state lock is poisoned"))?;
-        Ok(match entry.kind {
-            FutureEndKind::Readable => state.readable_event.take(),
-            FutureEndKind::Writable => state.writable_event.take(),
-        })
+        Ok(state.take_event(entry.kind))
     }
 
     /// Returns the number of currently live readable and writable endpoints.
@@ -2918,6 +2987,42 @@ struct StreamShared {
     state: Mutex<StreamSharedState>,
 }
 
+impl StreamSharedState {
+    fn take_event(&mut self, kind: StreamEndKind, cancelling: bool) -> Option<u32> {
+        let (event, endpoint, peer_dropped, owns_buffer) = match kind {
+            StreamEndKind::Readable => (
+                &mut self.readable_event,
+                &mut self.readable,
+                self.writable_dropped,
+                matches!(self.pending, Some(PendingStreamCopy::Read(_))),
+            ),
+            StreamEndKind::Writable => (
+                &mut self.writable_event,
+                &mut self.writable,
+                self.readable_dropped,
+                matches!(self.pending, Some(PendingStreamCopy::Write(_))),
+            ),
+        };
+        let payload = event.take().or_else(|| cancelling.then_some(0))?;
+        // Progress is captured while copying. The status is determined at delivery.
+        let status = if peer_dropped || payload & 15 == ComponentFutureStatus::Dropped.code() {
+            *endpoint = FutureEndState::Done;
+            ComponentFutureStatus::Dropped
+        } else {
+            *endpoint = FutureEndState::Idle;
+            if cancelling {
+                ComponentFutureStatus::Cancelled
+            } else {
+                ComponentFutureStatus::Completed
+            }
+        };
+        if owns_buffer {
+            self.pending = None;
+        }
+        Some((payload & !15) | status.code())
+    }
+}
+
 #[derive(Clone)]
 struct StreamEntry {
     ty: u32,
@@ -2953,7 +3058,94 @@ impl fmt::Debug for ComponentStreamTable {
     }
 }
 
+/// A readable endpoint owned by the host. Dropping it releases its stream
+/// handle and signals the writer, including when bounded consumption fails.
+#[derive(Debug)]
+pub struct ComponentReadableStream {
+    table: ComponentStreamTable,
+    handle: u32,
+    ty: u32,
+    owned: bool,
+}
+
+/// A transferred future that the host may return to the guest. Dropping it
+/// closes the readable end and notifies a pending writer.
+#[derive(Debug)]
+pub struct ComponentReadableFuture {
+    table: ComponentFutureTable,
+    handle: u32,
+    ty: u32,
+    owned: bool,
+}
+
+impl ComponentReadableFuture {
+    /// Transfers this endpoint back to the guest as a canonical result.
+    #[must_use]
+    pub fn into_value(mut self) -> CanonicalValue {
+        self.owned = false;
+        CanonicalValue::Future(self.handle)
+    }
+}
+
+impl Drop for ComponentReadableFuture {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = self
+                .table
+                .drop_end(self.handle, self.ty, FutureEndKind::Readable);
+        }
+    }
+}
+
+impl ComponentReadableStream {
+    /// Transfers this endpoint back to the guest as a canonical result.
+    #[must_use]
+    pub fn into_value(mut self) -> CanonicalValue {
+        self.owned = false;
+        CanonicalValue::Stream(self.handle)
+    }
+
+    /// Consumes a completed stream, releasing it on success or failure.
+    ///
+    /// # Errors
+    /// Returns an error if the stream is unready or exceeds the element limit.
+    pub fn drain(
+        mut self,
+        limit: usize,
+    ) -> Result<Vec<Option<CanonicalValue>>, ComponentExecutionError> {
+        let values = self.table.host_drain(self.handle, limit)?;
+        self.owned = false;
+        Ok(values)
+    }
+}
+
+impl Drop for ComponentReadableStream {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = self
+                .table
+                .drop_end(self.handle, self.ty, StreamEndKind::Readable);
+        }
+    }
+}
+
 impl ComponentStreamTable {
+    fn own_readable(
+        &self,
+        handle: u32,
+    ) -> Result<ComponentReadableStream, ComponentExecutionError> {
+        let entry = self.entry_any(handle)?;
+        if entry.kind != StreamEndKind::Readable {
+            return Err(resource_error("host expected a readable stream endpoint"));
+        }
+        Ok(ComponentReadableStream {
+            table: self.clone(),
+            handle,
+            ty: entry.ty,
+            owned: true,
+        })
+    }
+
     const MAX_HANDLES: usize = 65_536;
 
     fn with_signal(signal: AsyncEventSignal) -> Self {
@@ -3019,7 +3211,9 @@ impl ComponentStreamTable {
                 .state
                 .lock()
                 .map_err(|_| resource_error("component stream state lock is poisoned"))?;
-            if !values.is_empty() {
+            if values.is_empty() {
+                state.readable_event = Some(ComponentFutureStatus::Dropped.code());
+            } else {
                 state.pending = Some(PendingStreamCopy::Write(values.into()));
             }
             state.writable_dropped = true;
@@ -3220,6 +3414,7 @@ impl ComponentStreamTable {
                 }
                 None if state.writable_dropped => {
                     state.readable = FutureEndState::Done;
+                    state.readable_event = None;
                     return packed_copy_result(ComponentFutureStatus::Dropped, 0);
                 }
                 None if async_ => {
@@ -3259,6 +3454,9 @@ impl ComponentStreamTable {
         // Host-ready buffers instead remain readable until drained, without a writer event.
         if !state.writable_dropped || progress < values.len() as u32 {
             state.pending = Some(PendingStreamCopy::Write(values.suffix(progress as usize)?));
+        } else {
+            state.readable_event = Some(ComponentFutureStatus::Dropped.code());
+            self.signal.notify();
         }
         if !state.writable_dropped {
             state.writable_progress = state
@@ -3336,6 +3534,7 @@ impl ComponentStreamTable {
                 }
                 None if state.readable_dropped => {
                     state.writable = FutureEndState::Done;
+                    state.writable_event = None;
                     return packed_copy_result(ComponentFutureStatus::Dropped, 0);
                 }
                 None if async_ => {
@@ -3416,35 +3615,18 @@ impl ComponentStreamTable {
             .state
             .lock()
             .map_err(|_| resource_error("component stream state lock is poisoned"))?;
-        let (copying, event, progress) = match kind {
-            StreamEndKind::Readable => (
-                state.readable,
-                state.readable_event,
-                state.readable_progress,
-            ),
-            StreamEndKind::Writable => (
-                state.writable,
-                state.writable_event,
-                state.writable_progress,
-            ),
+        let copying = match kind {
+            StreamEndKind::Readable => state.readable,
+            StreamEndKind::Writable => state.writable,
         };
         if copying != FutureEndState::Copying {
             return Err(resource_error(
                 "stream endpoint has no pending operation to cancel",
             ));
         }
-        if event.is_some() {
-            drop(state);
-            return self
-                .take_ready(handle)?
-                .ok_or_else(|| resource_error("stream event disappeared"));
-        }
-        state.pending = None;
-        match kind {
-            StreamEndKind::Readable => state.readable = FutureEndState::Idle,
-            StreamEndKind::Writable => state.writable = FutureEndState::Idle,
-        }
-        packed_copy_result(ComponentFutureStatus::Cancelled, progress)
+        Ok(state
+            .take_event(kind, true)
+            .expect("cancellation produces an event"))
     }
 
     fn drop_end(
@@ -3473,23 +3655,21 @@ impl ComponentStreamTable {
             match kind {
                 StreamEndKind::Readable => {
                     state.readable_dropped = true;
-                    if matches!(state.pending, Some(PendingStreamCopy::Write(_))) {
+                    if !state.writable_dropped && state.writable != FutureEndState::Done {
                         state.pending = None;
-                        state.writable_event = Some(packed_copy_result(
-                            ComponentFutureStatus::Dropped,
-                            state.writable_progress,
-                        )?);
+                        state
+                            .writable_event
+                            .get_or_insert(ComponentFutureStatus::Dropped.code());
                         self.signal.notify();
                     }
                 }
                 StreamEndKind::Writable => {
                     state.writable_dropped = true;
-                    if matches!(state.pending, Some(PendingStreamCopy::Read(_))) {
+                    if !state.readable_dropped && state.readable != FutureEndState::Done {
                         state.pending = None;
-                        state.readable_event = Some(packed_copy_result(
-                            ComponentFutureStatus::Dropped,
-                            state.readable_progress,
-                        )?);
+                        state
+                            .readable_event
+                            .get_or_insert(ComponentFutureStatus::Dropped.code());
                         self.signal.notify();
                     }
                 }
@@ -3499,7 +3679,7 @@ impl ComponentStreamTable {
         Ok(())
     }
 
-    /// Takes a completion event produced for an earlier blocked operation.
+    /// Takes the pending copy or peer-drop notification for a stream end.
     pub fn take_ready(&self, handle: u32) -> Result<Option<u32>, ComponentExecutionError> {
         let entry = self.entry_any(handle)?;
         let mut state = entry
@@ -3507,32 +3687,7 @@ impl ComponentStreamTable {
             .state
             .lock()
             .map_err(|_| resource_error("component stream state lock is poisoned"))?;
-        let event = match entry.kind {
-            StreamEndKind::Readable => state.readable_event.take(),
-            StreamEndKind::Writable => state.writable_event.take(),
-        };
-        if let Some(event) = event {
-            let status = if event & 15 == ComponentFutureStatus::Dropped.code() {
-                FutureEndState::Done
-            } else {
-                FutureEndState::Idle
-            };
-            match entry.kind {
-                StreamEndKind::Readable => {
-                    state.readable = status;
-                    if matches!(state.pending, Some(PendingStreamCopy::Read(_))) {
-                        state.pending = None;
-                    }
-                }
-                StreamEndKind::Writable => {
-                    state.writable = status;
-                    if matches!(state.pending, Some(PendingStreamCopy::Write(_))) {
-                        state.pending = None;
-                    }
-                }
-            }
-        }
-        Ok(event)
+        Ok(state.take_event(entry.kind, false))
     }
 
     /// Returns the number of live stream endpoints.
@@ -4186,12 +4341,15 @@ struct InstantiationState {
 // ABI cancellation delivery, execution activation and lift mode are independent.
 #[allow(clippy::struct_excessive_bools)]
 struct ComponentTaskState {
-    in_post_return: bool,
+    active_store: Option<Arc<()>>,
+    may_not_leave: bool,
     borrow_scope: Option<u64>,
     poisoned: Arc<std::sync::atomic::AtomicBool>,
     thread_table: std::sync::Weak<Mutex<WaitableSetInner>>,
     thread_index: Option<u32>,
     waiting_set: Option<u32>,
+    // Older component binaries can mark a blocking wait or yield cancellable.
+    cancellable_block: bool,
     outcome: Arc<Mutex<threads::Outcome>>,
     returned: Option<TaskResult>,
     context: [u64; 2],
@@ -4210,22 +4368,102 @@ struct ComponentTaskState {
 #[derive(Clone, Debug)]
 struct TaskResult(Option<CanonicalValue>);
 
-struct TaskActivation<'a>(&'a Mutex<ComponentTaskState>);
+impl ComponentTaskState {
+    fn active_on_other_store(&self, store: &Store) -> bool {
+        self.active_store.as_ref().map_or(self.active, |id| {
+            !Arc::ptr_eq(id, &store.continuation_identity())
+        })
+    }
+}
+
+struct TaskActivation<'a> {
+    _depth: subtasks::ProgressDepth,
+    task: &'a Mutex<ComponentTaskState>,
+    previous: ComponentTaskState,
+    exclusive: Option<Arc<()>>,
+}
+
+impl<'a> TaskActivation<'a> {
+    fn enter_sync(
+        task: &'a Mutex<ComponentTaskState>,
+        store: &Store,
+    ) -> Result<Self, ComponentExecutionError> {
+        Self::enter(task, store, None)
+    }
+
+    // A synchronous reentrant export executes on a fresh implicit thread.
+    // Only instance-wide state propagates back to the interrupted frame.
+    fn enter(
+        task: &'a Mutex<ComponentTaskState>,
+        store: &Store,
+        lift: Option<(&ComponentFunctionType, &AdapterOptions, bool)>,
+    ) -> Result<Self, ComponentExecutionError> {
+        let depth = subtasks::ProgressDepth::enter()?;
+        let mut state = task
+            .lock()
+            .map_err(|_| resource_error("component task lock is poisoned"))?;
+        if state.may_not_leave || state.active_on_other_store(store) {
+            return Err(resource_error("cannot enter component instance"));
+        }
+        let async_typed = lift.is_some_and(|(ty, _, _)| ty.async_);
+        let needs_exclusive = lift.is_some_and(|(ty, options, async_lift)| {
+            ty.async_ && (!async_lift || options.callback.is_some())
+        });
+        if async_typed
+            && (state.backpressure != 0
+                || needs_exclusive
+                    && state
+                        .exclusive
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade)
+                        .is_some())
+        {
+            return Err(ComponentExecutionError::new(
+                ComponentExecutionErrorKind::Unsupported,
+                "backpressured task requires the pending subtask scheduler",
+            ));
+        }
+        let exclusive = needs_exclusive.then(|| Arc::new(()));
+        let frame = ComponentTaskState {
+            active: true,
+            active_store: Some(store.continuation_identity()),
+            thread_table: state.thread_table.clone(),
+            poisoned: state.poisoned.clone(),
+            backpressure: state.backpressure,
+            waiting_to_enter: state.waiting_to_enter,
+            exclusive: exclusive
+                .as_ref()
+                .map(Arc::downgrade)
+                .or_else(|| state.exclusive.clone()),
+            async_lift: lift.is_some_and(|(_, _, async_lift)| async_lift),
+            result_type: lift.and_then(|(ty, _, _)| ty.result),
+            result_options: lift
+                .map(|(_, options, _)| (options.config.string_encoding, options.memory.clone())),
+            ..ComponentTaskState::default()
+        };
+        let previous = std::mem::replace(&mut *state, frame);
+        Ok(Self {
+            task,
+            previous,
+            exclusive,
+            _depth: depth,
+        })
+    }
+}
 
 impl Drop for TaskActivation<'_> {
     fn drop(&mut self) {
         let mut state = self
-            .0
+            .task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         threads::finish(&mut state);
-        state.active = false;
-        state.returned = None;
-        state.result_type = None;
-        state.result_options = None;
-        state.context = [0; 2];
-        state.cancelled = false;
-        state.cancellation_delivered = false;
+        self.previous.backpressure = state.backpressure;
+        self.previous.waiting_to_enter = state.waiting_to_enter;
+        if self.exclusive.is_none() {
+            self.previous.exclusive.clone_from(&state.exclusive);
+        }
+        std::mem::swap(&mut *state, &mut self.previous);
     }
 }
 
@@ -4814,9 +5052,11 @@ impl InstantiationState {
                 let core_type = plan_core_type(&plan);
                 if let Some(native) = function.native_async.as_ref().filter(|_| !async_lowering) {
                     let native = native.clone();
+                    let caller = self.task.clone();
                     self.core_functions.push(FunctionHandle::host_resumable(
                         core_type,
                         move |values| {
+                            let caller = caller.clone();
                             let (context, resources, native, ty, adapter, waitables) = (
                                 context.clone(),
                                 resources.clone(),
@@ -4846,6 +5086,17 @@ impl InstantiationState {
                                     let Poll::Ready(value) =
                                         pending.as_mut().expect("synchronous call").poll(store)
                                     else {
+                                        if !caller
+                                            .lock()
+                                            .map_err(|_| {
+                                                resource_error("component task lock is poisoned")
+                                            })?
+                                            .active
+                                        {
+                                            return Err(resource_error(
+                                                "cannot block a synchronous task before returning",
+                                            ));
+                                        }
                                         return Ok(None);
                                     };
                                     let value = value?;
@@ -4899,7 +5150,18 @@ impl InstantiationState {
                 let destructor = self
                     .context
                     .resource_destructor(resource_index)
-                    .and_then(|index| self.core_functions.get(index as usize).cloned());
+                    .and_then(|index| self.core_functions.get(index as usize).cloned())
+                    .map(|destructor| {
+                        let task = self.task.clone();
+                        FunctionHandle::host_with_store(
+                            destructor.function_type().clone(),
+                            move |store, arguments| {
+                                let _activation = TaskActivation::enter_sync(&task, store)
+                                    .map_err(component_host_trap)?;
+                                run_core_thread(&destructor, arguments.to_vec(), &task, store, true)
+                            },
+                        )
+                    });
                 self.core_functions.push(FunctionHandle::host(
                     FunctionType {
                         parameters: vec![core_value_type(CanonicalCoreType::I32)],
@@ -5033,7 +5295,10 @@ impl InstantiationState {
                     },
                     move |_| {
                         let mut state = task.lock().map_err(|_| Trap::Host("component task state lock is poisoned".into()))?;
-                        if !state.active || !state.cancellation_delivered || state.returned.is_some() || state.cancelled {
+                        if !state.active || !state.cancellation_delivered {
+                            return Err(Trap::Host("`task.cancel` called by task which has not been cancelled".into()));
+                        }
+                        if state.returned.is_some() || state.cancelled {
                             return Err(Trap::Host("task.cancel requires a delivered unresolved subtask cancellation request".into()));
                         }
                         if let Some(scope) = state.borrow_scope { resources.check_borrows_ended(scope).map_err(component_host_trap)?; }
@@ -5187,22 +5452,30 @@ impl InstantiationState {
             ComponentCanonicalDefinition::SubtaskCancel { async_ } => {
                 let async_ = *async_;
                 let waitables = self.waitables.clone();
-                self.core_functions.push(FunctionHandle::host_with_store(
+                self.core_functions.push(FunctionHandle::host_resumable(
                     FunctionType {
                         parameters: vec![core_value_type(CanonicalCoreType::I32)],
                         results: vec![core_value_type(CanonicalCoreType::I32)],
                     },
-                    move |store, values| {
-                        waitables
-                            .cancel_subtask(
+                    move |values| {
+                        let waitables = waitables.clone();
+                        let mut waiter = None;
+                        Box::new(move |store| {
+                            let status = expect_i32(values.first()).and_then(|index| {
+                                let handle =
+                                    waitables.resolve(index).map_err(component_host_trap)?;
                                 waitables
-                                    .resolve(expect_i32(values.first())?)
-                                    .map_err(component_host_trap)?,
-                                async_,
-                                store,
-                            )
-                            .map(|status| vec![Value::I32(status)])
-                            .map_err(component_host_trap)
+                                    .poll_subtask_cancel(handle, &mut waiter, store)
+                                    .map_err(component_host_trap)
+                            });
+                            match status {
+                                Ok(u32::MAX) if !async_ => Poll::Pending,
+                                result => {
+                                    waiter = None;
+                                    Poll::Ready(result.map(|status| vec![Value::I32(status)]))
+                                }
+                            }
+                        })
                     },
                 ));
             }
@@ -5663,10 +5936,7 @@ impl InstantiationState {
                         ],
                         results: vec![core_value_type(CanonicalCoreType::I32)],
                     },
-                    move |store, values| {
-                        waitables
-                            .progress_subtasks(store)
-                            .map_err(component_host_trap)?;
+                    move |_store, values| {
                         let set = waitables
                             .resolve(expect_i32(values.first())?)
                             .map_err(component_host_trap)?;
@@ -5783,6 +6053,7 @@ impl InstantiationState {
                                     ));
                                 }
                                 state.waiting_set = Some(set);
+                                state.cancellable_block = cancellable;
                                 Ok(None)
                             })();
                             match poll {
@@ -5790,6 +6061,7 @@ impl InstantiationState {
                                 Ok(Some(values)) => {
                                     if let Ok(mut state) = task.lock() {
                                         state.waiting_set = None;
+                                        state.cancellable_block = false;
                                     }
                                     wait = None;
                                     Poll::Ready(Ok(values))
@@ -5797,6 +6069,7 @@ impl InstantiationState {
                                 Err(trap) => {
                                     if let Ok(mut state) = task.lock() {
                                         state.waiting_set = None;
+                                        state.cancellable_block = false;
                                     }
                                     wait = None;
                                     Poll::Ready(Err(trap))
@@ -6031,7 +6304,7 @@ impl InstantiationState {
 struct AdapterOptions {
     config: CanonicalAbiConfig,
     memory: Option<MemoryHandle>,
-    realloc: Option<FunctionHandle>,
+    realloc: Option<(FunctionHandle, Arc<Mutex<ComponentTaskState>>)>,
     post_return: Option<FunctionHandle>,
     callback: Option<AsyncCallback>,
     // A queued subtask retains its caller's adapter. A weak membership reference
@@ -6204,13 +6477,14 @@ impl AdapterOptions {
                     memory = Some(selected);
                 }
                 ComponentCanonicalOption::Realloc(selected_index) => {
-                    realloc = Some(
+                    realloc = Some((
                         state
                             .core_functions
                             .get(index(selected_index)?)
                             .cloned()
                             .ok_or_else(|| invalid_index("canonical realloc", selected_index))?,
-                    );
+                        state.task.clone(),
+                    ));
                 }
                 ComponentCanonicalOption::PostReturn(selected_index) => {
                     post_return = Some(
@@ -7365,6 +7639,23 @@ fn lift_core_result(
     .map(Some)
 }
 
+// Drives the implicit thread of a lifted Core function or resource destructor.
+fn run_core_thread(
+    function: &FunctionHandle,
+    arguments: Vec<Value>,
+    task: &Arc<Mutex<ComponentTaskState>>,
+    store: &mut Store,
+    synchronous: bool,
+) -> Result<Vec<Value>, Trap> {
+    let mut core = Some(CoreContinuation::new(function.clone(), arguments)?);
+    loop {
+        match threads::resume(&mut core, task, store, synchronous) {
+            Poll::Ready(result) => return result,
+            Poll::Pending => store.check_interrupt()?,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn invoke_lifted(
     context: &TypeContext,
@@ -7377,49 +7668,8 @@ fn invoke_lifted(
     store: &mut Store,
     arguments: &[CanonicalValue],
 ) -> Result<(Option<CanonicalValue>, Option<PendingPostReturn>), ComponentExecutionError> {
-    let _thread_activation = if task.is_none() {
-        let mut state = thread_task
-            .lock()
-            .map_err(|_| resource_error("component task lock is poisoned"))?;
-        if state.active {
-            return Err(resource_error("cannot enter component instance"));
-        }
-        state.active = true;
-        state.async_lift = false;
-        state.outcome = Arc::default();
-        Some(TaskActivation(thread_task))
-    } else {
-        None
-    };
-    let _activation = if let Some(task) = task {
-        let mut state = task
-            .lock()
-            .map_err(|_| resource_error("component task state lock is poisoned"))?;
-        if state.active {
-            return Err(ComponentExecutionError::new(
-                ComponentExecutionErrorKind::Unsupported,
-                "concurrent tasks in one component require the pending subtask scheduler",
-            ));
-        }
-        if state.backpressure != 0 {
-            return Err(ComponentExecutionError::new(
-                ComponentExecutionErrorKind::Unsupported,
-                "backpressured task requires the pending subtask scheduler",
-            ));
-        }
-        state.active = true;
-        state.outcome = Arc::default();
-        state.async_lift = true;
-        state.result_type = ty.result;
-        state.result_options = Some((options.config.string_encoding, options.memory.clone()));
-        state.returned = None;
-        state.context = [0; 2];
-        state.cancelled = false;
-        state.cancellation_delivered = false;
-        Some(TaskActivation(task))
-    } else {
-        None
-    };
+    let _activation =
+        TaskActivation::enter(thread_task, store, Some((ty, options, task.is_some())))?;
     let (wit, plan, core_arguments) = lower_lift_arguments(
         context,
         resources,
@@ -7435,9 +7685,9 @@ fn invoke_lifted(
             .returned = None;
     }
     let core_results = if let Some(task) = task {
-        let mut core = CoreContinuation::new(function.clone(), core_arguments)?;
+        let mut core = Some(CoreContinuation::new(function.clone(), core_arguments)?);
         loop {
-            match threads::resume(&mut core, thread_task, store) {
+            match threads::resume(&mut core, thread_task, store, false) {
                 Poll::Ready(result) => break result?,
                 Poll::Pending => {
                     let mut state = task
@@ -7459,20 +7709,7 @@ fn invoke_lifted(
             }
         }
     } else {
-        let mut core = CoreContinuation::new(function.clone(), core_arguments)?;
-        loop {
-            match threads::resume(&mut core, thread_task, store) {
-                Poll::Ready(result) => break result?,
-                Poll::Pending => {
-                    if !ty.async_ && threads::blocked(thread_task)? {
-                        return Err(resource_error(
-                            "deadlock detected: event loop cannot make further progress",
-                        ));
-                    }
-                    store.check_interrupt()?;
-                }
-            }
-        }
+        run_core_thread(function, core_arguments, thread_task, store, !ty.async_)?
     };
     if task.is_some() {
         if let Some(callback) = &options.callback {
@@ -7484,19 +7721,41 @@ fn invoke_lifted(
         }
     }
     let result = if let Some(task) = task {
-        let returned = task
+        // The implicit thread has exited. A surviving explicit thread may
+        // still resolve the task on behalf of this waiting host caller.
+        let mut state = task
             .lock()
-            .map_err(|_| resource_error("component task state lock is poisoned"))?
-            .returned
-            .take();
-        match (wit.result, returned) {
-            (Some(_), Some(TaskResult(Some(value)))) => Some(value),
-            (None, Some(TaskResult(None))) => None,
-            (_, None) => {
+            .map_err(|_| resource_error("component task state lock is poisoned"))?;
+        threads::finish(&mut state);
+        let returned = loop {
+            if let Some(returned) = state.returned.take() {
+                break returned;
+            }
+            if state
+                .outcome
+                .lock()
+                .map_err(|_| resource_error("task outcome lock is poisoned"))?
+                .explicit_threads
+                == 0
+            {
                 return Err(resource_error(
-                    "async component task exited without calling task.return",
+                    "deadlock detected: event loop cannot make further progress",
                 ));
             }
+            drop(state);
+            store.check_interrupt()?;
+            if !threads::progress(task, store)? {
+                return Err(resource_error(
+                    "deadlock detected: event loop cannot make further progress",
+                ));
+            }
+            state = task
+                .lock()
+                .map_err(|_| resource_error("component task state lock is poisoned"))?;
+        };
+        match (wit.result, returned) {
+            (Some(_), TaskResult(Some(value))) => Some(value),
+            (None, TaskResult(None)) => None,
             _ => {
                 return Err(resource_error(
                     "async component task returned a value with the wrong presence",
@@ -7762,7 +8021,6 @@ fn invoke_lowered(
     let plan = context.plan(&core_ty, CanonicalCallDirection::Lower, options)?;
     if async_lowering {
         if let Some(native) = &function.native_async {
-            waitables.progress_resolved_subtasks(store)?;
             let pointer = if plan.indirect_result {
                 Some(pointer_from_value(
                     options.config.memory,
@@ -7932,7 +8190,7 @@ fn allocate(
     align: u64,
     size: u64,
 ) -> Result<u64, ComponentExecutionError> {
-    let realloc = options.realloc.as_ref().ok_or_else(|| {
+    let (realloc, task) = options.realloc.as_ref().ok_or_else(|| {
         ComponentExecutionError::new(
             ComponentExecutionErrorKind::CanonicalAbi,
             "canonical lowering requires a realloc option",
@@ -7952,7 +8210,12 @@ fn allocate(
             Value::I64(size),
         ],
     };
-    let results = realloc.call(store, &args)?;
+    let results = {
+        // Canonical realloc runs in a fresh thread-local context and cannot leave
+        // the instance. Its synchronous call needs no separate continuation.
+        let _guard = post_return::Guard::enter(task.clone(), store, Some([0; 2]))?;
+        realloc.call(store, &args)?
+    };
     let pointer = pointer_from_value(options.config.memory, results.first())?;
     validate_memory_range(require_memory(options)?, pointer, size, align)?;
     Ok(pointer)
@@ -9459,12 +9722,7 @@ fn validate_copy_buffer(
             "stream buffer exceeds configured element limit",
         ));
     }
-    // A zero-length rendezvous does not borrow any guest memory. The canonical
-    // Buffer constructor deliberately ignores its pointer, even if unaligned
-    // or outside the memory (see zero-length.wast).
-    if length == 0 {
-        return Ok(());
-    }
+    // A typed guest buffer checks its base address even for a zero-length copy.
     if let Some(payload) = payload {
         let layout = CanonicalAbi::new(&context.document, options.config)
             .layout(payload)
@@ -9473,7 +9731,14 @@ fn validate_copy_buffer(
             .size
             .checked_mul(u64::from(length))
             .ok_or_else(|| canonical_range("copy buffer size"))?;
-        validate_memory_range(require_memory(options)?, pointer, bytes, layout.align)?;
+        check_memory_range(
+            require_memory(options)?,
+            pointer,
+            bytes,
+            layout.align,
+            "buffer pointer not aligned",
+            "buffer pointer out of bounds of memory",
+        )?;
     }
     Ok(())
 }
@@ -9484,11 +9749,29 @@ fn validate_memory_range(
     length: u64,
     align: u64,
 ) -> Result<(), ComponentExecutionError> {
+    check_memory_range(
+        memory,
+        pointer,
+        length,
+        align,
+        "unaligned pointer",
+        "canonical memory range is out of bounds",
+    )
+}
+
+fn check_memory_range(
+    memory: &MemoryHandle,
+    pointer: u64,
+    length: u64,
+    align: u64,
+    unaligned: &'static str,
+    out_of_bounds: &'static str,
+) -> Result<(), ComponentExecutionError> {
     if align == 0 || !align.is_power_of_two() {
         return Err(canonical_message("canonical memory alignment is invalid"));
     }
     if pointer & (align - 1) != 0 {
-        return Err(canonical_message("unaligned pointer"));
+        return Err(canonical_message(unaligned));
     }
     let byte_length = memory
         .size()?
@@ -9496,9 +9779,9 @@ fn validate_memory_range(
         .ok_or_else(|| canonical_range("memory size"))?;
     let end = pointer
         .checked_add(length)
-        .ok_or_else(|| canonical_message("canonical memory range is out of bounds"))?;
+        .ok_or_else(|| canonical_message(out_of_bounds))?;
     if pointer > byte_length || end > byte_length {
-        return Err(canonical_message("canonical memory range is out of bounds"));
+        return Err(canonical_message(out_of_bounds));
     }
     Ok(())
 }
@@ -10013,7 +10296,6 @@ mod tests {
         for (name, message) in [
             ("duplicate", "task.return twice"),
             ("bad-code", "unsupported callback code"),
-            ("missing", "without calling task.return"),
             ("wrong-type", "result type does not match"),
             ("wrong-memory", "memory or string encoding does not match"),
         ] {
@@ -10039,6 +10321,12 @@ mod tests {
                 Some(CanonicalValue::U32(42))
             );
         }
+        let error = instance.invoke(&mut store, "missing", &[]).unwrap_err();
+        assert!(error.message().contains("deadlock detected"));
+        assert_eq!(
+            instance.invoke(&mut store, "run", &[]).unwrap(),
+            Some(CanonicalValue::U32(42))
+        );
     }
 
     #[test]
@@ -10411,6 +10699,85 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_reentry_restores_context_and_tracks_each_post_return() {
+        use std::sync::OnceLock;
+        let engine = Engine::default();
+        let source = r#"(component
+          (import "again" (func $again))
+          (canon lower (func $again) (core func $again))
+          (canon context.get i32 0 (core func $get))
+          (canon context.set i32 0 (core func $set))
+          (core module $m
+            (import "" "again" (func $again))
+            (import "" "get" (func $get (result i32)))
+            (import "" "set" (func $set (param i32)))
+            (func (export "run") (param $n i32) (result i32)
+              (if (call $get) (then unreachable))
+              (call $set (local.get $n))
+              (if (local.get $n) (then (call $again)))
+              (call $get))
+            (func (export "post") (param $n i32)
+              (if (i32.ne (local.get $n) (call $get)) (then unreachable))))
+          (core instance $m (instantiate $m (with "" (instance
+            (export "again" (func $again)) (export "get" (func $get)) (export "set" (func $set))))))
+          (func (export "run") (param "n" u32) (result u32)
+            (canon lift (core func $m "run") (post-return (func $m "post")))))"#;
+        let component = engine
+            .compile_component(wasmd_text::encode(source).unwrap())
+            .unwrap();
+        let function = Arc::new(OnceLock::<ComponentFunc>::new());
+        let nested_call = Arc::new(Mutex::new(None::<ComponentCall>));
+        let mut linker = ComponentLinker::new();
+        let reenter = Arc::downgrade(&function);
+        let nested = nested_call.clone();
+        linker.define_func("again", move |store, _| {
+            let reenter = reenter.upgrade().unwrap();
+            let function = reenter.get().unwrap();
+            let input = [CanonicalValue::U32(0)];
+            assert!(
+                function
+                    .call(&mut Store::default(), &input)
+                    .unwrap_err()
+                    .message()
+                    .contains("already active")
+            );
+            *nested.lock().unwrap() = Some(function.call(store, &input)?);
+            Ok(None)
+        });
+        let mut store = engine.new_store();
+        let instance = engine
+            .instantiate_component(&component, &linker, &mut store)
+            .unwrap();
+        function.set(instance.get_func("run").unwrap()).unwrap();
+        let function = function.get().unwrap();
+        let outer = function
+            .call(&mut store, &[CanonicalValue::U32(7)])
+            .unwrap();
+        assert_eq!(
+            outer.finish(&mut store).unwrap(),
+            Some(CanonicalValue::U32(7))
+        );
+        assert!(
+            function
+                .call(&mut store, &[CanonicalValue::U32(0)])
+                .unwrap_err()
+                .message()
+                .contains("post-return")
+        );
+        let nested = nested_call.lock().unwrap().take().unwrap();
+        assert_eq!(
+            nested.finish(&mut store).unwrap(),
+            Some(CanonicalValue::U32(0))
+        );
+        assert_eq!(
+            instance
+                .invoke(&mut store, "run", &[CanonicalValue::U32(0)])
+                .unwrap(),
+            Some(CanonicalValue::U32(0))
+        );
+    }
+
+    #[test]
     fn async_component_export_suspends_blocks_reentry_and_resumes() {
         let engine = Engine::default();
         let component = async_lowering_component(&engine);
@@ -10778,21 +11145,34 @@ mod tests {
         let bytes = wasmd_text::encode(
             r#"(component
                 (component $Reader
-                    (core module $Memory (memory (export "mem") 1)
-                        (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 256)))
-                    (core instance $memory (instantiate $Memory))
+                    (canon context.get i32 1 (core func $get))
+                    (canon context.set i32 1 (core func $set))
+                    (core instance $tls (export "get" (func $get)) (export "set" (func $set)))
+                    (core module $Memory
+                        (import "" "get" (func $get (result i32)))
+                        (import "" "set" (func $set (param i32)))
+                        (memory (export "mem") 1)
+                        (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+                            (if (call $get) (then unreachable))
+                            (call $set (i32.const 99))
+                            (i32.const 256)))
+                    (core instance $memory (instantiate $Memory (with "" (instance $tls))))
                     (type $FT (future string))
                     (canon future.read $FT (memory (core memory $memory "mem"))
                         (realloc (core func $memory "realloc")) (core func $read))
                     (canon future.drop-readable $FT (core func $drop))
                     (core module $ReaderCore
+                        (import "tls" "get" (func $get (result i32)))
+                        (import "tls" "set" (func $set (param i32)))
                         (import "" "read" (func $read (param i32 i32) (result i32)))
                         (import "" "drop" (func $drop (param i32)))
                         (func (export "run") (param i32) (result i32)
+                            (call $set (i32.const 42))
                             (if (call $read (local.get 0) (i32.const 16)) (then unreachable))
+                            (if (i32.ne (call $get) (i32.const 42)) (then unreachable))
                             (call $drop (local.get 0))
                             (i32.const 16)))
-                    (core instance $reader (instantiate $ReaderCore (with "" (instance
+                    (core instance $reader (instantiate $ReaderCore (with "tls" (instance $tls)) (with "" (instance
                         (export "read" (func $read)) (export "drop" (func $drop))))))
                     (func (export "read") (param "value" $FT) (result string)
                         (canon lift (core func $reader "run") (memory (core memory $memory "mem"))
@@ -11140,8 +11520,8 @@ mod tests {
             16
         );
         assert!(streams.drop_end(r, 0, StreamEndKind::Readable).is_err());
-        // A ready partial result is delivered by cancel and reclaims the remaining buffer.
-        assert_eq!(streams.cancel(r, 0, StreamEndKind::Readable).unwrap(), 48);
+        // Cancelling reclaims the buffer and reports all three copied elements.
+        assert_eq!(streams.cancel(r, 0, StreamEndKind::Readable).unwrap(), 50);
         assert_eq!(streams.take_ready(r).unwrap(), None);
         assert_eq!(
             streams.write(&mut store, w, 0, vec![None], true).unwrap(),
@@ -11165,6 +11545,61 @@ mod tests {
         assert_eq!(streams.take_ready(w).unwrap(), Some(33));
         streams.drop_end(w, 0, StreamEndKind::Writable).unwrap();
         assert_eq!(streams.live_handle_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn idle_stream_drop_is_delivered_once_by_poll_or_copy() {
+        let streams = ComponentStreamTable::default();
+        let mut store = Store::default();
+        for poll in [true, false] {
+            let pair = streams.new_pair(0).unwrap();
+            let (reader, writer) = (pair as u32, (pair >> 32) as u32);
+            streams
+                .drop_end(reader, 0, StreamEndKind::Readable)
+                .unwrap();
+            // An idle drop event does not make the endpoint cancellable.
+            assert!(streams.cancel(writer, 0, StreamEndKind::Writable).is_err());
+            let dropped = ComponentFutureStatus::Dropped.code();
+            if poll {
+                assert_eq!(streams.take_ready(writer).unwrap(), Some(dropped));
+            } else {
+                assert_eq!(
+                    streams
+                        .write(&mut store, writer, 0, vec![None], true)
+                        .unwrap(),
+                    dropped,
+                );
+            }
+            assert_eq!(streams.take_ready(writer).unwrap(), None);
+            assert!(streams.write(&mut store, writer, 0, vec![], true).is_err());
+            streams
+                .drop_end(writer, 0, StreamEndKind::Writable)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn idle_future_drop_must_be_delivered_before_dropping_the_writer() {
+        let futures = ComponentFutureTable::default();
+        let pair = futures.new_pair(0).unwrap();
+        let (reader, writer) = (pair as u32, (pair >> 32) as u32);
+        futures
+            .drop_end(reader, 0, FutureEndKind::Readable)
+            .unwrap();
+        assert!(futures.cancel(writer, 0, FutureEndKind::Writable).is_err());
+        assert!(
+            futures
+                .drop_end(writer, 0, FutureEndKind::Writable)
+                .is_err()
+        );
+        assert_eq!(
+            futures.take_ready(writer).unwrap(),
+            Some(ComponentFutureStatus::Dropped),
+        );
+        assert_eq!(futures.take_ready(writer).unwrap(), None);
+        futures
+            .drop_end(writer, 0, FutureEndKind::Writable)
+            .unwrap();
     }
 
     #[test]
@@ -11215,6 +11650,23 @@ mod tests {
             .drop_end(replacement_writable, 0, StreamEndKind::Writable)
             .unwrap();
         assert_eq!(streams.live_handle_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn host_owned_readable_stream_closes_when_consumption_fails_or_is_abandoned() {
+        let streams = ComponentStreamTable::default();
+        for read in [true, false] {
+            let handle = streams
+                .host_ready(7, vec![Some(CanonicalValue::U8(42))])
+                .unwrap();
+            let owned = streams.own_readable(handle).unwrap();
+            if read {
+                assert!(owned.drain(0).is_err());
+            } else {
+                drop(owned);
+            }
+            assert_eq!(streams.live_handle_count().unwrap(), 0);
+        }
     }
 
     #[test]

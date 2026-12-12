@@ -18,19 +18,19 @@ directories. No floating WIT downloads or version-string edits in generated bina
 
 Reference implementation: [Wasmtime 48.0.1](https://github.com/bytecodealliance/wasmtime/releases/tag/v48.0.1);
 composer: [wasm-tools 1.259.0](https://github.com/bytecodealliance/wasm-tools/releases/tag/v1.259.0).
-Download URLs, archive SHA-256, and Windows executable SHA-256 are pinned in `toolchain.json`; mismatched
+The [toolchain manifest](../examples/interop/m28-6/toolchain.json) pins download URLs and archive and executable hashes for Linux and Windows. Mismatched
 executable hashes/versions are rejected. Wasmd and the reference execute **the same generated file**, comparing
 stable 0.3.1 interfaces and identical application expectations. This does not claim Wasmtime internally uses
 the project's exact CM revision. Existing CM revision `d98a0c4553fba25d707810777a589bf17a068db6` runs separately as a pinned regression.
 
-```powershell
-./scripts/check-m28-6.ps1 `
-  -PythonExecutable C:/path/to/python.exe `
-  -WasiSpecRoot target/wasi-0.3.1-m28 `
-  -ComponentSpecRoot target/component-model-d98a0c4 `
-  -WasmtimeExecutable C:/path/to/wasmtime.exe `
-  -WasmToolsExecutable C:/path/to/wasm-tools.exe `
-  -FixtureToolchain stable
+```bash
+bash scripts/check-m28-6.sh \
+  --python-executable python3 \
+  --wasi-spec-root target/wasi-0.3.1-m28 \
+  --component-spec-root target/component-model-d98a0c4 \
+  --wasmtime-executable wasmtime \
+  --wasm-tools-executable wasm-tools \
+  --fixture-toolchain stable
 ```
 
 `stable` is only a local toolchain selector; gates require its release and full commit to match pinned values.

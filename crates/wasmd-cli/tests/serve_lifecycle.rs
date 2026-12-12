@@ -2,21 +2,14 @@
 use std::{
     fs,
     io::{BufRead, BufReader},
-    path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{
-        Arc, Barrier,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
-    time::Duration,
+    sync::{Arc, Barrier, mpsc},
+    time::{Duration, Instant},
 };
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Service {
     child: Child,
-    root: PathBuf,
+    _root: tempfile::TempDir,
     url: String,
     lines: mpsc::Receiver<String>,
 }
@@ -30,25 +23,20 @@ impl Drop for Service {
                 eprintln!("server diagnostic: {line}");
             }
         }
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
 impl Service {
     fn start(source: &str, arguments: &[&str]) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "wasmd-serve-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        let module = root.join("service.wasm");
+        let root = tempfile::tempdir().unwrap();
+        let module = root.path().join("service.wasm");
         fs::write(&module, wasmd_text::encode(source).unwrap()).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_wasmd"))
+            .env("WASMD_CONFIG", root.path().join("home"))
             .arg("run")
             .arg(module)
             .args(["-p", "127.0.0.1:0:8080", "-v"])
-            .arg(format!("{}:/data", root.join("data").display()))
+            .arg(format!("{}:/data", root.path().join("data").display()))
             .args(["--lifecycle-metrics", "on"])
             .args(arguments)
             .stdout(Stdio::null())
@@ -66,7 +54,7 @@ impl Service {
         });
         let mut service = Self {
             child,
-            root,
+            _root: root,
             url: String::new(),
             lines,
         };
@@ -84,7 +72,21 @@ impl Service {
     }
 
     fn metrics(&self) -> serde_json::Value {
-        serde_json::from_str(&self.lines.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap()
+        self.event("wasmd.serve.lifecycle")
+    }
+
+    fn event(&self, name: &str) -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if event["event"] == name {
+                return event;
+            }
+        }
     }
 }
 
@@ -187,10 +189,40 @@ fn component_http_uses_snapshot_and_preserves_failure_semantics() {
         let body: serde_json::Value = response.json().unwrap();
         assert_eq!(body["error"]["code"], "WASMD_SERVE_TRAP");
     }
+    let error = service.event("wasmd.serve.error");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("without setting response-outparam")
+    );
     let metrics = (0..3).map(|_| service.metrics()).last().unwrap();
     assert_eq!(metrics["snapshots"]["captures"], 1);
     assert_eq!(metrics["snapshots"]["hits"], 2);
     assert_eq!(metrics["pool"]["in_use"], 0);
+}
+
+#[test]
+fn guest_diagnostics_go_to_the_server_log() {
+    let service = Service::start(
+        r#"(module
+        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 32) "local diagnostic")
+        (func (export "_start")
+            (i32.store (i32.const 0) (i32.const 32))
+            (i32.store (i32.const 4) (i32.const 16))
+            (drop (call $write (i32.const 2) (i32.const 0) (i32.const 1) (i32.const 16)))
+            unreachable))"#,
+        &[],
+    );
+    let response = client().get(&service.url).send().unwrap();
+    assert_eq!(response.status(), 500);
+    let body: serde_json::Value = response.json().unwrap();
+    assert_eq!(body["error"]["code"], "WASMD_SERVE_TRAP");
+    assert!(!body.to_string().contains("local diagnostic"));
+    let error = service.event("wasmd.serve.error");
+    assert_eq!(error["guest_stderr"], "local diagnostic");
 }
 
 #[test]
@@ -242,12 +274,6 @@ fn start_deadline_and_full_queue_are_bounded_and_recover_capacity() {
                 let body: serde_json::Value = response.json().unwrap();
                 if status == 500 {
                     assert_eq!(body["error"]["code"], "WASMD_SERVE_LINK");
-                    assert!(
-                        body["error"]["message"]
-                            .as_str()
-                            .unwrap()
-                            .contains("cancel")
-                    );
                 } else {
                     assert_eq!(body["error"]["code"], "WASMD_SERVE_BUSY");
                 }
@@ -262,6 +288,11 @@ fn start_deadline_and_full_queue_are_bounded_and_recover_capacity() {
     assert!(statuses.contains(&503));
     assert!(statuses.contains(&500));
     for _ in statuses.iter().filter(|status| **status == 500) {
+        let event = service.event("wasmd.serve.error");
+        assert!(
+            event["message"].as_str().unwrap().contains("cancel"),
+            "{event}"
+        );
         assert_eq!(service.metrics()["pool"]["in_use"], 0);
     }
     let next = client().get(&service.url).send().unwrap();

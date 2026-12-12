@@ -22,12 +22,7 @@ Rust integration tests and generated C11/C++17 static assertions verify 64-bit h
 
 ## Native dynamic/static linking
 
-```powershell
-cargo build -p wasmd-c-api --locked -j 1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-c-api-linkage.ps1
-```
-
-```sh
+```bash
 cargo build -p wasmd-c-api --locked -j 1
 bash scripts/check-c-api-linkage.sh target/debug target/c-api-linkage
 ```
@@ -53,4 +48,4 @@ These are **unsigned development SDK candidates**, without automatic uploads/pub
 
 `.github/workflows/c-api.yml` configures six Windows/Ubuntu/macOS × interpreter/Cranelift jobs: generated-file checks, negatives, C ABI tests, both native linking modes, candidate packaging/verification, and log/artifact uploads. No commits, pushes, or manual workflow runs occurred. Three-platform exit criteria require actual runner results.
 
-Windows full-workspace/dual-backend gates use `scripts/check-m25-3.ps1`; Linux containers separately verify C API/tools/native consumers, not full Linux workspace or minimum Rust compatibility. See [M25.3 acceptance](M25_3_ACCEPTANCE.md) for final results and pending platforms.
+The full-workspace and dual-backend checks use `scripts/check-m25-3.sh`; Linux containers separately verify C API/tools/native consumers, not full Linux workspace or minimum Rust compatibility. See [M25.3 acceptance](M25_3_ACCEPTANCE.md) for final results and pending platforms.

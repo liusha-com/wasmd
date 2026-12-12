@@ -34,7 +34,7 @@ The script prepares ignored `wit/deps` directories from the audited snapshots in
 `crates/wasmd-wasi-02/wit/0.3.1`, builds with this workspace's committed Cargo.lock,
 composes with the pinned wasm-tools, and records commands, exit codes, stdout,
 stderr, binary hashes, WIT interfaces, wasmd inspect JSON, HTTP headers/bodies,
-and copies of the application source. Run `scripts/check-m28-6.ps1` for the full
+and copies of the application source. Run `scripts/check-m28-6.sh` for the full
 gate including upstream WIT identity and fixed Component Model regression checks.
 
 WASI WIT originates at WebAssembly/WASI commit

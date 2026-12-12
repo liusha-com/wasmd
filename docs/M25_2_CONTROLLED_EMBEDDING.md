@@ -80,10 +80,10 @@ transaction protocol; callers must provide synchronization/application protocols
 
 ## Examples and reproduction
 
-```powershell
+```bash
 cargo build -p wasmd-c-api --locked -j 1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-c-api-native.ps1 -OutputDirectory target/m25-2-native
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-2.ps1
+bash scripts/check-c-api-native.sh --output-directory target/m25-2-native
+bash scripts/check-m25-2.sh
 ```
 
 `examples/hello.c` verifies legacy functionality; `examples/embedding.c` verifies configuration, explicit imports,

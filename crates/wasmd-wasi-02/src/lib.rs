@@ -8,10 +8,16 @@ mod http;
 mod sockets;
 mod stdio_03;
 
-pub use http::{IncomingHttpRequest, OutgoingHttpResponse, handle_incoming, handle_incoming_03};
+pub use http::{
+    HttpFilterAction, HttpFilterRequest, HttpFilterRequestOptions, IncomingHttpRequest,
+    OutgoingHttpResponse, handle_filter_request_03, handle_filter_response_03, handle_incoming,
+    handle_incoming_03,
+};
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -39,6 +45,8 @@ pub const WASI_02_SUPPORTED_VERSIONS: &[&str] = &[
     WASI_02_RUST_STD_VERSION,
     WASI_02_VERSION,
 ];
+/// Exact stable WASI 0.3 patch versions registered by [`add_wasi_03_to_linker`].
+pub const WASI_03_SUPPORTED_VERSIONS: &[&str] = &["0.3.0", "0.3.1", "0.3.2", "0.3.3"];
 /// Imported interface families implemented by the WASI 0.2 host layer.
 pub const WASI_02_INTERFACE_FAMILIES: &[&str] = &[
     "wasi:io/error",
@@ -98,6 +106,8 @@ struct OutputStream {
 
 #[derive(Clone, Debug)]
 enum OutputTarget {
+    Stdout,
+    Stderr,
     File(FileOutputTarget),
     HttpBody(Arc<Mutex<Vec<u8>>>),
 }
@@ -186,6 +196,7 @@ pub struct Wasi02Ctx {
     monotonic_origin: Instant,
     preopens: Vec<(Arc<FsDescriptor>, String)>,
     http_allowed_authorities: Option<Vec<String>>,
+    http_routes: BTreeMap<String, SocketAddr>,
     max_http_header_bytes: u64,
     http_timeout: Duration,
 }
@@ -265,11 +276,13 @@ pub struct Wasi02CtxBuilder {
     stdin: Option<Vec<u8>>,
     capture_stdout: bool,
     capture_stderr: bool,
+    inherit_output: bool,
     wall_clock: bool,
     monotonic_clock: bool,
     deterministic_clock_nanos: Option<u64>,
     preopens: Vec<PreopenConfig>,
     http_allowed_authorities: Option<Vec<String>>,
+    http_routes: Vec<(String, SocketAddr)>,
     max_http_header_bytes: u64,
     http_timeout: Duration,
 }
@@ -287,11 +300,13 @@ impl Default for Wasi02CtxBuilder {
             stdin: None,
             capture_stdout: false,
             capture_stderr: false,
+            inherit_output: false,
             wall_clock: false,
             monotonic_clock: false,
             deterministic_clock_nanos: None,
             preopens: Vec::new(),
             http_allowed_authorities: None,
+            http_routes: Vec::new(),
             max_http_header_bytes: DEFAULT_MAX_HTTP_HEADER_BYTES,
             http_timeout: DEFAULT_HTTP_TIMEOUT,
         }
@@ -338,6 +353,13 @@ impl Wasi02CtxBuilder {
     #[must_use]
     pub fn stdin_bytes(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(bytes.into());
+        self
+    }
+
+    /// Streams writes to the host's stdout and stderr, bypassing in-memory capture.
+    #[must_use]
+    pub const fn inherit_output(mut self) -> Self {
+        self.inherit_output = true;
         self
     }
 
@@ -434,6 +456,14 @@ impl Wasi02CtxBuilder {
         self
     }
 
+    /// Grants HTTP access to one logical service at a specific loopback listener.
+    /// An omitted logical port denotes port 80. The logical authority is sent as Host.
+    #[must_use]
+    pub fn http_route(mut self, authority: impl Into<String>, destination: SocketAddr) -> Self {
+        self.http_routes.push((authority.into(), destination));
+        self
+    }
+
     /// Sets the aggregate request or response header byte limit.
     #[must_use]
     pub const fn max_http_header_bytes(mut self, limit: u64) -> Self {
@@ -524,11 +554,11 @@ impl Wasi02CtxBuilder {
         let stdin = self
             .stdin
             .map(|bytes| Arc::new(Mutex::new(InputStream { bytes, cursor: 0 })));
-        let output = || {
+        let output = |destination| {
             Arc::new(Mutex::new(OutputStream {
                 bytes: Vec::new(),
                 permit: 0,
-                target: None,
+                target: self.inherit_output.then_some(destination),
             }))
         };
         Ok(Wasi02Ctx {
@@ -541,14 +571,17 @@ impl Wasi02CtxBuilder {
             max_stream_bytes: self.max_stream_bytes,
             write_permit: self.write_permit.min(self.max_stream_bytes),
             stdin,
-            stdout: self.capture_stdout.then(output),
-            stderr: self.capture_stderr.then(output),
+            stdout: (self.capture_stdout || self.inherit_output)
+                .then(|| output(OutputTarget::Stdout)),
+            stderr: (self.capture_stderr || self.inherit_output)
+                .then(|| output(OutputTarget::Stderr)),
             wall_clock: self.wall_clock,
             monotonic_clock: self.monotonic_clock,
             deterministic_clock_nanos: self.deterministic_clock_nanos,
             monotonic_origin: Instant::now(),
             preopens,
             http_allowed_authorities: self.http_allowed_authorities,
+            http_routes: http::build_routes(self.http_routes)?,
             max_http_header_bytes: self.max_http_header_bytes,
             http_timeout: self.http_timeout,
         })
@@ -578,10 +611,20 @@ pub fn add_to_linker(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>) {
 /// This is exported for the `wasmd-wasi-03` compatibility crate. Applications should normally
 /// call that crate's `add_to_linker` entry point instead.
 pub fn add_wasi_03_to_linker(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>) {
-    for version in ["0.3.0", "0.3.1"] {
+    add_wasi_03_hosts(linker, context, false);
+}
+
+/// Links the WASI 0.3 host and enables the experimental `http-filter` WIT
+/// declarations for 0.3.3. Network access still requires an explicit grant.
+pub fn add_wasi_03_http_filter_to_linker(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>) {
+    add_wasi_03_hosts(linker, context, true);
+}
+
+fn add_wasi_03_hosts(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, http_filter: bool) {
+    for &version in WASI_03_SUPPORTED_VERSIONS {
         add_wasi_03_version(linker, context, version);
+        contract_031::register(linker, version, http_filter);
     }
-    contract_031::register(linker);
 }
 
 /// Checks a WASI 0.3 command function before executing guest code.
@@ -591,7 +634,8 @@ pub fn add_wasi_03_to_linker(linker: &mut ComponentLinker, context: &Arc<Wasi02C
 pub fn validate_wasi_03_command(
     function: &wasmd::ComponentFunc,
 ) -> Result<(), wasmd::ComponentExecutionError> {
-    contract_031::check_entrypoint(function, "wasi:cli/run", "run")
+    // The stable command signature is identical across these patch releases.
+    contract_031::check_entrypoint(function, "wasi:cli/run@0.3.3", "run")
 }
 
 fn add_wasi_03_version(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, version: &str) {
@@ -1262,6 +1306,16 @@ fn write_output_bytes(
 ) -> Result<(), wasmd::ComponentExecutionError> {
     if let Some(target) = &mut output.target {
         match target {
+            OutputTarget::Stdout => {
+                let mut out = std::io::stdout().lock();
+                out.write_all(bytes)
+                    .and_then(|()| out.flush())
+                    .map_err(|error| host_error(&error.to_string()))?;
+            }
+            OutputTarget::Stderr => std::io::stderr()
+                .lock()
+                .write_all(bytes)
+                .map_err(|error| host_error(&error.to_string()))?,
             OutputTarget::File(target) => {
                 let mut file = lock_result(&target.file)?;
                 if target.append {
@@ -1530,7 +1584,7 @@ fn add_exit(linker: &mut ComponentLinker, version: &str) {
             "wasi:cli/exit.exit expects one payload-free result",
         )),
     });
-    if matches!(version, WASI_02_VERSION | "0.3.0" | "0.3.1") {
+    if version == WASI_02_VERSION || WASI_03_SUPPORTED_VERSIONS.contains(&version) {
         linker.define_instance_func(
             &interface,
             "exit-with-code",

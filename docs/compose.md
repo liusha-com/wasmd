@@ -1,0 +1,213 @@
+# Deploying with wasmd.yaml
+
+Run `wasmd compose up` from the directory containing `wasmd.yaml`. It starts the
+project in the foreground and streams each service's stdout and stderr with a
+service-name prefix. Press Ctrl+C to stop the project. `wasmd compose` is shorthand
+for `wasmd compose up`. Append `-d` or `--detach` to either form for background execution.
+
+The [two-service example](../examples/compose/wasmd.yaml) includes the Wasm binaries
+and their WAT sources.
+
+```sh
+cd examples/compose
+wasmd compose config
+wasmd compose up -d
+wasmd compose ps
+```
+
+Open <http://localhost:8080/> and send a message from the page. The browser
+posts to `/echo` on the same origin. The gateway uses the fixed backend address
+`catalog:8137`. Only `POST /echo` adds a line to the history volume.
+To send a request from the terminal, use the public gateway address.
+
+```sh
+curl --data 'hello' http://localhost:8080/echo
+wasmd compose down
+wasmd compose logs --tail 5 backend
+wasmd volume inspect echo-demo_history
+```
+
+| Command | Effect |
+| --- | --- |
+| `wasmd compose -f FILE up` | Select a different manifest. Its canonical path identifies the running project. |
+| `wasmd compose config` | Check references, dependencies, mounts and networks before startup. Render settings with guest environment values redacted. Use `--services` to list service names. |
+| `wasmd compose ps` | List running services, their published ports and their internal guest ports. |
+| `wasmd compose ps --all` (`-a`) | List services in every state, including stopped and exited services, until the project is taken down. |
+| `wasmd compose ps --quiet` (`-q`) | Print only running instance IDs. Combine with `-a` to include all project instances. |
+| `wasmd compose logs -f [SERVICE...]` | Follow selected logs, or all services by default. Ctrl+C detaches the viewer. Use `--tail N` for the last N lines per service. |
+| `wasmd compose down` | Stop services in reverse launch order. Keep volume data and log files. |
+| `wasmd compose down --remove` | Stop services, then permanently delete eligible project volumes. Keep log files. |
+
+Both forms of `wasmd compose down` remove the project's service records. Use
+`wasmd compose logs` to read the retained output.
+
+Run `wasmd ps` from any directory to list running instances across projects
+sharing the same `WASMD_CONFIG`. This includes standalone `wasmd run` commands
+and direct `.wasm` or `.wat` invocations. `wasmd ps -a` also lists exited
+standalone instances and Compose services until their project is taken down.
+Both commands show the same columns in the same order. Only the selected
+project appears in `wasmd compose ps`. Use `-q` for IDs only or `--json` for
+an object containing an `instances` array. Each entry has `id`, `name`,
+`module`, `pid`, `status` and `ports`. With `-q --json`, entries are ID strings.
+
+To stop a single service, run `wasmd stop echo-demo/gateway`. Its record stays
+visible in `wasmd ps -a`, and its backend dependency keeps running.
+HTTP requests in progress have up to 10 seconds to finish. Use
+`wasmd stop -t 3 echo-demo/gateway` to allow three seconds, or `-t 0` for
+an immediate stop.
+`wasmd rm echo-demo/gateway` removes the stopped instance's record.
+`wasmd rm -f echo-demo/gateway` stops and removes the service in one command.
+Both commands preserve volumes, accept multiple targets and support `--json`.
+Identify each target by full ID, unique ID prefix, unique name or `project/service`.
+
+To select a Compose file, place `-f FILE` before the Compose subcommand. After
+`logs`, `-f` means follow. Foreground and detached projects append logs under
+`deployments` in the Wasmd configuration directory.
+`--json` sends foreground service output to stderr and reserves stdout for the
+command result. `logs --json` emits one JSON object per line.
+
+## Public and private services
+
+```yaml
+name: shop
+services:
+  frontend:
+    source: https://github.com/OWNER/PROJECT/releases/download/v1.2.0/frontend.wasm
+    ports: ["127.0.0.1:${PUBLIC_PORT:-8080}:8080"]
+    depends_on: [billing]
+    networks: [edge, backend]
+    environment:
+      BILLING_URL: http://billing:8081
+  billing:
+    source: ./private/billing.wasm
+    expose: [8081]
+    networks: [backend]
+    volumes: ["billing-data:/data"]
+    env_file: ./billing.env
+    environment:
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+volumes:
+  billing-data: # down --remove can permanently delete the billing records stored here.
+networks:
+  edge:
+  backend:
+    internal: true
+```
+
+Replace the public URL with a tagged release asset you own and copy the private
+Wasm file to the indicated path on the server. For an existing GitHub Release,
+`gh release upload v1.2.0 ./dist/frontend.wasm --repo OWNER/PROJECT` publishes
+the selected file in your application's release. Wasmd reads local source files
+directly on the deployment host.
+
+Each service requires `source`. A local source may be an absolute path or a path
+relative to the manifest. Public sources use tagged GitHub Release asset URLs.
+Use the optional `sha256` field to verify the exact bytes of either source.
+Release downloads have a 256 MiB size limit and a 120-second request timeout.
+Wasmd verifies cached content on reuse, so a previously downloaded tag works
+offline. Use a new tag or digest to deploy updated content. The cache lives in
+`cache/github` under the Wasmd configuration directory. Run a small, working
+mixed-source example with `wasmd compose -f examples/deployment/wasmd.yaml up`.
+
+The optional `.env` next to the manifest supplies values for `${NAME}` and
+`${NAME:-default}` in string fields. The invoking environment takes precedence.
+Use `$$` for a literal dollar sign. Set `environment` to pass specific values
+to a guest. Use `env_file` to grant variables from one file or a list of files.
+Later files override earlier ones, and `environment` overrides all of them.
+Relative file paths and bind mounts resolve from the manifest directory.
+
+Use either a mapping or a list of `KEY=VALUE` strings for `environment`. Pass
+guest arguments as a list under `args` or `command`. `fuel` and `timeout_ms` use
+the matching `wasmd run` limits. The short `depends_on` list waits for each
+dependency to finish instantiation or bind its HTTP socket before launching its
+dependents. A successful one-shot command leaves peers running. A failed service
+stops the project. Run `wasmd compose down` followed by `wasmd compose up` to apply configuration changes.
+
+## Volumes
+
+Declare a top-level volume and mount it in each service that needs it. In the
+example, `billing-data` is stored as `shop_billing-data`. The project name defaults
+to the manifest directory name. An explicit `name` on a volume selects the exact
+storage name, and `external: true` requires an existing volume. Undeclared volume
+names retain their original global names for compatibility. A host bind such as
+`./files:/files` resolves relative to the manifest. Multiple mounts are supported.
+
+`wasmd compose down --remove` deletes only volumes
+that Wasmd recorded as created and owned by this manifest. These include declared
+volumes with default or explicit names and automatically created HTTP data volumes.
+Bind mounts, external volumes, undeclared global names, pre-existing volumes and
+volumes from older releases without ownership records are preserved.
+
+Wasmd records ownership when it creates the volume. Editing or deleting the
+manifest does not change which volumes a cleanup at that same path can remove.
+You can run `wasmd compose down --remove` after a plain `wasmd compose down` and retry it after other
+services release their mounts. `wasmd compose down --remove --json` lists the
+names in `removed_volumes` and `in_use_volumes`.
+
+### Cleaning up volumes across projects
+
+`wasmd volume prune` works across the current Wasmd configuration directory.
+By default it selects unused volumes whose names consist of `run-` followed by
+exactly 24 lowercase hexadecimal digits. This name check also matches volumes
+from older releases and manually created volumes with matching names.
+
+```sh
+wasmd volume prune --dry-run
+wasmd volume prune --all --dry-run --json
+```
+
+`--all` (`-a`) includes every unused named volume, including external volumes
+and volumes belonging to stopped projects. Pruning asks for confirmation before
+deleting data. Noninteractive use requires `--dry-run` or `--force` (`-f`).
+`--force` skips only the prompt. Use `wasmd volume rm NAME [NAME...]` to
+permanently delete specific volumes without a prompt. It refuses volumes in use.
+
+With `--json`, a prune preview reports `candidate_volumes` and a completed prune
+reports `removed_volumes`. Both include `in_use_volumes`.
+
+The usage check covers current Compose and direct `wasmd run` processes sharing
+the same Wasmd configuration directory. Older Wasmd processes and programs
+accessing volume files directly may go undetected. Stop them before deleting
+their data.
+
+## Service networks
+
+Services share a project-local `default` network unless they select networks
+explicitly. WASI HTTP 0.2 and 0.3 clients can call peers by service name or a
+network-specific alias at the guest port, for example `http://billing:8081`.
+The resolver only supplies routes for networks shared by the caller and peer.
+The [gateway example](../examples/compose/wasmd.yaml) uses `catalog` as an alias.
+
+Each service has one HTTP handler. `ports` publishes it on a host address,
+and host port `0` requests an available port. `expose` alone gives a handler a
+guest port backed by an ephemeral loopback listener. An auto-detected HTTP
+component without either field uses guest port 8080 on loopback. Local host
+processes can reach loopback listeners. Network membership controls WASI HTTP
+routing, without OS network namespaces or general TCP/UDP service discovery.
+
+Outgoing requests to external authorities require an explicit `allow_http`
+list. Services attached only to networks with `internal: true` cannot request
+external HTTP grants. Use `network_mode: none` for a command with no network
+access.
+
+## Running a WASI HTTP service
+
+`wasmd run` automatically serves a standalone WASI HTTP component on
+`0.0.0.0:8080`. Use `-p` for an explicit port mapping or to serve a legacy
+Core Preview 1 HTTP module. Use `--invoke NAME` to invoke an export as a command.
+
+```sh
+wasmd run -e LOG_LEVEL=info ./api.wasm -p 127.0.0.1:8080:8080 -v api-data:/data
+```
+
+`-p` accepts one TCP mapping in the form `[HOST_IP:]HOST_PORT:GUEST_PORT`.
+`-v` accepts `NAME:/guest/path` or `HOST_PATH:/guest/path`.
+Named volumes persist under the Wasmd configuration directory. HTTP services
+without an explicit `/data` mount get one based on the local artifact path.
+Manage named volumes with `wasmd volume create NAME`, `wasmd volume ls` and
+`wasmd volume inspect NAME`. `WASMD_CONFIG` overrides the default
+`~/.wasmd` directory.
+
+Each component request has an independent Store, fuel and deadline. Grant
+outbound HTTP access with `--allow-http AUTHORITY`. See `wasmd run --help-all`
+for request limits, worker counts and other HTTP tuning options.

@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-// Compiled by check-m23-4.ps1, never downloaded or loaded implicitly.
+// Compiled by check-m23-4.sh, never downloaded or loaded implicitly.
 #[no_mangle]
 #[inline(never)]
 pub extern "C" fn debug_trap() {

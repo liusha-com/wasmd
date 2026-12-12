@@ -5,9 +5,9 @@ new guest ABI or an implementation of the wasm-c-api standard.
 
 From the repository root:
 
-```powershell
+```bash
 cargo build -p wasmd-c-api --locked -j 1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-c-api-native.ps1
+bash scripts/check-c-api-native.sh
 ```
 
 The native gate compiles `examples/hello.c` as C11 and C++17, links the actual
@@ -45,12 +45,12 @@ cargo run -p wasmd-c-api-tools --locked -j 1 -- generate
 
 Do not edit include/wasmd.h manually. Generation refuses ABI drift and never updates
 abi/v1.1.txt automatically. Common header contracts live in abi/contract.h.in.
-Use scripts/check-c-api-linkage.ps1 on Windows or check-c-api-linkage.sh on Unix for
-C11/C++17 shared/static consumers. Full Windows gate: scripts/check-m25-3.ps1.
+Use `bash scripts/check-c-api-linkage.sh` for
+C11/C++17 shared/static consumers. Run the full gate with `bash scripts/check-m25-3.sh`.
 SDK creation/verification and release limitations are documented in
 [M25.3](../../docs/M25_3_ABI_AND_DISTRIBUTION.md).
 
 See [the plan](../../docs/M25_C_API_AND_BINDINGS.md),
 [callback/memory contracts](../../docs/M25_2_CONTROLLED_EMBEDDING.md) and
 [local acceptance](../../docs/M25_2_ACCEPTANCE.md). Run the full local gate with
-`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-2.ps1`.
+`bash scripts/check-m25-2.sh`.

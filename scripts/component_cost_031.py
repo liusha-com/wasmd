@@ -8,6 +8,7 @@ import platform
 import random
 import statistics
 import subprocess
+from interop_031 import executable_path, platform_tools
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -48,14 +49,14 @@ def summarize(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--probe', type=Path, required=True)
-    parser.add_argument('--wasm-tools', type=Path, required=True)
+    parser.add_argument('--probe', type=executable_path, required=True)
+    parser.add_argument('--wasm-tools', type=executable_path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    probe, tools = args.probe.resolve(), args.wasm_tools.resolve()
-    pin = json.loads((ROOT / 'examples/interop/m28-6/toolchain.json').read_text())['windows']['wasm_tools']
+    probe, tools = args.probe, args.wasm_tools
+    pin = platform_tools(json.loads((ROOT / 'examples/interop/m28-6/toolchain.json').read_text()))['wasm_tools']
     if digest(tools) != pin['sha256']:
         raise ValueError('wasm-tools identity mismatch')
     map_source = (ROOT / 'crates/wasmd/tests/fixtures/map-fuzz-echo.wat').read_text()

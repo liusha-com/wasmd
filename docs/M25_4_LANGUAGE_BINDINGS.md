@@ -9,7 +9,7 @@
 
 Callers provide explicit trusted native-library paths, without PATH/cwd guessing, downloads, or wheel bundling. One normalized path reuses a resident library object; unloading and cross-library handles are unavailable. The binding uses standard-library ctypes. See [official ctypes documentation](https://docs.python.org/3/library/ctypes.html) for cdecl and strong callback references. ABI thread/Store lifetime requirements are stricter than general ctypes rules.
 
-See the [Python README](../bindings/python/README.md) for installation, two complete examples, and APIs. `scripts/check-m25-4.ps1` builds/installs offline wheels into fresh directories, imports installed packages, and serially builds/tests interpreter/Cranelift DLLs. Unix scripts accept two previously verified native libraries and an install directory. No PyPI package was published; public-index name availability/publication review remains pending.
+See the [Python README](../bindings/python/README.md) for installation, two complete examples, and APIs. `scripts/check-m25-4.sh` builds/installs offline wheels into fresh directories, imports installed packages, and serially builds/tests interpreter/Cranelift DLLs. Unix scripts accept two previously verified native libraries and an install directory. No PyPI package was published; public-index name availability/publication review remains pending.
 
 ## Key semantics
 

@@ -734,7 +734,7 @@ totals plus current/peak queued and active gauges. The metrics contain no guest-
 so their cardinality is bounded. Worker operation panics remain contained as stable host traps.
 
 The release microbenchmark now measures asynchronous dispatch in addition to parsing, validation,
-cache loading, instantiation and Core invocation. `scripts/check-benchmark.ps1` compares a candidate
+cache loading, instantiation and Core invocation. `scripts/check-benchmark.sh` compares a candidate
 with a baseline captured on the same host and fails when any latency metric exceeds the selected
 percentage budget; it deliberately does not encode cross-machine absolute timing thresholds.
 Both benchmark scripts run on Windows PowerShell 5 as well as PowerShell 7.

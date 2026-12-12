@@ -68,11 +68,11 @@ Preview 1 suites, host units, and applications were retested separately without 
 
 ## Retest entry points
 
-First verify specification sources with `scripts/check-spec.ps1` and `scripts/check-wasi-031-baseline.py`,
+First verify specification sources with `scripts/check-spec.sh` and `scripts/check-wasi-031-baseline.py`,
 then build `cargo build -p wasmd-spec-test --features cranelift --bins --release --locked -j 1`
 and `cargo build -p wasmd-cli --locked -j 1`.
 
-Use `scripts/check-m28-8-matrix.ps1` on Windows and `scripts/check-m28-8-matrix.sh` on Unix. Core points to
+Use `bash scripts/check-m28-8-matrix.sh`. Core points to
 `spec/test/core`; Component points to the pinned checkout root, preserving the complete baseline. Do not pass
 its `test` subdirectory, whose `nyi.txt` excludes baseline files. Preview 1 points to the pinned suite's
 `tests` directory. Always use fresh output directories. Scripts strictly check baseline totals, never reclassify

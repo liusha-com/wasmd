@@ -105,8 +105,8 @@ This is not a sandbox for Python host callbacks; guest fuel does not bound host 
 
 ## Local validation
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-4.ps1 -PythonExecutable C:\path\to\python.exe
+```bash
+bash scripts/check-m25-4.sh --python-executable python3
 ```
 
 The gate builds and installs a wheel offline into a fresh target directory, verifies

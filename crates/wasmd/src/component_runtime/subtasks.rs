@@ -20,10 +20,10 @@ thread_local! {
     static PROGRESS_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-struct ProgressDepth;
+pub(super) struct ProgressDepth;
 
 impl ProgressDepth {
-    fn enter() -> Result<Self, ComponentExecutionError> {
+    pub(super) fn enter() -> Result<Self, ComponentExecutionError> {
         PROGRESS_DEPTH.with(|depth| {
             if depth.get() >= 64 {
                 return Err(resource_error("subtask scheduler recursion limit exceeded"));
@@ -37,6 +37,24 @@ impl ProgressDepth {
 impl Drop for ProgressDepth {
     fn drop(&mut self) {
         PROGRESS_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+// Held across suspension for a blocking cancellation, and across the eager
+// cancellation callback for either form. A callback can reenter the caller.
+pub(super) struct CancellationWait {
+    table: ComponentWaitableSetTable,
+    handle: u32,
+}
+
+impl Drop for CancellationWait {
+    fn drop(&mut self) {
+        self.table
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_waiters
+            .remove(&self.handle);
     }
 }
 
@@ -110,6 +128,7 @@ pub(super) struct SubtaskEntry {
 }
 
 struct PendingSubtask {
+    thread_owner: super::threads::ParkedSubtask,
     scope: Option<u64>,
     loans: Vec<Arc<super::loans::ResourceLoan>>,
     native: Arc<NativeAsyncLift>,
@@ -245,6 +264,15 @@ impl Drop for TaskFrameGuard<'_> {
 }
 
 impl PendingSubtask {
+    fn dispatch_state(&self) -> DispatchState {
+        DispatchState {
+            shared: self.native.task.clone(),
+            index: self.frame.as_ref().and_then(|frame| frame.thread_index),
+            exclusive: (!self.native.async_ || self.native.options.callback.is_some())
+                .then(|| self.exclusive.clone()),
+        }
+    }
+
     fn wait_dependency(&self) -> Option<(ComponentWaitableSetTable, u32, bool)> {
         if self.arguments.is_some() || self.finished {
             return None;
@@ -260,13 +288,20 @@ impl PendingSubtask {
             ))
         } else if self.packed & 15 == 2 {
             let callback = self.native.options.callback.as_ref()?;
+            if self.cancel_requested && !self.frame.as_ref()?.cancellation_delivered {
+                return None;
+            }
             Some((callback.waitables.clone(), self.packed >> 4, true))
         } else {
             None
         }
     }
-    fn step(&mut self, store: &mut Store) -> Result<u32, ComponentExecutionError> {
-        let result = self.step_inner(store);
+    fn step(
+        &mut self,
+        store: &mut Store,
+        poll_children: bool,
+    ) -> Result<u32, ComponentExecutionError> {
+        let result = self.step_inner(store, poll_children);
         if result.is_err() && self.frame.is_some() {
             if let Ok(state) = self.native.task.lock() {
                 state
@@ -277,20 +312,30 @@ impl PendingSubtask {
         result
     }
 
-    fn step_inner(&mut self, store: &mut Store) -> Result<u32, ComponentExecutionError> {
+    fn step_inner(
+        &mut self,
+        store: &mut Store,
+        poll_children: bool,
+    ) -> Result<u32, ComponentExecutionError> {
         let _depth = ProgressDepth::enter()?;
         store.check_interrupt()?;
         if self.finished {
             if self.arguments.is_some() {
                 return Ok(3); // cancelled before argument transfer
             }
-            return Ok(
-                if self.frame.as_ref().is_some_and(|frame| frame.cancelled) {
-                    4
-                } else {
-                    2
-                },
-            );
+            if !self.threads_exited() {
+                let active = self
+                    .native
+                    .task
+                    .lock()
+                    .map_err(|_| resource_error("component task lock is poisoned"))?
+                    .active;
+                if !active {
+                    super::threads::progress(&self.native.task, store)?;
+                }
+            }
+            super::threads::synchronize(self.frame.as_mut().expect("exited task frame"))?;
+            return self.publish_result(store);
         }
         let native = &self.native;
         let callback = native.options.callback.as_ref();
@@ -315,7 +360,7 @@ impl PendingSubtask {
                     .as_ref()
                     .and_then(std::sync::Weak::upgrade)
                     .is_some_and(|owner| !Arc::ptr_eq(&owner, &self.exclusive));
-            if current.active
+            if current.active_on_other_store(store)
                 || locked
                 || (starting
                     && (current.backpressure != 0
@@ -355,7 +400,9 @@ impl PendingSubtask {
                 1 => Some((0, 0, 0)),
                 2 => {
                     let callback = callback.expect("callback wait status");
-                    callback.waitables.progress_subtasks(store)?;
+                    if poll_children {
+                        callback.waitables.progress_subtasks(store)?;
+                    }
                     let event = take_waitable_event(
                         &callback.waitables,
                         &callback.futures,
@@ -378,7 +425,15 @@ impl PendingSubtask {
             .map_err(|_| resource_error("component task state lock is poisoned"))?;
         // The event lookup above can progress other instances. Recheck admission
         // before installing this task frame; single-Store execution never overlaps Core.
-        if current.active || (starting && current.backpressure != 0) {
+        if current.active_on_other_store(store)
+            || (starting && current.backpressure != 0)
+            || (needs_exclusive
+                && current
+                    .exclusive
+                    .as_ref()
+                    .and_then(std::sync::Weak::upgrade)
+                    .is_some_and(|owner| !Arc::ptr_eq(&owner, &self.exclusive)))
+        {
             return Ok(if starting {
                 0
             } else if self.resolved {
@@ -393,6 +448,7 @@ impl PendingSubtask {
         }
         let mut frame = self.frame.take().unwrap_or_else(|| ComponentTaskState {
             active: true,
+            active_store: Some(store.continuation_identity()),
             poisoned: current.poisoned.clone(),
             thread_table: current.thread_table.clone(),
             result_type: native.ty.result,
@@ -410,6 +466,7 @@ impl PendingSubtask {
             current.exclusive.clone()
         };
         frame.waiting_to_enter = current.waiting_to_enter;
+        super::threads::park_subtask(&frame, None, false)?;
         frame.cancellation_requested = self.cancel_requested;
         if event.is_some_and(|event| event.0 == 6) {
             frame.cancellation_delivered = true;
@@ -475,11 +532,9 @@ impl PendingSubtask {
                     vec![Value::I32(code), Value::I32(index), Value::I32(payload)],
                 )?);
             }
-            if let Poll::Ready(results) = super::threads::resume(
-                self.core.as_mut().expect("Core continuation"),
-                &native.task,
-                store,
-            ) {
+            if let Poll::Ready(results) =
+                super::threads::resume(&mut self.core, &native.task, store, false)
+            {
                 let results = results?;
                 self.core = None;
                 if !native.async_ {
@@ -499,7 +554,8 @@ impl PendingSubtask {
                         .map_err(|_| resource_error("component task state lock is poisoned"))?
                         .returned = Some(TaskResult(value));
                     if let Some(post_return) = &native.options.post_return {
-                        let _guard = super::post_return::Guard::enter(native.task.clone(), None)?;
+                        let _guard =
+                            super::post_return::Guard::enter(native.task.clone(), store, None)?;
                         post_return.call(store, &results)?;
                     }
                     self.packed = 0;
@@ -545,7 +601,35 @@ impl PendingSubtask {
                     )?,
             );
         }
-        let frame = self.frame.as_ref().expect("suspended task frame");
+        self.finished = self.packed.trailing_zeros() >= 4;
+        if self.finished {
+            super::threads::finish(self.frame.as_mut().expect("exited task frame"));
+        } else {
+            self.thread_owner.callback_loop = self.core.is_none();
+            super::threads::park_subtask(
+                self.frame.as_ref().expect("parked task frame"),
+                Some(self.thread_owner.clone()),
+                self.core.is_none() && self.packed & 0xf == 1,
+            )?;
+        }
+        self.publish_result(store)
+    }
+
+    // Exiting the implicit thread leaves an unresolved subtask in STARTED.
+    // After its last thread exits there can never be a resolve event.
+    fn threads_exited(&self) -> bool {
+        self.finished
+            && self.frame.as_ref().is_none_or(|frame| {
+                frame
+                    .outcome
+                    .lock()
+                    .is_ok_and(|outcome| outcome.explicit_threads == 0)
+            })
+    }
+
+    fn publish_result(&mut self, store: &mut Store) -> Result<u32, ComponentExecutionError> {
+        let native = &self.native;
+        let frame = self.frame.as_ref().expect("subtask frame");
         if !self.resolved {
             if let Some(TaskResult(value)) = &frame.returned {
                 if let SubtaskResult::Synchronous(slot) = &self.result {
@@ -580,12 +664,6 @@ impl PendingSubtask {
                 self.resolved = true;
             }
         }
-        self.finished = self.packed.trailing_zeros() >= 4;
-        if self.finished && !self.resolved {
-            return Err(resource_error(
-                "async component task exited without calling task.return",
-            ));
-        }
         Ok(if frame.cancelled {
             4
         } else if self.resolved {
@@ -596,31 +674,54 @@ impl PendingSubtask {
     }
 }
 
-impl ComponentWaitableSetTable {
-    pub(super) fn progress_resolved_subtasks(
-        &self,
-        store: &mut Store,
-    ) -> Result<(), ComponentExecutionError> {
-        let handles = self
-            .inner
-            .lock()
-            .map_err(|_| resource_error("subtask table lock is poisoned"))?
-            .subtasks
-            .iter()
-            .filter_map(|(&handle, entry)| {
-                entry
-                    .job
-                    .as_ref()
-                    .filter(|job| job.resolved)
-                    .map(|_| handle)
-            })
-            .collect::<Vec<_>>();
-        for handle in handles {
-            self.progress_subtask(handle, store)?;
-        }
-        Ok(())
-    }
+// Capture references while holding the caller's table lock, then inspect the
+// callee after releasing it. The caller and callee may share the same table.
+struct DispatchState {
+    shared: Arc<Mutex<ComponentTaskState>>,
+    index: Option<u32>,
+    exclusive: Option<Arc<()>>,
+}
 
+enum DispatchStatus {
+    MayRun(Option<Arc<()>>),
+    WaitingForLock(Arc<()>),
+    NoResumer,
+}
+
+impl DispatchState {
+    fn status(&self) -> Result<DispatchStatus, ComponentExecutionError> {
+        let state = self
+            .shared
+            .lock()
+            .map_err(|_| resource_error("component task lock is poisoned"))?;
+        let owner = state.exclusive.as_ref().and_then(std::sync::Weak::upgrade);
+        if let (Some(owner), Some(token)) = (&owner, &self.exclusive) {
+            if !Arc::ptr_eq(owner, token) {
+                return Ok(DispatchStatus::WaitingForLock(owner.clone()));
+            }
+        }
+        let held = self.exclusive.as_ref().and(owner.as_ref()).cloned();
+        let Some((table, index)) = state.thread_table.upgrade().zip(self.index) else {
+            return Ok(DispatchStatus::MayRun(held));
+        };
+        drop(state);
+        let inner = table
+            .lock()
+            .map_err(|_| resource_error("waitable table lock is poisoned"))?;
+        Ok(
+            if inner
+                .threads
+                .suspended_without_resumer(index, owner.is_some())
+            {
+                DispatchStatus::NoResumer
+            } else {
+                DispatchStatus::MayRun(held)
+            },
+        )
+    }
+}
+
+impl ComponentWaitableSetTable {
     pub(super) fn begin_synchronous_subtask(
         &self,
         native: Arc<NativeAsyncLift>,
@@ -682,7 +783,7 @@ impl ComponentWaitableSetTable {
                     reservation.committed = true;
                     break;
                 }
-                if self.deadlocked_subtask(handle, &mut Vec::new())? {
+                if self.deadlocked_subtask(handle, &mut Vec::new(), &mut Vec::new())? {
                     return Err(resource_error(
                         "wasm trap: deadlock detected: event loop cannot make further progress",
                     ));
@@ -701,26 +802,52 @@ impl ComponentWaitableSetTable {
         &self,
         handle: u32,
         visited: &mut Vec<(usize, u32)>,
+        locks: &mut Vec<Arc<()>>,
     ) -> Result<bool, ComponentExecutionError> {
-        let dependency = self
+        let inner = self
             .inner
             .lock()
-            .map_err(|_| resource_error("subtask table lock is poisoned"))?
+            .map_err(|_| resource_error("subtask table lock is poisoned"))?;
+        let job = inner
             .subtasks
             .get(&handle)
-            .and_then(|entry| entry.job.as_ref())
-            .and_then(PendingSubtask::wait_dependency);
+            .and_then(|entry| entry.job.as_ref());
+        if job.is_some_and(|job| job.threads_exited() && !job.resolved) {
+            return Ok(true);
+        }
+        let dependency = job.and_then(PendingSubtask::wait_dependency);
+        let dispatch = job.map(PendingSubtask::dispatch_state);
+        drop(inner);
+        let Some(dispatch) = dispatch else {
+            return Ok(false);
+        };
+        let held = match dispatch.status()? {
+            DispatchStatus::WaitingForLock(owner) => {
+                return Ok(locks.iter().any(|lock| Arc::ptr_eq(lock, &owner)));
+            }
+            DispatchStatus::NoResumer if dependency.is_none() => return Ok(true),
+            DispatchStatus::NoResumer => None,
+            DispatchStatus::MayRun(held) => held,
+        };
         let Some((table, set, local)) = dependency else {
             return Ok(false);
         };
         let set = if local { table.resolve(set)? } else { set };
-        table.deadlocked_set(set, visited)
+        if let Some(held) = held {
+            locks.push(held);
+            let result = table.deadlocked_set(set, visited, locks);
+            locks.pop();
+            result
+        } else {
+            table.deadlocked_set(set, visited, locks)
+        }
     }
 
     fn deadlocked_set(
         &self,
         set: u32,
         visited: &mut Vec<(usize, u32)>,
+        locks: &mut Vec<Arc<()>>,
     ) -> Result<bool, ComponentExecutionError> {
         let key = (Arc::as_ptr(&self.inner) as usize, set);
         if visited.contains(&key) {
@@ -730,7 +857,7 @@ impl ComponentWaitableSetTable {
             return Ok(false);
         }
         visited.push(key);
-        let (members, other_work) = {
+        let (members, ready_threads, candidates) = {
             let inner = self
                 .inner
                 .lock()
@@ -740,23 +867,29 @@ impl ComponentWaitableSetTable {
                 .get(&set)
                 .cloned()
                 .ok_or_else(|| resource_error("unknown waitable set"))?;
-            let other_work = inner.threads.has_ready()
-                || inner.subtasks.values().any(|entry| {
-                    entry
-                        .job
-                        .as_ref()
-                        .is_some_and(|job| !job.finished && job.wait_dependency().is_none())
-                });
-            (members, other_work)
+            let candidates = inner
+                .subtasks
+                .values()
+                .filter_map(|entry| entry.job.as_ref())
+                .filter(|job| !job.threads_exited() && job.wait_dependency().is_none())
+                .map(PendingSubtask::dispatch_state)
+                .collect::<Vec<_>>();
+            (members, inner.threads.has_ready(), candidates)
         };
-        if other_work {
+        if ready_threads {
             visited.pop();
             return Ok(false);
+        }
+        for candidate in candidates {
+            if matches!(candidate.status()?, DispatchStatus::MayRun(_)) {
+                visited.pop();
+                return Ok(false);
+            }
         }
         for member in members {
             // Endpoints can be completed by host I/O. Never infer a deadlock
             // merely because no guest is currently runnable.
-            if !Self::is_subtask(member) || !self.deadlocked_subtask(member, visited)? {
+            if !Self::is_subtask(member) || !self.deadlocked_subtask(member, visited, locks)? {
                 visited.pop();
                 return Ok(false);
             }
@@ -804,6 +937,11 @@ impl ComponentWaitableSetTable {
             committed: false,
         };
         let mut job = PendingSubtask {
+            thread_owner: super::threads::ParkedSubtask {
+                table: Arc::downgrade(&self.inner),
+                handle,
+                callback_loop: false,
+            },
             scope: None,
             loans: Vec::new(),
             native,
@@ -821,7 +959,7 @@ impl ComponentWaitableSetTable {
             core: None,
             exclusive: Arc::new(()),
         };
-        let result = job.step(store);
+        let result = job.step(store, false);
         let mut inner = self
             .inner
             .lock()
@@ -831,7 +969,7 @@ impl ComponentWaitableSetTable {
                 if status >= 2 {
                     job.loans.clear();
                 }
-                if job.finished && status == 2 {
+                if job.threads_exited() && status == 2 {
                     inner.subtasks.remove(&handle);
                     reservation.committed = true;
                     return Ok(2);
@@ -868,16 +1006,17 @@ impl ComponentWaitableSetTable {
             .copied()
             .collect::<Vec<_>>();
         for handle in handles {
-            self.progress_subtask(handle, store)?;
+            self.progress_subtask(handle, store, true)?;
         }
         Ok(())
     }
 
-    fn progress_subtask(
+    pub(super) fn progress_subtask(
         &self,
         handle: u32,
         store: &mut Store,
-    ) -> Result<(), ComponentExecutionError> {
+        poll_children: bool,
+    ) -> Result<bool, ComponentExecutionError> {
         let job = self
             .inner
             .lock()
@@ -886,14 +1025,14 @@ impl ComponentWaitableSetTable {
             .get_mut(&handle)
             .and_then(|entry| entry.job.take());
         let Some(mut job) = job else {
-            return Ok(());
+            return Ok(false);
         }; // already running: never re-enter it
         let mut reservation = SubtaskReservation {
             table: self,
             handle,
             committed: false,
         };
-        let result = job.step(store);
+        let result = job.step(store, poll_children);
         let mut inner = self
             .inner
             .lock()
@@ -908,13 +1047,13 @@ impl ComponentWaitableSetTable {
                     entry.event = Some(status);
                 }
                 entry.status = status;
-                if !entry.visible && job.finished {
+                if !entry.visible && job.threads_exited() {
                     inner.subtasks.remove(&handle);
                 } else {
                     entry.job = Some(job);
                 }
                 reservation.committed = true;
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 inner.subtasks.remove(&handle);
@@ -946,6 +1085,14 @@ impl ComponentWaitableSetTable {
         &self,
         handle: u32,
     ) -> Result<Option<u32>, ComponentExecutionError> {
+        self.take_subtask_event(handle, false)
+    }
+
+    fn take_subtask_event(
+        &self,
+        handle: u32,
+        resolved_only: bool,
+    ) -> Result<Option<u32>, ComponentExecutionError> {
         let mut inner = self
             .inner
             .lock()
@@ -955,7 +1102,7 @@ impl ComponentWaitableSetTable {
             .get_mut(&handle)
             .filter(|entry| entry.visible)
             .ok_or_else(|| resource_error("unknown subtask handle"))?;
-        let event = entry.event.take();
+        let event = entry.event.take_if(|status| !resolved_only || *status >= 2);
         if event.is_some_and(|status| status >= 2) {
             entry.resolve_delivered = true;
             let loans = entry.job.as_mut().map(|job| std::mem::take(&mut job.loans));
@@ -981,7 +1128,11 @@ impl ComponentWaitableSetTable {
             ));
         }
         entry.visible = false;
-        let removed = if entry.job.as_ref().is_some_and(|job| job.finished) {
+        let removed = if entry
+            .job
+            .as_ref()
+            .is_some_and(PendingSubtask::threads_exited)
+        {
             inner.subtasks.remove(&handle)
         } else {
             None
@@ -994,21 +1145,24 @@ impl ComponentWaitableSetTable {
         Ok(())
     }
 
-    pub(super) fn cancel_subtask(
+    pub(super) fn poll_subtask_cancel(
         &self,
         handle: u32,
-        async_: bool,
+        waiter: &mut Option<CancellationWait>,
         store: &mut Store,
     ) -> Result<u32, ComponentExecutionError> {
-        {
+        if waiter.is_none() {
             let mut inner = self
                 .inner
                 .lock()
                 .map_err(|_| resource_error("subtask table lock is poisoned"))?;
-            if !async_ && inner.sets.values().any(|members| members.contains(&handle)) {
+            if inner.sets.values().any(|members| members.contains(&handle)) {
                 return Err(resource_error(
-                    "synchronous subtask.cancel cannot target a waitable-set member: waitable cannot be used synchronously while added to a waitable set",
+                    "subtask.cancel cannot target a waitable-set member: waitable cannot be used synchronously while added to a waitable set",
                 ));
+            }
+            if inner.sync_waiters.contains(&handle) {
+                return Err(resource_error("subtask cancellation was already requested"));
             }
             let entry = inner
                 .subtasks
@@ -1021,47 +1175,36 @@ impl ComponentWaitableSetTable {
             if entry.job.as_ref().is_some_and(|job| job.cancel_requested) {
                 return Err(resource_error("subtask cancellation was already requested"));
             }
-            if entry.status >= 2 {
-                entry.event = None;
-                entry.resolve_delivered = true;
-                let status = entry.status;
-                let loans = entry.job.as_mut().map(|job| std::mem::take(&mut job.loans));
+            if entry.status < 2 {
+                let job = entry
+                    .job
+                    .as_mut()
+                    .ok_or_else(|| resource_error("cannot cancel a running subtask"))?;
+                job.cancel_requested = true;
+                let eager = job.arguments.is_some()
+                    || (!job.finished
+                        && (job.native.options.callback.is_some() && job.core.is_none()
+                            || job
+                                .frame
+                                .as_ref()
+                                .is_some_and(|frame| frame.cancellable_block)));
+                inner.sync_waiters.insert(handle);
+                *waiter = Some(CancellationWait {
+                    table: self.clone(),
+                    handle,
+                });
                 drop(inner);
-                drop(loans);
-                return Ok(status);
+                // Only the implicit thread parked in its callback loop (or an
+                // unstarted task) can respond before the caller yields.
+                if !eager {
+                    return Ok(u32::MAX);
+                }
+                self.progress_subtask(handle, store, false)?;
             }
-            entry
-                .job
-                .as_mut()
-                .ok_or_else(|| resource_error("cannot cancel a running subtask"))?
-                .cancel_requested = true;
+        } else {
+            self.progress_subtask(handle, store, true)?;
         }
-        loop {
-            self.progress_subtask(handle, store)?;
-            let mut inner = self
-                .inner
-                .lock()
-                .map_err(|_| resource_error("subtask table lock is poisoned"))?;
-            let entry = inner
-                .subtasks
-                .get_mut(&handle)
-                .ok_or_else(|| resource_error("unknown subtask handle"))?;
-            if entry.status >= 2 {
-                entry.event = None;
-                entry.resolve_delivered = true;
-                let status = entry.status;
-                let loans = entry.job.as_mut().map(|job| std::mem::take(&mut job.loans));
-                drop(inner);
-                drop(loans);
-                return Ok(status);
-            }
-            if async_ {
-                return Ok(u32::MAX);
-            }
-            drop(inner);
-            store.check_interrupt()?;
-            std::thread::yield_now();
-        }
+        Ok(self.take_subtask_event(handle, true)?.unwrap_or(u32::MAX))
     }
 }
 
@@ -1129,6 +1272,26 @@ mod tests {
     }
 
     #[test]
+    fn callback_exit_without_resolution_keeps_the_subtask_started() {
+        let (mut store, _instance, mut native) = native();
+        native.function = FunctionHandle::host(native.function.function_type().clone(), |_| {
+            Ok(vec![Value::I32(0)]) // EXIT before task.return
+        });
+        let table = ComponentWaitableSetTable::default();
+        let packed = start(&table, Arc::new(native), &mut store).unwrap();
+        assert_eq!(packed & 15, 1);
+        let handle = packed >> 4;
+        table.progress_subtasks(&mut store).unwrap();
+        assert!(table.subtask_event(handle).unwrap().is_none());
+        assert_eq!(
+            table
+                .poll_subtask_cancel(handle, &mut None, &mut store)
+                .unwrap(),
+            u32::MAX
+        );
+    }
+
+    #[test]
     fn subtask_events_are_one_shot_and_handles_are_not_reused() {
         let (mut store, _instance, native) = native();
         let native = Arc::new(native);
@@ -1154,7 +1317,11 @@ mod tests {
         assert_eq!(table.subtask_event(handle).unwrap(), None);
         table.drop_subtask(handle).unwrap();
         assert!(table.drop_subtask(handle).is_err());
-        assert!(table.cancel_subtask(handle, true, &mut store).is_err());
+        assert!(
+            table
+                .poll_subtask_cancel(handle, &mut None, &mut store)
+                .is_err()
+        );
         assert!(table.members(set).unwrap().is_empty());
         assert!(table.inner.lock().unwrap().subtasks.is_empty());
         let next = start(&table, native, &mut store).unwrap() >> 4;
@@ -1302,17 +1469,23 @@ mod tests {
         table.join(handle, set).unwrap();
         assert!(
             table
-                .cancel_subtask(handle, false, &mut store)
+                .poll_subtask_cancel(handle, &mut None, &mut store)
                 .unwrap_err()
                 .to_string()
                 .contains("waitable-set member")
         );
+        table.join(handle, 0).unwrap();
         table.progress_subtasks(&mut store).unwrap();
-        assert_eq!(table.cancel_subtask(handle, true, &mut store).unwrap(), 2);
+        assert_eq!(
+            table
+                .poll_subtask_cancel(handle, &mut None, &mut store)
+                .unwrap(),
+            2
+        );
         assert_eq!(table.subtask_event(handle).unwrap(), None);
         assert!(
             table
-                .cancel_subtask(handle, true, &mut store)
+                .poll_subtask_cancel(handle, &mut None, &mut store)
                 .unwrap_err()
                 .to_string()
                 .contains("already delivered")
@@ -1347,13 +1520,20 @@ mod tests {
             },
         );
         let handle = start(&table, Arc::new(waiting), &mut store).unwrap() >> 4;
+        let mut waiter = None;
         assert_eq!(
-            table.cancel_subtask(handle, true, &mut store).unwrap(),
+            table
+                .poll_subtask_cancel(handle, &mut waiter, &mut store)
+                .unwrap(),
             u32::MAX
         );
+        assert!(table.join(handle, set).is_err());
+        drop(waiter);
+        table.join(handle, set).unwrap();
+        table.join(handle, 0).unwrap();
         assert!(
             table
-                .cancel_subtask(handle, true, &mut store)
+                .poll_subtask_cancel(handle, &mut None, &mut store)
                 .unwrap_err()
                 .to_string()
                 .contains("already requested")
@@ -1385,7 +1565,12 @@ mod tests {
                 .contains("with waiters")
         );
         // This callback elects to return a value in response to cancellation.
-        assert_eq!(table.cancel_subtask(handle, true, &mut store).unwrap(), 2);
+        assert_eq!(
+            table
+                .poll_subtask_cancel(handle, &mut None, &mut store)
+                .unwrap(),
+            2
+        );
         waits.drop_set(set).unwrap();
         table.drop_subtask(handle).unwrap();
     }
@@ -1472,7 +1657,9 @@ mod tests {
         assert_eq!(second & 15, 0);
         assert_eq!(native.task.lock().unwrap().waiting_to_enter, 2);
         assert_eq!(
-            table.cancel_subtask(first >> 4, true, &mut store).unwrap(),
+            table
+                .poll_subtask_cancel(first >> 4, &mut None, &mut store)
+                .unwrap(),
             3
         );
         assert_eq!(native.task.lock().unwrap().waiting_to_enter, 1);
@@ -1496,7 +1683,12 @@ mod tests {
         let handle = packed >> 4;
         table.progress_subtasks(&mut store).unwrap();
         assert_eq!(table.subtask_event(handle).unwrap(), None);
-        assert_eq!(table.cancel_subtask(handle, true, &mut store).unwrap(), 3);
+        assert_eq!(
+            table
+                .poll_subtask_cancel(handle, &mut None, &mut store)
+                .unwrap(),
+            3
+        );
         table.drop_subtask(handle).unwrap();
         native.task.lock().unwrap().backpressure = 0;
         native.task.lock().unwrap().active = true;

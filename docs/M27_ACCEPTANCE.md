@@ -79,8 +79,8 @@ difference. Root causes, security impact, and other-version behavior were not in
 
 Local policy gate (Python path is configurable):
 
-```powershell
-pwsh -NoProfile -File scripts/check-m27.ps1 -Python python
+```bash
+bash scripts/check-m27.sh --python python3
 ```
 
 Run `build_performance.py` for the workflow's two independent checkout paths, then `performance_run.py`.

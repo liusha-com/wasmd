@@ -356,7 +356,7 @@ On Windows x86_64, the complete locked Core suite was run separately under both 
 The native run exposes 382 arithmetic instruction sites. Definition totals count compilation
 events, including repeated source definitions, and describe available code, **not dynamic native
 execution coverage**. Passing the hybrid suite does not claim all Core instructions are lowered
-to native code. `scripts/check-spec.ps1` verified the pinned commit, 258-file inventory and content
+to native code. The Core baseline check verified the pinned commit, 258-file inventory and content
 manifest before accepting these reports. Full reports are `target/m19-5-interpreter-core.md` and
 `target/m19-5-cranelift-core.md`.
 

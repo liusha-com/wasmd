@@ -5,15 +5,14 @@
 > Last updated: 2026-08-27
 
 Wasmd defines no private runtime ABI. Runtime capabilities are exposed only through versioned WebAssembly
-Core and WASI standards. Product layers separately define Package, Registry, and Orchestration and must not
-turn Kubernetes, OCI, or vendor-specific cloud interfaces into runtime ABIs.
+Core and WASI standards. Project deployment uses local artifacts and public GitHub Releases.
 
 ## Layer relationships
 
 ```text
 Wasm Native Orchestration
             |
-Wasm Native Registry + Wasm Native Package
+Local Wasm artifacts or GitHub Release assets
             |
   Standard WASI capabilities / wasi:http
             |
@@ -32,18 +31,17 @@ Wasm Native Registry + Wasm Native Package
 ## 2. Wasm Native Package
 
 Define manifests, modules/components, resources, entry points, dependencies, lockfiles, digests, signatures,
-provenance, SBOMs, and WASI capability requirements. The package format does not directly encode Registry URLs
-or Orchestration objects.
+provenance, SBOMs, and WASI capability requirements.
 
-## 3. Wasm Native Registry
+## 3. Artifact distribution
 
-Define namespaces, immutable versions, tags/digests, push/pull/resolve, authentication/authorization, signatures,
-mirrors, caches, federation, quotas, and stable error codes. A Registry may itself compile to a standard WASI
-service, but its HTTP/package protocols do not thereby become runtime interfaces.
+Publish open-source Wasm binaries as tagged GitHub Release assets. Copy private binaries
+to the deployment host. A service in `wasmd.yaml` selects either source and can pin its SHA-256.
 
 ## 4. Wasm Native Orchestration
 
-Define workloads, revisions, replicas, placement, capability grants, resource budgets, health, retries, updates,
+Single-host projects use `wasmd compose up` and `wasmd compose down`. Individual instances can be stopped
+with `wasmd stop` and removed with `wasmd rm`. Future work includes revisions, replicas, placement, health, retries, updates,
 rollback, scaling, and multi-node trust. Schedulers select runtimes through standard WASI capability requirements
 without depending on a private runtime wire protocol.
 

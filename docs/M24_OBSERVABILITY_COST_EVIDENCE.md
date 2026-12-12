@@ -15,10 +15,10 @@ Observation remains disabled by default; zero cost cannot be claimed. In final s
 - Runtime cells verify results, warmup/sample attempted/suppressed/delivered counts, and zero dropped/rejected. Compilation excludes WAT encoding; instantiation/calls exclude precompilation. Timing includes black_box, assertions, and temporary Drop, without snapshot export or file/network I/O.
 - GC/pool workloads use empty collection and small admission/accounting, not real payload reclamation/destructor costs. Cranelift modules have one native success function; host calls fall back, and module `native_functions=1` does not establish native trap execution. Coverage describes modules, not instructions of the current call.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/benchmark-observer.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-observer-benchmark.ps1 -Directory target/m24-5-performance
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-observer-benchmark-checker.ps1 -EvidenceDirectory target/m24-5-performance
+```bash
+bash scripts/benchmark-observer.sh
+bash scripts/check-observer-benchmark.sh --directory target/m24-5-performance
+bash scripts/test-observer-benchmark-checker.sh --evidence-directory target/m24-5-performance
 ```
 
 The checker validates closed/unique cells, raw sample counts/values, recomputed percentiles, logical event counts, zero loss, backend, and release identity. Ten negatives reject negative timing, incorrect sample counts, count mismatches, unknown/duplicate cells, wrong iterations/coverage, debug profiles, and nonnumeric percentiles; valid evidence passes again. Final source-hash checks detect edits during measurement.

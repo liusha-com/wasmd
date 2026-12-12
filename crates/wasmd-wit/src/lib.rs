@@ -477,6 +477,19 @@ pub fn parse_wit_packages(
     packages: &[(&str, &str)],
     config: WitConfig,
 ) -> Result<WitDocument, WitError> {
+    parse_wit_packages_with_features(packages, config, &[])
+}
+
+/// Resolves in-memory packages in dependency-first order with the named WIT
+/// `@unstable` features enabled. The last package is the root.
+///
+/// # Errors
+/// Returns a parse, dependency-resolution, or aggregate resource-limit error.
+pub fn parse_wit_packages_with_features(
+    packages: &[(&str, &str)],
+    config: WitConfig,
+    features: &[&str],
+) -> Result<WitDocument, WitError> {
     let path = Path::new("embedded-packages.wit");
     let bytes = packages
         .iter()
@@ -492,6 +505,9 @@ pub fn parse_wit_packages(
         ));
     }
     let mut resolve = wit_parser::Resolve::new();
+    resolve
+        .features
+        .extend(features.iter().map(|s| (*s).to_owned()));
     let mut root = None;
     let mut sources = Vec::new();
     for (name, source) in packages {

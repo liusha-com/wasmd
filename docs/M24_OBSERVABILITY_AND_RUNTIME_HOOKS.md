@@ -63,9 +63,9 @@ Handle Debug never calls observer Debug or reveals contents. In this phase Modul
 
 Runnable example: [observer.rs](../crates/wasmd/examples/observer.rs).
 
-```powershell
+```bash
 cargo run -p wasmd --example observer --locked -j 1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m24-1.ps1
+bash scripts/check-m24-1.sh
 ```
 
 ### M24.1 local acceptance (2026-09-06)
@@ -139,16 +139,16 @@ Completion notifications hold no additional observer queues/mutexes and do not i
 
 [execution_observer.rs](../crates/wasmd/examples/execution_observer.rs) uses fixed counters and prints guest results only after main's call completes; observers never output guest values.
 
-```powershell
+```bash
 cargo run -p wasmd --example execution_observer --locked -j 1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m24-2.ps1
+bash scripts/check-m24-2.sh
 ```
 
 Expected: `result: [I32(42)]`, `call=1 host=1 trap=0 fuel=1`.
 
 ### M24.2 local acceptance (2026-09-06)
 
-Windows x86_64 / Rust 1.85.1; complete final `check-m24-2.ps1` rerun passed. All Cargo operations serial `--locked -j 1`, without dependency changes. Logs/reports: `target/m24-2-acceptance/`.
+Windows x86_64 / Rust 1.85.1; complete final M24.2 rerun passed. All Cargo operations serial `--locked -j 1`, without dependency changes. Logs/reports: `target/m24-2-acceptance/`.
 
 | Gate | Result |
 | --- | --- |
@@ -217,16 +217,16 @@ Label domains are fixed enums/booleans: 11 operations, 3 artifacts, 2 outcomes, 
 
 [resource_observer.rs](../crates/wasmd/examples/resource_observer.rs) updates fixed atomics only, without callback I/O, assigning cumulative released instead of adding it.
 
-```powershell
+```bash
 cargo run -p wasmd --example resource_observer --locked -j 1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m24-3.ps1
+bash scripts/check-m24-3.sh
 ```
 
 Expected output: `gc=1 admission=1 snapshot=1 released=1`.
 
 ### M24.3 local acceptance (2026-09-06)
 
-Windows x86_64 / Rust 1.85.1; complete check-m24-3.ps1 passed with serial `--locked -j 1`. No dependency changes; logs: `target/m24-3-acceptance/`.
+Windows x86_64 / Rust 1.85.1; complete M24.3 gate passed with serial `--locked -j 1`. No dependency changes; logs: `target/m24-3-acceptance/`.
 
 | Gate | Result |
 | --- | --- |
@@ -261,8 +261,8 @@ Adds wasmd-observability without reverse runtime/facade dependencies or changed 
 
 Rerun command:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m24-4.ps1
+```bash
+bash scripts/check-m24-4.sh
 ```
 
 | Check | Result |

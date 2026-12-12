@@ -53,7 +53,7 @@ classify as inconclusive and require environment review and rerunning. Reject mi
 infinite, changed-field, fewer-than-15-pair, identity-mismatched, and misordered data. Exit codes: pass=0,
 regression=1, inconclusive=2, invalid=3. Pass means this sample did not trigger the gate, not proof that no workload regressed.
 
-Existing `check-benchmark.ps1` retains its historical use; the M27 PR gate uses the new policy rather than
+Existing `check-benchmark.sh` retains its historical use; the M27 PR gate uses the new policy rather than
 single-run absolute-value comparisons. Changes to thresholds, workloads, toolchains, or runtime pins require
 explicit source review. Do not delete failing metrics or rerun until a chance pass. No automatic external-report exemption list exists.
 

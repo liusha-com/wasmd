@@ -12,14 +12,18 @@ name = "wasmd"
 path = "src/main.rs"
 
 [dependencies]
+ctrlc = { version = "3.4", features = ["termination"] }
+dotenvy = "0.15"
+fs4.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 reqwest.workspace = true
-rpassword.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 url.workspace = true
+yaml_serde = "0.10.7"
 tiny_http.workspace = true
 wasmd.workspace = true
 wasmd-observability.workspace = true
@@ -32,6 +36,9 @@ self-replace = "1.5"
 tempfile = "3"
 flate2 = "1"
 tar = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+filedescriptor = "0.8.3"
 
 [dev-dependencies]
 wasmparser.workspace = true

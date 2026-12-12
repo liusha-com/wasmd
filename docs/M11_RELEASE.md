@@ -1,5 +1,10 @@
 # M11: Performance, Hardening, and Wasmd 1.0
 
+This historical milestone uses the original roadmap numbering. For v0.2.0
+see the [release checks](../scripts/README.md#release-and-dependencies),
+[release workflow](../.github/workflows/release.yml) and
+[Linux operations guide](production.md).
+
 Wasmd 1.0.0 completes Core 3.0 conformance, performance baselines, and release hardening. The portable interpreter without `unsafe` remains the sole execution reference. Profile-guided optimizations reduce argument copying on hot function-call paths and preallocate short-stack capacity. JIT/AOT can become candidates only with separate features, equivalent resource metering, and continuous differential coverage.
 
 ## Performance baseline
@@ -17,7 +22,7 @@ Post-rename baseline on Windows x64, release thin-LTO, with 20 launches, 500 com
 | Call throughput | 4,105,703 ops/s |
 | Peak RSS | 6,492,160 B |
 
-Microbenchmarks detect same-machine regressions and are not cross-machine rankings. Reproduce with `scripts/benchmark.ps1`.
+Microbenchmarks detect same-machine regressions and are not cross-machine rankings. Reproduce with `scripts/benchmark.sh`.
 
 ## Hardening gates
 
@@ -33,8 +38,8 @@ The project does not publish Kubernetes servers, Helm charts, cluster manifests,
 
 1. Verify the locked specification commit and run 258 Core files with 65,294 directives.
 2. Run fmt, Clippy, workspace tests, fuzzing, Miri, ASan, differential tests, and supply-chain checks.
-3. Run `scripts/reproducible-build.ps1` and verify identical `wasmd` and ZIP SHA-256 hashes across two clean release builds.
-4. Generate the SPDX SBOM and locked WASI 0.2 interface inventory, then create a version tag. After Component Model and dependency-policy gates, the release workflow produces Linux, Windows, and macOS CLI packages and `SHA256SUMS`.
+3. Run `scripts/reproducible-build.sh` and verify identical `wasmd` and ZIP SHA-256 hashes across two clean release builds.
+4. Generate the SPDX SBOM and locked WASI 0.2 interface inventory, then create a version tag matching the CLI. The [release workflow](../.github/workflows/release.yml) publishes static Linux CLI archives for amd64 and arm64, along with `install.sh`, `SHA256SUMS` and verification bundles.
 
 Public compatibility surfaces follow semantic versioning. See root `SECURITY.md` for security reporting and `SPEC_UPGRADE_POLICY.md` for specification upgrades.
 

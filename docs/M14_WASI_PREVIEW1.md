@@ -210,8 +210,8 @@ validation. The runner has no skip state and emits a 46-import evidence matrix.
 
 Run the reproducible gate from Windows PowerShell 5 or newer:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-wasi-preview1-conformance.ps1
+```bash
+bash scripts/run-wasi-preview1-conformance.sh
 ```
 
 The same gate is available directly through

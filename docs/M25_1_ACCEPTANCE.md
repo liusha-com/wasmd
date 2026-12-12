@@ -18,7 +18,7 @@ See the [phase plan and safety contract](M25_C_API_AND_BINDINGS.md).
 
 ## Acceptance results
 
-Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-m25-1.ps1`;
+Run `bash scripts/check-m25-1.sh`;
 all Cargo calls are serial with `--locked -j 1`:
 
 | Check | Result |

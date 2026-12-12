@@ -170,49 +170,58 @@ mod tests {
     fn ungranted_wasi_03_sockets_and_dns_return_typed_errors() {
         use wasmd::{CanonicalValue, Engine};
         let engine = Engine::default();
-        let source = r#"(component
-          (import "wasi:sockets/types@0.3.0" (instance $s
-            (export "tcp-socket" (type $tcp (sub resource)))
-            (export "udp-socket" (type $udp (sub resource)))
-            (type $e (variant (case "access-denied"))) (export "error-code" (type $err (eq $e)))
-            (type $family (enum "ipv4" "ipv6")) (export "address-family" (type $af (eq $family)))
-            (export "[static]tcp-socket.create" (func (param "family" $af) (result (result (own $tcp) (error $err)))))
-            (export "[static]udp-socket.create" (func (param "family" $af) (result (result (own $udp) (error $err)))))))
-          (import "wasi:sockets/ip-name-lookup@0.3.0" (instance $dns
-            (type $e (variant (case "access-denied"))) (export "error-code" (type $err (eq $e)))
-            (export "resolve-addresses" (func async (param "name" string) (result (result (list string) (error $err)))))))
-          (export "tcp" (func $s "[static]tcp-socket.create"))
-          (export "udp" (func $s "[static]udp-socket.create"))
-          (export "dns" (func $dns "resolve-addresses")))"#;
-        let component = engine
-            .compile_component(wasmd_text::encode(source).unwrap())
-            .unwrap();
         let context = std::sync::Arc::new(super::super::Wasi02Ctx::builder().build().unwrap());
         let mut linker = ComponentLinker::new();
         super::super::add_wasi_03_to_linker(&mut linker, &context);
-        let mut store = engine.new_store();
-        let instance = engine
-            .instantiate_component(&component, &linker, &mut store)
-            .unwrap();
-        for family in ["ipv4", "ipv6"] {
-            for method in ["tcp", "udp"] {
-                assert_eq!(
-                    instance
-                        .invoke(&mut store, method, &[CanonicalValue::Enum(family.into())])
-                        .unwrap(),
-                    Some(access_denied())
-                );
+        for &version in super::super::WASI_03_SUPPORTED_VERSIONS {
+            let source = format!(
+                r#"(component
+          (import "wasi:sockets/types@{version}" (instance $s
+            (export "tcp-socket" (type $tcp (sub resource)))
+            (export "udp-socket" (type $udp (sub resource)))
+            {}
+            (type $family (enum "ipv4" "ipv6")) (export "ip-address-family" (type $af (eq $family)))
+            (export "[static]tcp-socket.create" (func (param "address-family" $af) (result (result (own $tcp) (error $error)))))
+            (export "[static]udp-socket.create" (func (param "address-family" $af) (result (result (own $udp) (error $error)))))))
+          (import "wasi:sockets/ip-name-lookup@{version}" (instance $dns
+            (type $address (variant (case "ipv4" (tuple u8 u8 u8 u8)) (case "ipv6" (tuple u16 u16 u16 u16 u16 u16 u16 u16))))
+            (export "ip-address" (type $ip (eq $address)))
+            (type $e (variant (case "access-denied") (case "invalid-argument") (case "name-unresolvable")
+                (case "temporary-resolver-failure") (case "permanent-resolver-failure") (case "other" (option string))))
+            (export "error-code" (type $err (eq $e)))
+            (export "resolve-addresses" (func async (param "name" string) (result (result (list $ip) (error $err)))))))
+          (export "tcp" (func $s "[static]tcp-socket.create"))
+          (export "udp" (func $s "[static]udp-socket.create"))
+          (export "dns" (func $dns "resolve-addresses")))"#,
+                super::super::contract_031::error_declarations("sockets", "0.3.3")
+            );
+            let component = engine
+                .compile_component(wasmd_text::encode(&source).unwrap())
+                .unwrap();
+            let mut store = engine.new_store();
+            let instance = engine
+                .instantiate_component(&component, &linker, &mut store)
+                .unwrap();
+            for family in ["ipv4", "ipv6"] {
+                for method in ["tcp", "udp"] {
+                    assert_eq!(
+                        instance
+                            .invoke(&mut store, method, &[CanonicalValue::Enum(family.into())])
+                            .unwrap(),
+                        Some(access_denied())
+                    );
+                }
             }
+            assert_eq!(
+                instance
+                    .invoke(
+                        &mut store,
+                        "dns",
+                        &[CanonicalValue::String("example.invalid".into())]
+                    )
+                    .unwrap(),
+                Some(access_denied())
+            );
         }
-        assert_eq!(
-            instance
-                .invoke(
-                    &mut store,
-                    "dns",
-                    &[CanonicalValue::String("example.invalid".into())]
-                )
-                .unwrap(),
-            Some(access_denied())
-        );
     }
 }
