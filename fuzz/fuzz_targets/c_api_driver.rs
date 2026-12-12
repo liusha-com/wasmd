@@ -21,19 +21,19 @@ pub fn exercise_backend(data: &[u8], backend: u32) {
     // SAFETY: every buffer is live, aligned, owned, disjoint and sized to allocation.
     // Fuzz bytes control values/valid capacities only, never addresses or lifetimes.
     unsafe {
-        assert_eq!(wasmd_v1_engine_new(backend, &mut engine), 0);
+        assert_eq!(wasmd_v1_engine_new(backend, &raw mut engine), 0);
         let mut candidate = 0;
-        let status = wasmd_v1_module_compile(engine, data.as_ptr(), data.len(), &mut candidate);
+        let status = wasmd_v1_module_compile(engine, data.as_ptr(), data.len(), &raw mut candidate);
         assert!(status == 0 || status == Status::Compile as u32);
         if status == 0 {
             assert_eq!(wasmd_v1_handle_delete(candidate), 0);
         }
         assert_eq!(
-            wasmd_v1_module_compile(engine, wasm.as_ptr(), wasm.len(), &mut module),
+            wasmd_v1_module_compile(engine, wasm.as_ptr(), wasm.len(), &raw mut module),
             0
         );
-        assert_eq!(wasmd_v1_store_new(engine, 10000, &mut store), 0);
-        assert_eq!(wasmd_v1_instance_new(module, store, &mut instance), 0);
+        assert_eq!(wasmd_v1_store_new(engine, 10000, &raw mut store), 0);
+        assert_eq!(wasmd_v1_instance_new(module, store, &raw mut instance), 0);
         for chunk in data.chunks(8).take(128) {
             let mut bits = [0u8; 8];
             bits[..chunk.len()].copy_from_slice(chunk);
@@ -51,11 +51,11 @@ pub fn exercise_backend(data: &[u8], backend: u32) {
                 store,
                 b"id".as_ptr(),
                 2,
-                &arg,
+                &raw const arg,
                 1,
-                &mut result,
+                &raw mut result,
                 capacity,
-                &mut len,
+                &raw mut len,
             );
             assert_eq!(len, 1);
             if capacity == 0 {
@@ -95,7 +95,7 @@ unsafe extern "C" fn host(
     if context == 3 {
         let mut engine = 0;
         // SAFETY: independent live scalar. Reentry must be rejected before creation.
-        if unsafe { wasmd_v1_engine_new(0, &mut engine) } != Status::Busy as u32 {
+        if unsafe { wasmd_v1_engine_new(0, &raw mut engine) } != Status::Busy as u32 {
             return 1;
         }
     }
@@ -122,12 +122,12 @@ fn host_sequence(data: &[u8], backend: u32) {
     // SAFETY: fixed signatures, owned disjoint scalar/array buffers; static callback
     // stays callable after every Store lifetime. Input bytes never choose a pointer.
     unsafe {
-        assert_eq!(wasmd_v1_engine_new(backend, &mut engine), 0);
+        assert_eq!(wasmd_v1_engine_new(backend, &raw mut engine), 0);
         assert_eq!(
-            wasmd_v1_module_compile(engine, wasm.as_ptr(), wasm.len(), &mut module),
+            wasmd_v1_module_compile(engine, wasm.as_ptr(), wasm.len(), &raw mut module),
             0
         );
-        assert_eq!(wasmd_v1_store_new(engine, 1000, &mut store), 0);
+        assert_eq!(wasmd_v1_store_new(engine, 1000, &raw mut store), 0);
         let tag = 2;
         assert_eq!(
             wasmd_v1_store_define_host(
@@ -136,9 +136,9 @@ fn host_sequence(data: &[u8], backend: u32) {
                 1,
                 b"f".as_ptr(),
                 1,
-                &tag,
+                &raw const tag,
                 1,
-                &tag,
+                &raw const tag,
                 1,
                 Some(host),
                 mode
@@ -146,11 +146,11 @@ fn host_sequence(data: &[u8], backend: u32) {
             0
         );
         assert_eq!(
-            wasmd_v1_instance_new(module, store, &mut instance),
+            wasmd_v1_instance_new(module, store, &raw mut instance),
             Status::Link as u32
         );
         assert_eq!(
-            wasmd_v1_instance_new_linked(module, store, &mut instance),
+            wasmd_v1_instance_new_linked(module, store, &raw mut instance),
             0
         );
         let (mut param, mut result, mut plen, mut rlen) = (0, 0, 0, 0);
@@ -160,12 +160,12 @@ fn host_sequence(data: &[u8], backend: u32) {
                 store,
                 b"run".as_ptr(),
                 3,
-                &mut param,
+                &raw mut param,
                 1,
-                &mut plen,
-                &mut result,
+                &raw mut plen,
+                &raw mut result,
                 1,
-                &mut rlen
+                &raw mut rlen
             ),
             0
         );
@@ -181,11 +181,11 @@ fn host_sequence(data: &[u8], backend: u32) {
             store,
             b"run".as_ptr(),
             3,
-            &input,
+            &raw const input,
             1,
-            &mut output,
+            &raw mut output,
             1,
-            &mut rlen,
+            &raw mut rlen,
         );
         if mode == 1 || mode == 2 {
             assert_eq!(status, Status::Trap as u32);
@@ -196,7 +196,7 @@ fn host_sequence(data: &[u8], backend: u32) {
         let growth = mode % 3;
         let mut previous = 0;
         assert_eq!(
-            wasmd_v1_memory_grow(instance, store, b"m".as_ptr(), 1, growth, &mut previous),
+            wasmd_v1_memory_grow(instance, store, b"m".as_ptr(), 1, growth, &raw mut previous),
             if growth > 1 { Status::Limit as u32 } else { 0 }
         );
         assert_eq!(wasmd_v1_handle_delete(store), 0);
@@ -206,11 +206,11 @@ fn host_sequence(data: &[u8], backend: u32) {
                 store,
                 b"run".as_ptr(),
                 3,
-                &input,
+                &raw const input,
                 1,
-                &mut output,
+                &raw mut output,
                 1,
-                &mut rlen
+                &raw mut rlen
             ),
             Status::Handle as u32
         );

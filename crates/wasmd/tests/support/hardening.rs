@@ -1,4 +1,5 @@
 //! Bounded structured programs shared by deterministic properties and libFuzzer.
+use std::fmt::Write as _;
 use wasmd::{Engine, Extern, Linker, RuntimeConfig, Store, Trap, Value};
 
 /// Every input produces a valid program with a host-computed arithmetic oracle.
@@ -30,7 +31,7 @@ pub fn exercise(data: &[u8]) {
                 "i32.rotl"
             }
         };
-        body.push_str(&format!("i32.const {operand} {instruction}\n"));
+        writeln!(body, "i32.const {operand} {instruction}").unwrap();
     }
     let engine = Engine::default();
     let module = engine

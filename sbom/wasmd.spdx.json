@@ -2,10 +2,10 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "name": "wasmd-workspace-0.2.2",
-  "documentNamespace": "https://wasmd.com/sbom/0.2.2/41366941-14fe-4014-9b9f-b6f4fd5df9a4",
+  "name": "wasmd-workspace-0.2.3",
+  "documentNamespace": "https://wasmd.com/sbom/0.2.3/d884c1e3-d260-4f83-bda4-d56c6a24b692",
   "creationInfo": {
-    "created": "2026-12-12T17:27:22Z",
+    "created": "2026-12-12T18:04:04Z",
     "creators": [
       "Tool: wasmd-generate-sbom"
     ],
@@ -63,6 +63,16 @@
       "copyrightText": "NOASSERTION"
     },
     {
+      "SPDXID": "SPDXRef-Package-e8ba3bb8598d486461f85aeec1362fb0a06b2a4b47cf3055f56dd146bd8c2e61",
+      "name": "array-const-fn-init",
+      "versionInfo": "0.1.1",
+      "downloadLocation": "https://crates.io/api/v1/crates/array-const-fn-init/0.1.1/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT/Apache-2.0",
+      "licenseDeclared": "MIT/Apache-2.0",
+      "copyrightText": "NOASSERTION"
+    },
+    {
       "SPDXID": "SPDXRef-Package-999d6abb91081adf9633832b2955efbe8890942d8186e104403c6182b1ab5947",
       "name": "ascii",
       "versionInfo": "1.1.0",
@@ -87,6 +97,16 @@
       "name": "atomic-waker",
       "versionInfo": "1.1.2",
       "downloadLocation": "https://crates.io/api/v1/crates/atomic-waker/1.1.2/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-41f0cbe6f49388330f3cbe8bd41cf2425bcd7e355afd34d4d7e6504a9eb42044",
+      "name": "autocfg",
+      "versionInfo": "1.5.1",
+      "downloadLocation": "https://crates.io/api/v1/crates/autocfg/1.5.1/download",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0 OR MIT",
       "licenseDeclared": "Apache-2.0 OR MIT",
@@ -583,6 +603,16 @@
       "copyrightText": "NOASSERTION"
     },
     {
+      "SPDXID": "SPDXRef-Package-4cf215f3ff6d5feac91b120df83bab2e5283b6c42947681313700fc4f81324d8",
+      "name": "either",
+      "versionInfo": "1.19.0",
+      "downloadLocation": "https://crates.io/api/v1/crates/either/1.19.0/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION"
+    },
+    {
       "SPDXID": "SPDXRef-Package-9e227f53e83c39d027fcabc1934caa79220680f78cbfe06337cad7954a0cf400",
       "name": "encoding_rs",
       "versionInfo": "0.8.35",
@@ -590,16 +620,6 @@
       "filesAnalyzed": false,
       "licenseConcluded": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
       "licenseDeclared": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
-      "copyrightText": "NOASSERTION"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-d3afe3b175dea95072141e70188297a0fa2ec257b7259fa2ccb6a87b56a54c9e",
-      "name": "enum-as-inner",
-      "versionInfo": "0.6.1",
-      "downloadLocation": "https://crates.io/api/v1/crates/enum-as-inner/0.6.1/download",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT/Apache-2.0",
-      "licenseDeclared": "MIT/Apache-2.0",
       "copyrightText": "NOASSERTION"
     },
     {
@@ -783,6 +803,16 @@
       "copyrightText": "NOASSERTION"
     },
     {
+      "SPDXID": "SPDXRef-Package-d87c18770adc1ab7b9555413d1d884736f3dea5a6915b9d0aff1a63a9dd180bd",
+      "name": "futures-macro",
+      "versionInfo": "0.3.34",
+      "downloadLocation": "https://crates.io/api/v1/crates/futures-macro/0.3.34/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION"
+    },
+    {
       "SPDXID": "SPDXRef-Package-e2e670381156eddbce93e8e416cea468f77188b2bebab463a960b8ed0923cbec",
       "name": "futures-sink",
       "versionInfo": "0.3.34",
@@ -903,16 +933,6 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-f63e88c3dd883d30cb1e1daf49f5034fa612345896d10da3996e73c41a582531",
-      "name": "heck",
-      "versionInfo": "0.5.0",
-      "downloadLocation": "https://crates.io/api/v1/crates/heck/0.5.0/download",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT OR Apache-2.0",
-      "licenseDeclared": "MIT OR Apache-2.0",
-      "copyrightText": "NOASSERTION"
-    },
-    {
       "SPDXID": "SPDXRef-Package-411d443ec84f5214c5378b486129d8aa95cc8d1e43803fc531cbb3116f094887",
       "name": "hex",
       "versionInfo": "0.4.3",
@@ -923,20 +943,30 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-d4ee464ad557048aa9f2c309b0d6e653afdf03a47a6bfeb68a007173731d9c41",
-      "name": "hickory-proto",
-      "versionInfo": "0.25.2",
-      "downloadLocation": "https://crates.io/api/v1/crates/hickory-proto/0.25.2/download",
+      "SPDXID": "SPDXRef-Package-040e5b3336899974df91c8ed336339e839252ca086a90629e2e340466f7845ca",
+      "name": "hickory-net",
+      "versionInfo": "0.26.4",
+      "downloadLocation": "https://crates.io/api/v1/crates/hickory-net/0.26.4/download",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT OR Apache-2.0",
       "licenseDeclared": "MIT OR Apache-2.0",
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-3c259624db808a6d63ff18f74c47c991f729aabd79c9278befe8eec157b78be7",
+      "SPDXID": "SPDXRef-Package-7be6705eb15bc3f7e2847f8c2da4221a7b843a586362f15d3e9e0925e2c7358d",
+      "name": "hickory-proto",
+      "versionInfo": "0.26.4",
+      "downloadLocation": "https://crates.io/api/v1/crates/hickory-proto/0.26.4/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-78d44ca0bed95f58db95c927c7ec1661e201a93a8c3707eb2fd896665388c7f5",
       "name": "hickory-resolver",
-      "versionInfo": "0.25.2",
-      "downloadLocation": "https://crates.io/api/v1/crates/hickory-resolver/0.25.2/download",
+      "versionInfo": "0.26.4",
+      "downloadLocation": "https://crates.io/api/v1/crates/hickory-resolver/0.26.4/download",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT OR Apache-2.0",
       "licenseDeclared": "MIT OR Apache-2.0",
@@ -1403,6 +1433,16 @@
       "copyrightText": "NOASSERTION"
     },
     {
+      "SPDXID": "SPDXRef-Package-547ef735c8f90212006efd192e7a20b362b8a5145cf835c7fcfa063528280317",
+      "name": "ndk-context",
+      "versionInfo": "0.1.1",
+      "downloadLocation": "https://crates.io/api/v1/crates/ndk-context/0.1.1/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION"
+    },
+    {
       "SPDXID": "SPDXRef-Package-11bb779180873c6b9268bafdabacbc8b56d2a195e77a4f7d496748f47cee2943",
       "name": "nix",
       "versionInfo": "0.32.0",
@@ -1410,6 +1450,16 @@
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
       "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-d58f8d42fe005088a81cfcf98458196afd159d063843d262808a9769659018dd",
+      "name": "num-traits",
+      "versionInfo": "0.2.19",
+      "downloadLocation": "https://crates.io/api/v1/crates/num-traits/0.2.19/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
       "copyrightText": "NOASSERTION"
     },
     {
@@ -1533,10 +1583,10 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-8c9f28302dbf4accfb1982038cdcc9c6523272723b7ac79c42a970a9f97df5ad",
-      "name": "ppv-lite86",
-      "versionInfo": "0.2.21",
-      "downloadLocation": "https://crates.io/api/v1/crates/ppv-lite86/0.2.21/download",
+      "SPDXID": "SPDXRef-Package-c7b168806d1e513f5ef671a9f17293a1471fd082ec1a41ed0676eefee1313d36",
+      "name": "prefix-trie",
+      "versionInfo": "0.10.2",
+      "downloadLocation": "https://crates.io/api/v1/crates/prefix-trie/0.10.2/download",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT OR Apache-2.0",
       "licenseDeclared": "MIT OR Apache-2.0",
@@ -1623,40 +1673,10 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-85b926ca5aed8ea71ad4f2066b59b605795ed2daca9c53a7d0d356936472d32e",
-      "name": "rand",
-      "versionInfo": "0.9.5",
-      "downloadLocation": "https://crates.io/api/v1/crates/rand/0.9.5/download",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT OR Apache-2.0",
-      "licenseDeclared": "MIT OR Apache-2.0",
-      "copyrightText": "NOASSERTION"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-2c38ac952558949ad5e4f0e15cf4039758484dca16f251c440870512b5847b63",
-      "name": "rand_chacha",
-      "versionInfo": "0.9.0",
-      "downloadLocation": "https://crates.io/api/v1/crates/rand_chacha/0.9.0/download",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT OR Apache-2.0",
-      "licenseDeclared": "MIT OR Apache-2.0",
-      "copyrightText": "NOASSERTION"
-    },
-    {
       "SPDXID": "SPDXRef-Package-f593df56a5e9c92a34410583ba99d6b1f702432f1dcbdd79ea04ba88a13e37a9",
       "name": "rand_core",
       "versionInfo": "0.10.1",
       "downloadLocation": "https://crates.io/api/v1/crates/rand_core/0.10.1/download",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT OR Apache-2.0",
-      "licenseDeclared": "MIT OR Apache-2.0",
-      "copyrightText": "NOASSERTION"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-63ae2edbbaa3df7b68e5a69f210bb43a6d2a269c193228cf49ff0d7a81e7acc7",
-      "name": "rand_core",
-      "versionInfo": "0.9.5",
-      "downloadLocation": "https://crates.io/api/v1/crates/rand_core/0.9.5/download",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT OR Apache-2.0",
       "licenseDeclared": "MIT OR Apache-2.0",
@@ -2113,6 +2133,16 @@
       "copyrightText": "NOASSERTION"
     },
     {
+      "SPDXID": "SPDXRef-Package-183ad968dcfc55b356eaf0c768ab28aed225c936043a6b3d119bb95db8658e5c",
+      "name": "system-configuration",
+      "versionInfo": "0.8.0",
+      "downloadLocation": "https://crates.io/api/v1/crates/system-configuration/0.8.0/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION"
+    },
+    {
       "SPDXID": "SPDXRef-Package-209dbdd2778365ce63853bd152aaa8ad45f90983929b0e390a343e365f6543a4",
       "name": "system-configuration-sys",
       "versionInfo": "0.6.0",
@@ -2523,9 +2553,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-43b9461688053704b141d85a1419ef05d0047dd04a1ea07973ae344db2664955",
+      "SPDXID": "SPDXRef-Package-840b904c63e1e150e9baf221739388bbc32372a27cd96ce71eecc519ba53771f",
       "name": "wasmd",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2533,9 +2563,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-8db2cb20b447732ab7f57ac1da3e2b88e93782bf5df08f54dfe0f0b00ea75eb0",
+      "SPDXID": "SPDXRef-Package-cad0eaf861b72969ecaf6b07cc09ed2d13ed4ee9a1f0d0cf2928b9de2b2a3901",
       "name": "wasmd-bench",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2543,9 +2573,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-68f5bae3637b9c3790b55c6270adbe1f0c31d4aad9534049e2e4e9653734456b",
+      "SPDXID": "SPDXRef-Package-13284845b470eec626f4cd5f349d0b3a41792481f9f52f0a0427bb6813443909",
       "name": "wasmd-binary",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2553,9 +2583,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-79aea04bfb6a75b71f294a9d659b9c9764b1633c42b3b2aec1112dff817936ea",
+      "SPDXID": "SPDXRef-Package-bb201842892976487086a22ee50da0583c30903048bf2d9ca6631601cbb71ff7",
       "name": "wasmd-c-api",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2563,9 +2593,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-3fae1578299a7a13812aa65b299bb0ca8e3aaabfd78ae0c4360f341b06a7a10f",
+      "SPDXID": "SPDXRef-Package-034de09e719b73cd4b21bf052d1c5ba2d475fd3fcde0d66440a5570a9a0af87d",
       "name": "wasmd-c-api-tools",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2573,9 +2603,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-750c3c4bc072a3f849243076b91f9a32f532d632765ea1ca0b0711f5ea12d992",
+      "SPDXID": "SPDXRef-Package-562131f9b66e5fee2efb00529149f5faf52bc26f92c2c1e398567b57a14c5e5d",
       "name": "wasmd-canonical-abi",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2583,9 +2613,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-4922ff1c901ca6b5af8ba1f276197725e358deb41f060b554266f24fe7d9d6fe",
+      "SPDXID": "SPDXRef-Package-e0cd1c1a850660aa20760ccb200afacc4927ae65c5aee8129cf5bfabe41f991e",
       "name": "wasmd-cli",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2593,9 +2623,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-5489a0a6b38933dcf3f986269c3f44a489908164d1c321c07f57513a7e0bc685",
+      "SPDXID": "SPDXRef-Package-24dbf5482f90e86441fa89b0572cc64b8ca42e6f0d2372a316ca2a2b681a6d57",
       "name": "wasmd-component-binary",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2603,9 +2633,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-3d3ee7d09f275cd7a7c1a6bd95789bd6a6152ed8b766461edbcf58469f7ef732",
+      "SPDXID": "SPDXRef-Package-426c25fb4b63cb115d863f8d4cec14f13132856c7dfdf90e51cbb82382286ab4",
       "name": "wasmd-component-types",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2613,9 +2643,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-3493a3ffd09b6ee9ef759a333af3378b137771d4d2512db46fbb762f0f36b737",
+      "SPDXID": "SPDXRef-Package-7d1c27f554d4a94535008ee2b6f266b82d147e371df997b5ed20d0976df9fed7",
       "name": "wasmd-component-validation",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2623,9 +2653,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-43c1cf78da92623cf3fe46bd7cd0da892ddd2a910f2e8c0eeb6dc7746825eb00",
+      "SPDXID": "SPDXRef-Package-0987bee873f668d76ef194f3a1509d809de713342b16bcaed0c276fe9748fd1e",
       "name": "wasmd-cranelift",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2633,9 +2663,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-9ab4c906f6ff8f751dc86990fa42167d18df976f661124f28eb9665cb05ead3f",
+      "SPDXID": "SPDXRef-Package-a13d5611212068cbeda196fcece3f152e8e3911d680dafc74d391a9002cc4ee9",
       "name": "wasmd-observability",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2643,9 +2673,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-ff0641e8d895fd4d2e0e2a957d350f9cb72278b95df7500f10c670bf4c5b28b4",
+      "SPDXID": "SPDXRef-Package-4900a159d9b46070a78afbc1de71a8e1b76b6afc0257cc07db177a8d6cc94f2e",
       "name": "wasmd-runtime",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2653,9 +2683,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-04c3465fe52e03a65d1cdd649fa7bb518a3738e62ae06dbb0fa52c45d71c41ff",
+      "SPDXID": "SPDXRef-Package-62757920999c7d6fe37a3a8c2beb528032f32b6d3140fc8aacf15a34c0eae9d8",
       "name": "wasmd-spec-test",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2663,9 +2693,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-c32d750e5293abdd20e0ff5ff7d2c6841ab57a3b703c04adc46e2fb61b13e250",
+      "SPDXID": "SPDXRef-Package-a440ae4f3b38f4b5d57f42854003c9da664809dae1d537bf10903e53cd977e34",
       "name": "wasmd-text",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2683,9 +2713,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-982812e52dbb0e308f1bbcaa7d3c1290161106f9f8a94755df0078ac8e9e9f59",
+      "SPDXID": "SPDXRef-Package-ad07e2e054fbd0162244bb1efabb3a82f71cc1557a2dee7539d6d5d067b67656",
       "name": "wasmd-types",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2693,9 +2723,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-8f9147ba0b63438edc4a279dd170bd7d0bc4239fe6eb88c90ac6abd342fd59a7",
+      "SPDXID": "SPDXRef-Package-77f2f8572c7492aae7ba101c909cb2609849380c0d6333211e23070d249a1224",
       "name": "wasmd-validation",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2703,9 +2733,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-4723d07a6092fcc5eff5e8c7beaa97f7bada950c76497e25e9422baaa42c5771",
+      "SPDXID": "SPDXRef-Package-d0004fb4cf275af6d7b66e11a8cda628298cd14e1327530605decb0e31a55311",
       "name": "wasmd-wasi",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2713,9 +2743,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-4b1326bba8c19b1ed5ccc55491778e728df5999e6b452fcedc44611cbcbad303",
+      "SPDXID": "SPDXRef-Package-60aed9836b5defcb0cd941f66c9d3eece91ea0a9d58dc041bc73dff67819764b",
       "name": "wasmd-wasi-02",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2723,9 +2753,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-041e50238beb3ef586bffea6eec18ea62720579b52d05c4ac35b9a610be1df4d",
+      "SPDXID": "SPDXRef-Package-1cccf92ee13d64ec52ec7c879a242e07aafa763440ce61e1f14c9f86e599ee18",
       "name": "wasmd-wasi-03",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2733,9 +2763,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-a86a2f1aaa0897c97b6d5461a16249c3a6f6cd518b093cb3aa1fb9084f68cafc",
+      "SPDXID": "SPDXRef-Package-095f0cfa3a085c116e9b3805da5ff0cb56cc495b79d7315202e4d3e9ce074f29",
       "name": "wasmd-wasi-test",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -2743,9 +2773,9 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-0388f52c6c011fb315b7326aa495b6a36ee6a0670345dea8cc629cc8c1b805d0",
+      "SPDXID": "SPDXRef-Package-0bdbf769b601d052bd45b9adaa1c98f48c69147d77384d80f4feeb1c049ada5c",
       "name": "wasmd-wit",
-      "versionInfo": "0.2.2",
+      "versionInfo": "0.2.3",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -3143,26 +3173,6 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "SPDXID": "SPDXRef-Package-fe7923948abbe9ae69713142518eaa5bce9a9d3b6a8252ad447de963d31a0b1c",
-      "name": "zerocopy",
-      "versionInfo": "0.8.66",
-      "downloadLocation": "https://crates.io/api/v1/crates/zerocopy/0.8.66/download",
-      "filesAnalyzed": false,
-      "licenseConcluded": "BSD-2-Clause OR Apache-2.0 OR MIT",
-      "licenseDeclared": "BSD-2-Clause OR Apache-2.0 OR MIT",
-      "copyrightText": "NOASSERTION"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-3846d6311979d250c7a22a213a41d1710d768da960bd56e019983d7a22bc9a79",
-      "name": "zerocopy-derive",
-      "versionInfo": "0.8.66",
-      "downloadLocation": "https://crates.io/api/v1/crates/zerocopy-derive/0.8.66/download",
-      "filesAnalyzed": false,
-      "licenseConcluded": "BSD-2-Clause OR Apache-2.0 OR MIT",
-      "licenseDeclared": "BSD-2-Clause OR Apache-2.0 OR MIT",
-      "copyrightText": "NOASSERTION"
-    },
-    {
       "SPDXID": "SPDXRef-Package-4d31e8f3d94f1b8dff167e8285c70212f87c213cb2e8daa739524fa11f8d264a",
       "name": "zerofrom",
       "versionInfo": "0.1.8",
@@ -3273,6 +3283,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-e8ba3bb8598d486461f85aeec1362fb0a06b2a4b47cf3055f56dd146bd8c2e61"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-999d6abb91081adf9633832b2955efbe8890942d8186e104403c6182b1ab5947"
     },
     {
@@ -3284,6 +3299,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-1029c3d7b55b847652634107e5486f11b76df5677a48766ebdb9d58764f0d4a8"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-41f0cbe6f49388330f3cbe8bd41cf2425bcd7e355afd34d4d7e6504a9eb42044"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -3533,12 +3553,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-9e227f53e83c39d027fcabc1934caa79220680f78cbfe06337cad7954a0cf400"
+      "relatedSpdxElement": "SPDXRef-Package-4cf215f3ff6d5feac91b120df83bab2e5283b6c42947681313700fc4f81324d8"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-d3afe3b175dea95072141e70188297a0fa2ec257b7259fa2ccb6a87b56a54c9e"
+      "relatedSpdxElement": "SPDXRef-Package-9e227f53e83c39d027fcabc1934caa79220680f78cbfe06337cad7954a0cf400"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -3633,6 +3653,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-d87c18770adc1ab7b9555413d1d884736f3dea5a6915b9d0aff1a63a9dd180bd"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-e2e670381156eddbce93e8e416cea468f77188b2bebab463a960b8ed0923cbec"
     },
     {
@@ -3693,22 +3718,22 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f63e88c3dd883d30cb1e1daf49f5034fa612345896d10da3996e73c41a582531"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-411d443ec84f5214c5378b486129d8aa95cc8d1e43803fc531cbb3116f094887"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-d4ee464ad557048aa9f2c309b0d6e653afdf03a47a6bfeb68a007173731d9c41"
+      "relatedSpdxElement": "SPDXRef-Package-040e5b3336899974df91c8ed336339e839252ca086a90629e2e340466f7845ca"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3c259624db808a6d63ff18f74c47c991f729aabd79c9278befe8eec157b78be7"
+      "relatedSpdxElement": "SPDXRef-Package-7be6705eb15bc3f7e2847f8c2da4221a7b843a586362f15d3e9e0925e2c7358d"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-78d44ca0bed95f58db95c927c7ec1661e201a93a8c3707eb2fd896665388c7f5"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -3943,7 +3968,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-547ef735c8f90212006efd192e7a20b362b8a5145cf835c7fcfa063528280317"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-11bb779180873c6b9268bafdabacbc8b56d2a195e77a4f7d496748f47cee2943"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-d58f8d42fe005088a81cfcf98458196afd159d063843d262808a9769659018dd"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -4008,7 +4043,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8c9f28302dbf4accfb1982038cdcc9c6523272723b7ac79c42a970a9f97df5ad"
+      "relatedSpdxElement": "SPDXRef-Package-c7b168806d1e513f5ef671a9f17293a1471fd082ec1a41ed0676eefee1313d36"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -4053,22 +4088,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-85b926ca5aed8ea71ad4f2066b59b605795ed2daca9c53a7d0d356936472d32e"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-2c38ac952558949ad5e4f0e15cf4039758484dca16f251c440870512b5847b63"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-f593df56a5e9c92a34410583ba99d6b1f702432f1dcbdd79ea04ba88a13e37a9"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-63ae2edbbaa3df7b68e5a69f210bb43a6d2a269c193228cf49ff0d7a81e7acc7"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -4298,6 +4318,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-183ad968dcfc55b356eaf0c768ab28aed225c936043a6b3d119bb95db8658e5c"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-209dbdd2778365ce63853bd152aaa8ad45f90983929b0e390a343e365f6543a4"
     },
     {
@@ -4503,77 +4528,77 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-43b9461688053704b141d85a1419ef05d0047dd04a1ea07973ae344db2664955"
+      "relatedSpdxElement": "SPDXRef-Package-840b904c63e1e150e9baf221739388bbc32372a27cd96ce71eecc519ba53771f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8db2cb20b447732ab7f57ac1da3e2b88e93782bf5df08f54dfe0f0b00ea75eb0"
+      "relatedSpdxElement": "SPDXRef-Package-cad0eaf861b72969ecaf6b07cc09ed2d13ed4ee9a1f0d0cf2928b9de2b2a3901"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-68f5bae3637b9c3790b55c6270adbe1f0c31d4aad9534049e2e4e9653734456b"
+      "relatedSpdxElement": "SPDXRef-Package-13284845b470eec626f4cd5f349d0b3a41792481f9f52f0a0427bb6813443909"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-79aea04bfb6a75b71f294a9d659b9c9764b1633c42b3b2aec1112dff817936ea"
+      "relatedSpdxElement": "SPDXRef-Package-bb201842892976487086a22ee50da0583c30903048bf2d9ca6631601cbb71ff7"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3fae1578299a7a13812aa65b299bb0ca8e3aaabfd78ae0c4360f341b06a7a10f"
+      "relatedSpdxElement": "SPDXRef-Package-034de09e719b73cd4b21bf052d1c5ba2d475fd3fcde0d66440a5570a9a0af87d"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-750c3c4bc072a3f849243076b91f9a32f532d632765ea1ca0b0711f5ea12d992"
+      "relatedSpdxElement": "SPDXRef-Package-562131f9b66e5fee2efb00529149f5faf52bc26f92c2c1e398567b57a14c5e5d"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4922ff1c901ca6b5af8ba1f276197725e358deb41f060b554266f24fe7d9d6fe"
+      "relatedSpdxElement": "SPDXRef-Package-e0cd1c1a850660aa20760ccb200afacc4927ae65c5aee8129cf5bfabe41f991e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-5489a0a6b38933dcf3f986269c3f44a489908164d1c321c07f57513a7e0bc685"
+      "relatedSpdxElement": "SPDXRef-Package-24dbf5482f90e86441fa89b0572cc64b8ca42e6f0d2372a316ca2a2b681a6d57"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3d3ee7d09f275cd7a7c1a6bd95789bd6a6152ed8b766461edbcf58469f7ef732"
+      "relatedSpdxElement": "SPDXRef-Package-426c25fb4b63cb115d863f8d4cec14f13132856c7dfdf90e51cbb82382286ab4"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3493a3ffd09b6ee9ef759a333af3378b137771d4d2512db46fbb762f0f36b737"
+      "relatedSpdxElement": "SPDXRef-Package-7d1c27f554d4a94535008ee2b6f266b82d147e371df997b5ed20d0976df9fed7"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-43c1cf78da92623cf3fe46bd7cd0da892ddd2a910f2e8c0eeb6dc7746825eb00"
+      "relatedSpdxElement": "SPDXRef-Package-0987bee873f668d76ef194f3a1509d809de713342b16bcaed0c276fe9748fd1e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-9ab4c906f6ff8f751dc86990fa42167d18df976f661124f28eb9665cb05ead3f"
+      "relatedSpdxElement": "SPDXRef-Package-a13d5611212068cbeda196fcece3f152e8e3911d680dafc74d391a9002cc4ee9"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ff0641e8d895fd4d2e0e2a957d350f9cb72278b95df7500f10c670bf4c5b28b4"
+      "relatedSpdxElement": "SPDXRef-Package-4900a159d9b46070a78afbc1de71a8e1b76b6afc0257cc07db177a8d6cc94f2e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-04c3465fe52e03a65d1cdd649fa7bb518a3738e62ae06dbb0fa52c45d71c41ff"
+      "relatedSpdxElement": "SPDXRef-Package-62757920999c7d6fe37a3a8c2beb528032f32b6d3140fc8aacf15a34c0eae9d8"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c32d750e5293abdd20e0ff5ff7d2c6841ab57a3b703c04adc46e2fb61b13e250"
+      "relatedSpdxElement": "SPDXRef-Package-a440ae4f3b38f4b5d57f42854003c9da664809dae1d537bf10903e53cd977e34"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -4583,37 +4608,37 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-982812e52dbb0e308f1bbcaa7d3c1290161106f9f8a94755df0078ac8e9e9f59"
+      "relatedSpdxElement": "SPDXRef-Package-ad07e2e054fbd0162244bb1efabb3a82f71cc1557a2dee7539d6d5d067b67656"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8f9147ba0b63438edc4a279dd170bd7d0bc4239fe6eb88c90ac6abd342fd59a7"
+      "relatedSpdxElement": "SPDXRef-Package-77f2f8572c7492aae7ba101c909cb2609849380c0d6333211e23070d249a1224"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4723d07a6092fcc5eff5e8c7beaa97f7bada950c76497e25e9422baaa42c5771"
+      "relatedSpdxElement": "SPDXRef-Package-d0004fb4cf275af6d7b66e11a8cda628298cd14e1327530605decb0e31a55311"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4b1326bba8c19b1ed5ccc55491778e728df5999e6b452fcedc44611cbcbad303"
+      "relatedSpdxElement": "SPDXRef-Package-60aed9836b5defcb0cd941f66c9d3eece91ea0a9d58dc041bc73dff67819764b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-041e50238beb3ef586bffea6eec18ea62720579b52d05c4ac35b9a610be1df4d"
+      "relatedSpdxElement": "SPDXRef-Package-1cccf92ee13d64ec52ec7c879a242e07aafa763440ce61e1f14c9f86e599ee18"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a86a2f1aaa0897c97b6d5461a16249c3a6f6cd518b093cb3aa1fb9084f68cafc"
+      "relatedSpdxElement": "SPDXRef-Package-095f0cfa3a085c116e9b3805da5ff0cb56cc495b79d7315202e4d3e9ce074f29"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-0388f52c6c011fb315b7326aa495b6a36ee6a0670345dea8cc629cc8c1b805d0"
+      "relatedSpdxElement": "SPDXRef-Package-0bdbf769b601d052bd45b9adaa1c98f48c69147d77384d80f4feeb1c049ada5c"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -4809,16 +4834,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-b49b9e1b6e7e5a258caeb7236af3c508e4817f51816803edf6ccb2b3aab2dd40"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fe7923948abbe9ae69713142518eaa5bce9a9d3b6a8252ad447de963d31a0b1c"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3846d6311979d250c7a22a213a41d1710d768da960bd56e019983d7a22bc9a79"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

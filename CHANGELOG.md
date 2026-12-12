@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.3
+
+### Security
+
+- Updated Hickory Resolver, Net and Proto to 0.26.4 to address
+  [RUSTSEC-2026-0514](https://rustsec.org/advisories/RUSTSEC-2026-0514.html).
+  MongoDB SRV and TXT discovery propagates resolver failures and treats only
+  NODATA and NXDOMAIN as empty answers. The DNSSEC feature remains disabled.
+- Building the host workspace now requires Rust 1.88 or later.
+
 ## 0.2.2
 
 ### Fixed

@@ -113,7 +113,8 @@ fn prune(options: &[OsString]) -> Result<String, CliError> {
             Some("--force" | "-f") if !force => force = true,
             _ => {
                 return Err(CliError::usage(format!(
-                    "unexpected prune option {option:?}\n{HELP}"
+                    "unexpected prune option {:?}\n{HELP}",
+                    option.to_string_lossy()
                 )));
             }
         }

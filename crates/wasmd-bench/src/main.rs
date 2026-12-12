@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use serde::Serialize;
-use std::{hint::black_box, time::Instant};
+use std::{fmt::Write as _, hint::black_box, time::Instant};
 use wasmd::{AsyncConfig, AsyncExecutor, Engine, Linker, Store, Value};
 
 const SOURCE: &str = r#"(module
@@ -151,7 +151,7 @@ fn measure_preinstantiation(
     let mut linker = Linker::new();
     let mut source = String::from("(module ");
     for index in 0..64 {
-        source.push_str(&format!("(import \"h\" \"f{index}\" (func)) "));
+        write!(source, "(import \"h\" \"f{index}\" (func)) ").unwrap();
         linker.define_host_function(
             "h",
             format!("f{index}"),

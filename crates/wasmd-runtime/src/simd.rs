@@ -431,7 +431,7 @@ fn integer_i8(opcode: u32, frame: &mut Frame) -> Result<(), Trap> {
         0x77 => left[i].min(right[i]),
         0x78 => i8_bits(signed_i8(left[i]).max(signed_i8(right[i]))),
         0x79 => left[i].max(right[i]),
-        0x7b => ((u16::from(left[i]) + u16::from(right[i]) + 1) / 2) as u8,
+        0x7b => (u16::from(left[i]) + u16::from(right[i])).div_ceil(2) as u8,
         _ => 0,
     })))
 }
@@ -489,7 +489,7 @@ fn integer_i16(opcode: u32, frame: &mut Frame) -> Result<(), Trap> {
             0x97 => left[i].min(right[i]),
             0x98 => i16_bits(ls.max(rs)),
             0x99 => left[i].max(right[i]),
-            0x9b => ((u32::from(left[i]) + u32::from(right[i]) + 1) / 2) as u16,
+            0x9b => (u32::from(left[i]) + u32::from(right[i])).div_ceil(2) as u16,
             _ => 0,
         }
     }))))

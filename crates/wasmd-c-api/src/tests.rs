@@ -25,15 +25,15 @@ fn setup(source: &str, backend: u32) -> (Handles, u64, u64) {
     let (mut engine, mut module, mut store, mut instance) = (0, 0, 0, 0);
     // SAFETY: local output scalars and owned byte buffer outlive these calls.
     unsafe {
-        ok(wasmd_v1_engine_new(backend, &mut engine));
+        ok(wasmd_v1_engine_new(backend, &raw mut engine));
         ok(wasmd_v1_module_compile(
             engine,
             bytes.as_ptr(),
             bytes.len(),
-            &mut module,
+            &raw mut module,
         ));
-        ok(wasmd_v1_store_new(engine, 10000, &mut store));
-        ok(wasmd_v1_instance_new(module, store, &mut instance));
+        ok(wasmd_v1_store_new(engine, 10000, &raw mut store));
+        ok(wasmd_v1_instance_new(module, store, &raw mut instance));
     }
     (
         Handles(vec![engine, module, store, instance]),
@@ -61,7 +61,7 @@ fn invoke(
             args.len(),
             results.as_mut_ptr(),
             results.len(),
-            &mut len,
+            &raw mut len,
         )
     };
     (status, len, results)
@@ -139,7 +139,7 @@ fn released_parents_are_retained_but_stale_ids_are_not_reused() {
     let mut next = 0;
     // SAFETY: valid local scalar.
     unsafe {
-        ok(wasmd_v1_engine_new(0, &mut next));
+        ok(wasmd_v1_engine_new(0, &raw mut next));
     }
     assert!(next > module && next > engine);
     ok(wasmd_v1_handle_delete(next));
@@ -157,10 +157,14 @@ fn foreign_thread_wrong_kind_and_wrong_owner_fail_without_crossing_threads() {
     let mut output = 0;
     // SAFETY: disjoint valid scalar buffers, integer handles need not be valid.
     unsafe {
-        ok(wasmd_v1_engine_new(0, &mut foreign_engine));
-        ok(wasmd_v1_store_new(foreign_engine, 100, &mut foreign_store));
+        ok(wasmd_v1_engine_new(0, &raw mut foreign_engine));
+        ok(wasmd_v1_store_new(
+            foreign_engine,
+            100,
+            &raw mut foreign_store,
+        ));
         assert_eq!(
-            wasmd_v1_instance_new(handles.0[1], foreign_store, &mut output),
+            wasmd_v1_instance_new(handles.0[1], foreign_store, &raw mut output),
             Status::Owner as u32
         );
     }
@@ -205,7 +209,7 @@ fn structural_pointer_errors_limits_and_invalid_numeric_tags_are_rejected() {
     unsafe {
         assert_eq!(wasmd_v1_engine_new(0, null_mut()), Status::Argument as u32);
         assert_eq!(
-            wasmd_v1_module_compile(0, null(), api::MAX_BYTES + 1, &mut out),
+            wasmd_v1_module_compile(0, null(), api::MAX_BYTES + 1, &raw mut out),
             Status::Limit as u32
         );
         assert_eq!(out, 0);
@@ -219,7 +223,7 @@ fn structural_pointer_errors_limits_and_invalid_numeric_tags_are_rejected() {
                 0,
                 null_mut(),
                 0,
-                &mut count
+                &raw mut count
             ),
             Status::Argument as u32
         );
@@ -264,7 +268,7 @@ fn last_error_copy_is_bounded_static_and_thread_local() {
     // SAFETY: zero query and fixed, disjoint local buffers.
     unsafe {
         assert_eq!(
-            wasmd_v1_last_error_message(null_mut(), 0, &mut size),
+            wasmd_v1_last_error_message(null_mut(), 0, &raw mut size),
             Status::Buffer as u32
         );
         assert!(size > 1 && size <= 256);
@@ -272,7 +276,7 @@ fn last_error_copy_is_bounded_static_and_thread_local() {
         ok(wasmd_v1_last_error_message(
             bytes.as_mut_ptr(),
             bytes.len(),
-            &mut size,
+            &raw mut size,
         ));
         assert_eq!(bytes[size - 1], 0);
     }
@@ -313,14 +317,14 @@ fn registry_capacity_and_reentry_are_bounded() {
             let mut id = 0;
             // SAFETY: valid local scalar, no foreign buffer aliases.
             unsafe {
-                ok(wasmd_v1_engine_new(0, &mut id));
+                ok(wasmd_v1_engine_new(0, &raw mut id));
             }
             ids.0.push(id);
         }
         let mut out = 0;
         // SAFETY: valid local scalar.
         unsafe {
-            assert_eq!(wasmd_v1_engine_new(0, &mut out), Status::Limit as u32);
+            assert_eq!(wasmd_v1_engine_new(0, &raw mut out), Status::Limit as u32);
         }
         ok(api::boundary(false, |_| {
             assert_eq!(wasmd_v1_store_set_fuel(0, 1), Status::Busy as u32);
@@ -346,7 +350,7 @@ fn unsupported_backends_compile_errors_and_missing_imports_have_no_implicit_gran
     // SAFETY: all scalar outputs and input slices are valid and disjoint.
     unsafe {
         assert_eq!(
-            wasmd_v1_engine_new(99, &mut engine),
+            wasmd_v1_engine_new(99, &raw mut engine),
             Status::Unsupported as u32
         );
         #[cfg(not(feature = "cranelift"))]
@@ -354,20 +358,20 @@ fn unsupported_backends_compile_errors_and_missing_imports_have_no_implicit_gran
             wasmd_v1_engine_new(1, &mut engine),
             Status::Unsupported as u32
         );
-        ok(wasmd_v1_engine_new(0, &mut engine));
+        ok(wasmd_v1_engine_new(0, &raw mut engine));
         assert_eq!(
-            wasmd_v1_module_compile(engine, null(), 0, &mut module),
+            wasmd_v1_module_compile(engine, null(), 0, &raw mut module),
             Status::Compile as u32
         );
         ok(wasmd_v1_module_compile(
             engine,
             bytes.as_ptr(),
             bytes.len(),
-            &mut module,
+            &raw mut module,
         ));
-        ok(wasmd_v1_store_new(engine, 100, &mut store));
+        ok(wasmd_v1_store_new(engine, 100, &raw mut store));
         assert_eq!(
-            wasmd_v1_instance_new(module, store, &mut instance),
+            wasmd_v1_instance_new(module, store, &raw mut instance),
             Status::Link as u32
         );
     }
@@ -404,7 +408,7 @@ fn multi_value_void_utf8_and_deleted_store_contracts() {
                 0,
                 null_mut(),
                 0,
-                &mut len,
+                &raw mut len,
             ));
             assert_eq!(len, 0);
             assert_eq!(
@@ -417,7 +421,7 @@ fn multi_value_void_utf8_and_deleted_store_contracts() {
                     0,
                     null_mut(),
                     0,
-                    &mut len
+                    &raw mut len
                 ),
                 Status::Argument as u32
             );
@@ -425,7 +429,7 @@ fn multi_value_void_utf8_and_deleted_store_contracts() {
         let mut other_store = 0;
         // SAFETY: valid output scalar; same engine, distinct store identity.
         unsafe {
-            ok(wasmd_v1_store_new(handles.0[0], 100, &mut other_store));
+            ok(wasmd_v1_store_new(handles.0[0], 100, &raw mut other_store));
         }
         assert_eq!(
             invoke(instance, other_store, "void", &[], 0).0,

@@ -49,7 +49,8 @@ impl Options {
                 _ if matches!(mode, Mode::Ps) => ps.flag(arg)?,
                 _ => {
                     return Err(CliError::usage(format!(
-                        "unexpected deployment option {arg:?}"
+                        "unexpected deployment option {:?}",
+                        arg.to_string_lossy()
                     )));
                 }
             }

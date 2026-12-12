@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
+    fmt::Write as _,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -93,7 +94,7 @@ fn create(lib: &Path, out: &Path, features: &str) -> Result<()> {
     names.sort();
     let mut manifest = String::new();
     for name in names {
-        manifest += &format!("{}  {name}\n", hash(&out.join(&name))?);
+        writeln!(manifest, "{}  {name}", hash(&out.join(&name))?)?;
     }
     fs::write(out.join("MANIFEST.sha256"), manifest)?;
     verify(out)

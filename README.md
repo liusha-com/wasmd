@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.2.2**. If the latest release is older, or you use
+This guide covers **0.2.3**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -31,10 +31,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.2.2 after publication, pass its tag to the installer.
+To pin v0.2.3 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.2.2/install.sh | bash -s -- v0.2.2
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.2.3/install.sh | bash -s -- v0.2.3
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -190,8 +190,9 @@ checks and rollback, see [Running Wasmd on Linux](docs/production.md).
 
 ## Build from source
 
-From the repository root, use the [pinned Rust toolchain](rust-toolchain.toml)
-to install the current checkout into Cargo's binary directory.
+The host workspace requires Rust 1.88 or later. From the repository root,
+use the [pinned toolchain](rust-toolchain.toml) to install the current
+checkout into Cargo's binary directory.
 
 ```sh
 cargo install --locked --path crates/wasmd-cli

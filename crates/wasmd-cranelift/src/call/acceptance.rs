@@ -1,4 +1,5 @@
 //! Release gates. Trust is restricted to ephemeral keys signing compiler-produced test artifacts.
+use std::fmt::Write as _;
 use wasmd::{Config, Engine, ExecutionBackend, Linker, Module, Value};
 
 mod atomics;
@@ -43,7 +44,7 @@ fn seeded_expressions_match_interpreter_jit_and_signed_code_at_every_fuel_bounda
         for _ in 0..operations {
             let index = next(&mut seed) % 4;
             let opcode = ["add", "sub", "mul"][usize::try_from(next(&mut seed) % 3).unwrap()];
-            body.push_str(&format!(" local.get {index} {width}.{opcode}"));
+            write!(body, " local.get {index} {width}.{opcode}").unwrap();
         }
         let wat = format!(
             "(module (func (export \"run\") (param {width} {width} {width} {width}) (result {width}) {body}))"
@@ -197,7 +198,11 @@ fn emitted_aot_object_links_and_executes_the_same_vectors_as_jit_and_interpreter
             .to_ne_bytes(),
             expected.to_ne_bytes()
         );
-        source.push_str(&format!("if (wasmd_aot_vector(UINT64_C({a}), UINT64_C({b})) != UINT64_C({expected})) return 1;\n"));
+        writeln!(
+            source,
+            "if (wasmd_aot_vector(UINT64_C({a}), UINT64_C({b})) != UINT64_C({expected})) return 1;"
+        )
+        .unwrap();
     }
     source.push_str("return 0;\n}\n");
     let directory = std::env::temp_dir().join(format!(

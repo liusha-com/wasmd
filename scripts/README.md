@@ -50,13 +50,13 @@ host libraries. When updating the Core revision, update both the workflow and
 [baseline](../spec/baseline.json).
 
 Before pushing a release tag, review new files as well as tracked changes.
-The tag must point to the reviewed commit. To check the local v0.2.2 tag
+The tag must point to the reviewed commit. To check the local v0.2.3 tag
 against that commit on a clean branch without changing Git state, run
 
 ```bash
 git status --short --untracked-files=all
-git log --oneline --left-right HEAD...refs/tags/v0.2.2
-git rev-parse HEAD 'refs/tags/v0.2.2^{commit}'
+git log --oneline --left-right HEAD...refs/tags/v0.2.3
+git rev-parse HEAD 'refs/tags/v0.2.3^{commit}'
 ```
 
 The first two commands should print nothing and the last should print the

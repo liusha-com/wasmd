@@ -332,7 +332,11 @@ fn component_http_uses_snapshot_and_preserves_failure_semantics() {
             .unwrap()
             .contains("without setting response-outparam")
     );
-    let metrics = (0..3).map(|_| service.metrics()).last().unwrap();
+    // Consume the first two events before checking the third request's counters.
+    for _ in 0..2 {
+        service.metrics();
+    }
+    let metrics = service.metrics();
     assert_eq!(metrics["snapshots"]["captures"], 1);
     assert_eq!(metrics["snapshots"]["hits"], 2);
     assert_eq!(metrics["pool"]["in_use"], 0);

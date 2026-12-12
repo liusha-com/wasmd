@@ -2170,7 +2170,7 @@ fn audit(context: &WasiCtx, operation: &'static str, path: Option<String>, errno
 }
 #[allow(clippy::needless_pass_by_value)]
 fn io_errno(error: std::io::Error) -> u16 {
-    // FilesystemLoop is not a stable ErrorKind on the pinned Rust 1.85.1.
+    // FilesystemLoop is not a stable ErrorKind on the pinned toolchain.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if error.raw_os_error() == Some(40) {
         return ERRNO_LOOP;

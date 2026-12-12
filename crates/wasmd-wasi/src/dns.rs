@@ -1,11 +1,11 @@
 //! DNS discovery for explicitly granted `MongoDB` seed names.
 use hickory_resolver::{
-    Name, ResolveError, TokioResolver,
+    TokioResolver,
     config::ResolveHosts,
+    net::{DnsError, NetError, NoRecords},
     proto::{
-        ProtoError, ProtoErrorKind,
         op::ResponseCode,
-        rr::{RData, Record, RecordType},
+        rr::{Name, RData, Record, RecordType},
     },
 };
 use std::io::{self, ErrorKind};
@@ -30,7 +30,7 @@ fn query(host: &str, srv: bool) -> io::Result<(Name, RecordType)> {
 fn system_resolver() -> io::Result<TokioResolver> {
     let mut builder = TokioResolver::builder_tokio().map_err(io::Error::other)?;
     builder.options_mut().use_hosts_file = ResolveHosts::Never;
-    Ok(builder.build())
+    builder.build().map_err(io::Error::other)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -48,20 +48,21 @@ pub(crate) async fn lookup(host: &str, srv: bool) -> io::Result<Vec<u8>> {
 
 async fn resolve(resolver: &TokioResolver, name: Name, kind: RecordType) -> io::Result<Vec<u8>> {
     match resolver.lookup(name, kind).await {
-        Ok(answer) => encode(answer.records(), kind),
+        Ok(answer) => encode(answer.answers(), kind),
         Err(error) if no_records(&error) => Ok(Vec::new()),
         Err(error) => Err(io::Error::other(error)),
     }
 }
 
-fn no_records(error: &ResolveError) -> bool {
-    // Hickory also uses NoRecordsFound for SERVFAIL, REFUSED and other errors.
+fn no_records(error: &NetError) -> bool {
+    // Only NODATA and NXDOMAIN represent an absent record. Propagate validation
+    // and server failures so callers cannot mistake them for empty TXT options.
     matches!(
-        error.proto().map(ProtoError::kind),
-        Some(ProtoErrorKind::NoRecordsFound {
+        error,
+        NetError::Dns(DnsError::NoRecordsFound(NoRecords {
             response_code: ResponseCode::NoError | ResponseCode::NXDomain,
             ..
-        })
+        }))
     )
 }
 
@@ -71,15 +72,15 @@ fn no_records(error: &ResolveError) -> bool {
 fn encode(records: &[Record], kind: RecordType) -> io::Result<Vec<u8>> {
     let mut output = Vec::new();
     for record in records {
-        match (kind, record.data()) {
+        match (kind, &record.data) {
             (RecordType::SRV, RData::SRV(srv)) => {
                 // RFC 2782 uses the root label to indicate service unavailability.
-                if srv.target().is_root() {
+                if srv.target.is_root() {
                     continue;
                 }
-                let name = srv.target().to_ascii().to_ascii_lowercase();
+                let name = srv.target.to_ascii().to_ascii_lowercase();
                 let target = name.trim_end_matches('.');
-                if srv.port() == 0
+                if srv.port == 0
                     || !target.split('.').all(|label| {
                         !label.is_empty()
                             && !label.starts_with('-')
@@ -95,21 +96,21 @@ fn encode(records: &[Record], kind: RecordType) -> io::Result<Vec<u8>> {
                 if output.len() + 12 + target.len() > MAX_RESPONSE {
                     return Err(ErrorKind::InvalidData.into());
                 }
-                output.extend(record.ttl().to_le_bytes());
-                output.extend(srv.priority().to_le_bytes());
-                output.extend(srv.weight().to_le_bytes());
-                output.extend(srv.port().to_le_bytes());
+                output.extend(record.ttl.to_le_bytes());
+                output.extend(srv.priority.to_le_bytes());
+                output.extend(srv.weight.to_le_bytes());
+                output.extend(srv.port.to_le_bytes());
                 output.extend(size.to_le_bytes());
                 output.extend_from_slice(target.as_bytes());
             }
             (RecordType::TXT, RData::TXT(txt)) => {
-                let length: usize = txt.iter().map(|chunk| chunk.len()).sum();
+                let length: usize = txt.txt_data.iter().map(|chunk| chunk.len()).sum();
                 let size = u16::try_from(length).map_err(|_| ErrorKind::InvalidData)?;
                 if output.len() + 2 + length > MAX_RESPONSE {
                     return Err(ErrorKind::InvalidData.into());
                 }
                 output.extend(size.to_le_bytes());
-                for chunk in txt.iter() {
+                for chunk in &txt.txt_data {
                     output.extend_from_slice(chunk);
                 }
             }
@@ -129,6 +130,10 @@ mod tests {
         Record::from_rdata(Name::from_ascii("example.org.").unwrap(), 300, data)
     }
 
+    fn txt(chunks: &[&[u8]]) -> RData {
+        RData::TXT(TXT::try_new(chunks.iter().copied()).unwrap())
+    }
+
     #[test]
     fn discovery_queries_are_absolute() {
         let (name, kind) = query("db.example.org", true).unwrap();
@@ -143,11 +148,8 @@ mod tests {
     fn discovery_over_loopback_uses_only_the_configured_nameserver() {
         use hickory_resolver::{
             config::{NameServerConfig, ResolverConfig},
-            name_server::TokioConnectionProvider,
-            proto::{
-                op::{Message, MessageType},
-                xfer::Protocol,
-            },
+            net::runtime::TokioRuntimeProvider,
+            proto::op::Message,
         };
         use std::time::Duration;
         use tokio::{net::UdpSocket, runtime::Builder, time::timeout};
@@ -155,33 +157,31 @@ mod tests {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let mut config = ResolverConfig::new();
-            config.add_name_server(NameServerConfig::new(
-                socket.local_addr().unwrap(),
-                Protocol::Udp,
-            ));
+            let address = socket.local_addr().unwrap();
+            let mut server = NameServerConfig::udp(address.ip());
+            server.connections[0].port = address.port();
+            let mut config = ResolverConfig::default();
+            config.name_servers.push(server);
             let mut builder =
-                TokioResolver::builder_with_config(config, TokioConnectionProvider::default());
+                TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
             builder.options_mut().use_hosts_file = ResolveHosts::Never;
-            let resolver = builder.build();
+            let resolver = builder.build().unwrap();
             let server = tokio::spawn(async move {
                 let mut packet = [0; 1024];
                 for srv in [true, false] {
                     let (len, peer) = socket.recv_from(&mut packet).await.unwrap();
-                    let mut reply = Message::from_vec(&packet[..len]).unwrap();
+                    let mut reply = Message::from_vec(&packet[..len]).unwrap().into_response();
                     let (name, kind) = query("seed.example.org", srv).unwrap();
-                    assert_eq!(reply.queries()[0].name(), &name);
-                    assert_eq!(reply.queries()[0].query_type(), kind);
+                    assert_eq!(reply.queries[0].name, name);
+                    assert_eq!(reply.queries[0].query_type, kind);
                     let data = if srv {
                         let target = Name::from_ascii("db.example.org.").unwrap();
                         RData::SRV(SRV::new(1, 2, 27017, target))
                     } else {
-                        RData::TXT(TXT::from_bytes(vec![b"a", b"b"]))
+                        txt(&[b"a", b"b"])
                     };
-                    reply
-                        .set_message_type(MessageType::Response)
-                        .set_recursion_available(true)
-                        .add_answer(Record::from_rdata(name, 300, data));
+                    reply.metadata.recursion_available = true;
+                    reply.add_answer(Record::from_rdata(name, 300, data));
                     socket
                         .send_to(&reply.to_vec().unwrap(), peer)
                         .await
@@ -214,9 +214,13 @@ mod tests {
             (ResponseCode::ServFail, false),
             (ResponseCode::Refused, false),
         ] {
-            let error = ProtoError::nx_error(Box::default(), None, None, None, code, false, None);
+            let error = NoRecords::new(hickory_resolver::proto::op::Query::new(), code);
             assert_eq!(no_records(&error.into()), absent);
         }
+        assert!(!no_records(&NetError::Dns(DnsError::DnssecBogus)));
+        assert!(!no_records(&NetError::Dns(DnsError::ResponseCode(
+            ResponseCode::ServFail,
+        ))));
     }
 
     #[test]
@@ -235,15 +239,12 @@ mod tests {
 
     #[test]
     fn binary_txt_chunks_join_only_within_each_record_and_output_is_bounded() {
-        let records = [
-            record(RData::TXT(TXT::from_bytes(vec![b"a", b"\0b"]))),
-            record(RData::TXT(TXT::from_bytes(vec![b"\xff"]))),
-        ];
+        let records = [record(txt(&[b"a", b"\0b"])), record(txt(&[b"\xff"]))];
         assert_eq!(
             encode(&records, RecordType::TXT).unwrap(),
             b"\x03\0a\0b\x01\0\xff"
         );
-        let large = record(RData::TXT(TXT::from_bytes(vec![&[0; 255]; 130])));
+        let large = record(txt(&[&[0; 255][..]; 130]));
         assert!(encode(&[large.clone(), large], RecordType::TXT).is_err());
     }
 }

@@ -267,4 +267,4 @@ Add fuzzing, Miri, sanitizers, differential tests, and benchmarks according to r
 
 ## 9. Current environment notes
 
-The project was renamed Wasmd and the Kubernetes product layer removed on 2026-08-26. Rust 1.85.1 remains the pinned MSRV; Miri, fuzzing, and sanitizers use nightly toolchains. See M11 for Wasmd 1.0 release gates and the [Wasm-native ecosystem roadmap](NATIVE_ECOSYSTEM_ROADMAP.md) for subsequent specification work.
+The project was renamed Wasmd and the Kubernetes product layer removed on 2026-08-26. The host workspace requires Rust 1.88 and pins [the release toolchain](../rust-toolchain.toml). Miri, fuzzing, and sanitizers use nightly toolchains. See M11 for Wasmd 1.0 release gates and the [Wasm-native ecosystem roadmap](NATIVE_ECOSYSTEM_ROADMAP.md) for subsequent specification work.

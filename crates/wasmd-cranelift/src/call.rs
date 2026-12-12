@@ -119,7 +119,7 @@ pub(crate) fn invoke_metered(
             args[3],
             std::ptr::from_mut(&mut state).cast(),
             checkpoint,
-            &mut result,
+            &raw mut result,
         )
     };
     if state.panicked {

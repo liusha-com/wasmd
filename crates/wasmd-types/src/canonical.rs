@@ -2,6 +2,7 @@ use crate::{
     CompositeType, FieldType, HeapType, RecursiveTypeGroup, StorageType, SubType, TypeIndex,
     ValueType,
 };
+use std::fmt::Write as _;
 
 /// Computes stable, module-independent identities for recursive Core types.
 ///
@@ -91,12 +92,12 @@ fn encode_field(output: &mut String, field: FieldType, start: usize, end: usize,
 
 fn encode_value(output: &mut String, value: ValueType, start: usize, end: usize, ids: &[String]) {
     match value {
-        ValueType::Number(number) => output.push_str(&format!("n{number:?};")),
-        ValueType::Vector(vector) => output.push_str(&format!("v{vector:?};")),
+        ValueType::Number(number) => write!(output, "n{number:?};").unwrap(),
+        ValueType::Vector(vector) => write!(output, "v{vector:?};").unwrap(),
         ValueType::Reference(reference) => {
             output.push(if reference.is_nullable() { '?' } else { '!' });
             match reference.heap_type() {
-                HeapType::Abstract(heap) => output.push_str(&format!("a{heap:?};")),
+                HeapType::Abstract(heap) => write!(output, "a{heap:?};").unwrap(),
                 HeapType::Concrete(index) => encode_index(output, index, start, end, ids),
             }
         }
@@ -106,10 +107,10 @@ fn encode_value(output: &mut String, value: ValueType, start: usize, end: usize,
 fn encode_index(output: &mut String, index: TypeIndex, start: usize, end: usize, ids: &[String]) {
     let index = index.as_u32() as usize;
     if (start..end).contains(&index) {
-        output.push_str(&format!("@{};", index - start));
+        write!(output, "@{};", index - start).unwrap();
     } else if let Some(identity) = ids.get(index).filter(|identity| !identity.is_empty()) {
-        output.push_str(&format!("{{{identity}}};"));
+        write!(output, "{{{identity}}};").unwrap();
     } else {
-        output.push_str(&format!("!{index};"));
+        write!(output, "!{index};").unwrap();
     }
 }

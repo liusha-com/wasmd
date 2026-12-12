@@ -204,7 +204,8 @@ impl PsOptions {
             Some("-h" | "--help") => self.help = true,
             _ => {
                 return Err(CliError::usage(format!(
-                    "unexpected ps option {arg:?}\n{HELP}"
+                    "unexpected ps option {:?}\n{HELP}",
+                    arg.to_string_lossy()
                 )));
             }
         }

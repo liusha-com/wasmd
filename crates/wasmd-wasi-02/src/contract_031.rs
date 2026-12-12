@@ -128,6 +128,7 @@ fn check_signature(
 
 #[cfg(test)]
 pub(super) fn error_declarations(family: &str, version: &str) -> String {
+    use std::fmt::Write as _;
     use wasmd::{WitType as T, WitTypeDefinitionKind as K};
     fn render(
         doc: &WitDocument,
@@ -158,7 +159,12 @@ pub(super) fn error_declarations(family: &str, version: &str) -> String {
                     .join(" ");
                 let name = doc.types[id.0].name.as_ref().unwrap();
                 let symbol = format!("$public{}", id.0);
-                declarations.push_str(&format!("(type $private{} (record {fields})) (export {name:?} (type {symbol} (eq $private{})))", id.0, id.0));
+                write!(
+                    declarations,
+                    "(type $private{0} (record {fields})) (export {name:?} (type {symbol} (eq $private{0})))",
+                    id.0
+                )
+                .unwrap();
                 seen.insert(id.0, symbol.clone());
                 symbol
             }

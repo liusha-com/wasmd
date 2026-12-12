@@ -141,7 +141,7 @@ pub(crate) fn service_ready(shutdown: Shutdown) -> Result<(), String> {
             let mut shutdown = shutdown;
             loop {
                 match stream.read(&mut [0]) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Ok(1) if shutdown.is_some() => {
                         if let Some(stop) = shutdown.take() {
                             stop();

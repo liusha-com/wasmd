@@ -27,8 +27,8 @@ python scripts/interop_031.py --wasmd target/debug/wasmd.exe `
 The toolchain alias is accepted only when `rustc -Vv` matches the pinned release
 and full commit. `--toolchain 1.98.0` also works when installed. Tool URLs,
 archive hashes and Windows executable hashes are in `toolchain.json`; a mismatch
-fails the gate. The output directory must be new. Main-workspace Rust 1.85.1,
-dependencies and lockfile are independent of this fixture workspace.
+fails the gate. The output directory must be new. This fixture has its own
+toolchain, dependencies and lockfile, independent of the main workspace.
 
 The script prepares ignored `wit/deps` directories from the audited snapshots in
 `crates/wasmd-wasi-02/wit/0.3.1`, builds with this workspace's committed Cargo.lock,

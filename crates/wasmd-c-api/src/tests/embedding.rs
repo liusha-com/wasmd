@@ -42,15 +42,15 @@ fn prepare(source: &str, backend: u32, pages: u32) -> (Handles, u64, u64) {
     // SAFETY: valid disjoint scalars and owned binary input.
     unsafe {
         ok(wasmd_v1_engine_new_limits(
-            backend, pages, 128, 65536, &mut e,
+            backend, pages, 128, 65536, &raw mut e,
         ));
         ok(wasmd_v1_module_compile(
             e,
             bytes.as_ptr(),
             bytes.len(),
-            &mut m,
+            &raw mut m,
         ));
-        ok(wasmd_v1_store_new(e, 10000, &mut s));
+        ok(wasmd_v1_store_new(e, 10000, &raw mut s));
     }
     (Handles(vec![e, m, s]), m, s)
 }
@@ -65,9 +65,9 @@ fn register(store: u64, context: u64) -> u32 {
             1,
             b"f".as_ptr(),
             1,
-            &param,
+            &raw const param,
             1,
-            &result,
+            &raw const result,
             1,
             Some(host),
             context,
@@ -92,10 +92,14 @@ fn host_imports_are_explicit_typed_store_owned_and_non_reentrant() {
         // SAFETY: valid scalar output; registered static callback stays alive.
         unsafe {
             assert_eq!(
-                wasmd_v1_instance_new(module, store, &mut instance),
+                wasmd_v1_instance_new(module, store, &raw mut instance),
                 Status::Link as u32
             );
-            ok(wasmd_v1_instance_new_linked(module, store, &mut instance));
+            ok(wasmd_v1_instance_new_linked(
+                module,
+                store,
+                &raw mut instance,
+            ));
         }
         handles.0.push(instance);
         let arg = CValue {
@@ -142,7 +146,11 @@ fn callback_errors_bad_results_and_start_failures_are_contained() {
             let mut instance = 0;
             // SAFETY: valid scalar and static callback.
             unsafe {
-                ok(wasmd_v1_instance_new_linked(module, store, &mut instance));
+                ok(wasmd_v1_instance_new_linked(
+                    module,
+                    store,
+                    &raw mut instance,
+                ));
             }
             handles.0.push(instance);
             assert_eq!(
@@ -162,7 +170,7 @@ fn callback_errors_bad_results_and_start_failures_are_contained() {
         // SAFETY: callback may be invoked during start; static lifetime remains valid.
         unsafe {
             assert_eq!(
-                wasmd_v1_instance_new_linked(module, store, &mut instance),
+                wasmd_v1_instance_new_linked(module, store, &raw mut instance),
                 Status::Link as u32
             );
         }
@@ -171,7 +179,7 @@ fn callback_errors_bad_results_and_start_failures_are_contained() {
         // SAFETY: same initialized inputs.
         unsafe {
             assert_eq!(
-                wasmd_v1_instance_new_linked(module, store, &mut instance),
+                wasmd_v1_instance_new_linked(module, store, &raw mut instance),
                 Status::Link as u32
             );
         }
@@ -200,10 +208,10 @@ fn signature_queries_are_pure_and_write_arrays_only_on_success() {
                 1,
                 p.as_mut_ptr(),
                 2,
-                &mut plen,
+                &raw mut plen,
                 r.as_mut_ptr(),
                 1,
-                &mut rlen
+                &raw mut rlen
             ),
             Status::Buffer as u32
         );
@@ -217,10 +225,10 @@ fn signature_queries_are_pure_and_write_arrays_only_on_success() {
             1,
             p.as_mut_ptr(),
             2,
-            &mut plen,
+            &raw mut plen,
             r.as_mut_ptr(),
             2,
-            &mut rlen,
+            &raw mut rlen,
         ));
         assert_eq!(p, [1, 2]);
         assert_eq!(r, [3, 4]);
@@ -231,10 +239,10 @@ fn signature_queries_are_pure_and_write_arrays_only_on_success() {
             4,
             null_mut(),
             0,
-            &mut plen,
+            &raw mut plen,
             null_mut(),
             0,
-            &mut rlen,
+            &raw mut rlen,
         ));
         assert_eq!((plen, rlen), (0, 0));
         assert_eq!(
@@ -245,10 +253,10 @@ fn signature_queries_are_pure_and_write_arrays_only_on_success() {
                 3,
                 p.as_mut_ptr(),
                 2,
-                &mut plen,
+                &raw mut plen,
                 r.as_mut_ptr(),
                 2,
-                &mut rlen
+                &raw mut rlen
             ),
             Status::Unsupported as u32
         );
@@ -267,14 +275,14 @@ fn memory_copy_growth_and_limits_preserve_contents_on_failure() {
         let mut out = [99u8; 4];
         // SAFETY: all arrays/scalars are live, sized and disjoint, offsets are values.
         unsafe {
-            ok(wasmd_v1_instance_new(module, store, &mut instance));
+            ok(wasmd_v1_instance_new(module, store, &raw mut instance));
             handles.0.push(instance);
             ok(wasmd_v1_memory_size(
                 instance,
                 store,
                 b"m".as_ptr(),
                 1,
-                &mut pages,
+                &raw mut pages,
             ));
             assert_eq!(pages, 1);
             ok(wasmd_v1_memory_write(
@@ -319,7 +327,7 @@ fn memory_copy_growth_and_limits_preserve_contents_on_failure() {
                 b"m".as_ptr(),
                 1,
                 1,
-                &mut pages,
+                &raw mut pages,
             ));
             assert_eq!(pages, 1);
             ok(wasmd_v1_memory_read(
@@ -333,11 +341,11 @@ fn memory_copy_growth_and_limits_preserve_contents_on_failure() {
             ));
             assert_eq!(out, [0; 4]);
             assert_eq!(
-                wasmd_v1_memory_grow(instance, store, b"m".as_ptr(), 1, 1, &mut pages),
+                wasmd_v1_memory_grow(instance, store, b"m".as_ptr(), 1, 1, &raw mut pages),
                 Status::Limit as u32
             );
             assert_eq!(
-                wasmd_v1_memory_grow(instance, store, b"m".as_ptr(), 1, u64::MAX, &mut pages),
+                wasmd_v1_memory_grow(instance, store, b"m".as_ptr(), 1, u64::MAX, &raw mut pages),
                 Status::Limit as u32
             );
             ok(wasmd_v1_memory_size(
@@ -345,7 +353,7 @@ fn memory_copy_growth_and_limits_preserve_contents_on_failure() {
                 store,
                 b"m".as_ptr(),
                 1,
-                &mut pages,
+                &raw mut pages,
             ));
             assert_eq!(pages, 2);
             ok(wasmd_v1_memory_read(
@@ -374,7 +382,7 @@ fn memory_copy_growth_and_limits_preserve_contents_on_failure() {
                 Status::Limit as u32
             );
             assert_eq!(
-                wasmd_v1_memory_size(instance, module, b"m".as_ptr(), 1, &mut pages),
+                wasmd_v1_memory_size(instance, module, b"m".as_ptr(), 1, &raw mut pages),
                 Status::Handle as u32
             );
         }
@@ -394,7 +402,7 @@ fn configuration_and_registration_reject_invalid_or_unbounded_input() {
             (1, 1, 65537),
         ] {
             assert_eq!(
-                wasmd_v1_engine_new_limits(0, pages, depth, stack, &mut engine),
+                wasmd_v1_engine_new_limits(0, pages, depth, stack, &raw mut engine),
                 Status::Argument as u32
             );
         }
@@ -404,7 +412,7 @@ fn configuration_and_registration_reject_invalid_or_unbounded_input() {
     // SAFETY: structurally invalid null/over-limit arrays rejected before dereference.
     unsafe {
         assert_eq!(
-            wasmd_v1_instance_new(module, store, &mut instance),
+            wasmd_v1_instance_new(module, store, &raw mut instance),
             Status::Link as u32
         );
         assert_eq!(
@@ -435,7 +443,7 @@ fn configuration_and_registration_reject_invalid_or_unbounded_input() {
                 0,
                 null(),
                 0,
-                &bad,
+                &raw const bad,
                 1,
                 null(),
                 0,
@@ -483,15 +491,17 @@ fn explicit_stack_depth_and_import_signature_are_enforced() {
             let (mut e, mut m, mut s, mut i) = (0, 0, 0, 0);
             // SAFETY: valid scalars and owned binary; limits must propagate to both backends.
             unsafe {
-                ok(wasmd_v1_engine_new_limits(backend, 1, depth, stack, &mut e));
+                ok(wasmd_v1_engine_new_limits(
+                    backend, 1, depth, stack, &raw mut e,
+                ));
                 ok(wasmd_v1_module_compile(
                     e,
                     bytes.as_ptr(),
                     bytes.len(),
-                    &mut m,
+                    &raw mut m,
                 ));
-                ok(wasmd_v1_store_new(e, 10000, &mut s));
-                ok(wasmd_v1_instance_new(m, s, &mut i));
+                ok(wasmd_v1_store_new(e, 10000, &raw mut s));
+                ok(wasmd_v1_instance_new(m, s, &raw mut i));
             }
             let _handles = Handles(vec![e, m, s, i]);
             assert_eq!(invoke(i, s, "run", &[], 1).0, Status::Trap as u32);
@@ -506,7 +516,7 @@ fn explicit_stack_depth_and_import_signature_are_enforced() {
         // SAFETY: copied valid output; linker must reject i64/i32 mismatch before callback.
         unsafe {
             assert_eq!(
-                wasmd_v1_instance_new_linked(module, store, &mut instance),
+                wasmd_v1_instance_new_linked(module, store, &raw mut instance),
                 Status::Link as u32
             );
         }

@@ -10,7 +10,7 @@ in Wasm. The executable uses Tokio's single-thread runtime.
 
 ## Build
 
-Run these commands from the repository root with Rust 1.85.1, Python 3.11+
+Run these commands from the repository root with Rust 1.88, Python 3.11+
 and Cargo installed. The generated directory stays outside source control.
 You can pass a local copy of `mongodb-2.8.2.crate` to the script for offline use.
 The digest check still applies.

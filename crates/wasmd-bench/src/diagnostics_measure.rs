@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{hint::black_box, task::Poll, time::Instant};
+use std::{fmt::Write as _, hint::black_box, task::Poll, time::Instant};
 use wasmd::{
     BacktraceConfig, Config, CoreContinuation, Engine, ExecutionBackend, ExecutionLocationConfig,
     Extern, Func, FunctionType, Linker, Trap, Value,
@@ -74,7 +74,7 @@ fn source(pending: bool) -> String {
     });
     for n in 1..32 {
         let export = if n == 31 { r#"(export "trap")"# } else { "" };
-        source.push_str(&format!("(func $f{n} {export} call $f{})", n - 1));
+        write!(source, "(func $f{n} {export} call $f{})", n - 1).unwrap();
     }
     source.push_str(r#"(func (export "ok") (result i32) i32.const 42))"#);
     source
