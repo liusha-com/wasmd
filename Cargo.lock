@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "gimli",
  "sha2",
@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-bench"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2480,21 +2480,21 @@ dependencies = [
 
 [[package]]
 name = "wasmd-binary"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd-types",
 ]
 
 [[package]]
 name = "wasmd-c-api"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd",
 ]
 
 [[package]]
 name = "wasmd-c-api-tools"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "sha2",
  "syn 2.0.119",
@@ -2502,14 +2502,14 @@ dependencies = [
 
 [[package]]
 name = "wasmd-canonical-abi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd-wit",
 ]
 
 [[package]]
 name = "wasmd-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ctrlc",
  "dotenvy",
@@ -2541,7 +2541,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-component-binary"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd-binary",
  "wasmd-component-types",
@@ -2550,11 +2550,11 @@ dependencies = [
 
 [[package]]
 name = "wasmd-component-types"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "wasmd-component-validation"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd-component-binary",
  "wasmd-component-types",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-cranelift"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cc",
  "cranelift-codegen",
@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-observability"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "opentelemetry",
  "tracing",
@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-runtime"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd-binary",
  "wasmd-types",
@@ -2603,7 +2603,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-spec-test"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "sha2",
  "wasmd",
@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-text"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd-binary",
  "wasmd-types",
@@ -2637,11 +2637,11 @@ dependencies = [
 
 [[package]]
 name = "wasmd-types"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "wasmd-validation"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "wasmd-binary",
  "wasmd-types",
@@ -2649,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-wasi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-wasi-02"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cap-std",
  "fs-set-times",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-wasi-03"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde_json",
  "wasmd",
@@ -2695,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-wasi-test"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-wit"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "wit-parser",

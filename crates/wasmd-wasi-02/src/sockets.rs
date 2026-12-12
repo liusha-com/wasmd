@@ -599,6 +599,8 @@ mod tests {
         let instance = engine
             .instantiate_component(&component, &linker, &mut store)
             .unwrap();
+        // A fast loopback reply can mask an invalid synchronous wait.
+        assert!(instance.get_func("run").unwrap().function_type().async_);
         let socket = payload(
             instance
                 .invoke(&mut store, "create", &[Value::Enum("ipv4".into())])

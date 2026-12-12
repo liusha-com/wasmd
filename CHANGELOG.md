@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+### Fixed
+
+- Fixed an intermittent failure in the WASI Preview 3 TCP test. The guest
+  now waits asynchronously for the peer's reply and handles end-of-stream
+  whether it arrives immediately or after the final byte.
+
 ## 0.2.1
 
 ### Core 3.0 compatibility

@@ -12,7 +12,7 @@ main() {
   if [[ $version == --help || $version == -h ]]; then
     cat <<'HELP'
 Usage: install.sh [latest | RELEASE_TAG]
-Installs the latest stable Wasmd release by default. Pass a tag such as v0.2.1
+Installs the latest stable Wasmd release by default. Pass a tag such as v0.2.2
 to install that release. Official binaries are built with musl for 64-bit Linux
 on x86_64 (amd64) and aarch64 (arm64).
 
@@ -25,7 +25,7 @@ HELP
   fail() { printf 'wasmd install: %s\n' "$*" >&2; exit 1; }
   [[ $# -le 1 ]] || fail 'Expected at most one release version. Use --help.'
   [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 'Invalid release repository.'
-  [[ $version == latest || $version =~ $release_tag ]] || fail 'Use latest or a release tag such as v0.2.1.'
+  [[ $version == latest || $version =~ $release_tag ]] || fail 'Use latest or a release tag such as v0.2.2.'
   for tool in curl tar sha256sum uname mktemp mkdir chmod mv rm grep awk install; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required command not found: $tool"
   done
