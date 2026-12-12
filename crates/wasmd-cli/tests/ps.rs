@@ -195,6 +195,50 @@ fn assert_port_released(address: SocketAddr) {
 }
 
 #[test]
+fn detached_run_returns_a_live_stoppable_instance() {
+    let fixture = Fixture::new();
+    let port = "127.0.0.1:0:8080";
+    for json in [false, true] {
+        let output = if json {
+            stdout(&mut fixture.command(&["run", "web.wasm", "--detach", "-p", port, "--json"]))
+        } else {
+            stdout(&mut fixture.command(&["run", "-d", "-p", port, "web.wasm"]))
+        };
+        let rows = fixture.instances(&[]);
+        let id = rows[0]["id"].as_str().unwrap();
+        let addr = address(&rows[0]);
+        let connection = TcpStream::connect_timeout(&addr, Duration::from_secs(2));
+        let connected = connection.is_ok();
+        drop(connection);
+        fixture.manage(&["stop", id], &[id]);
+        assert!(connected);
+        assert_port_released(addr);
+        if json {
+            let reply: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(reply["detached"], true);
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["pid"], rows[0]["pid"]);
+        } else {
+            assert_eq!(output.trim(), id);
+        }
+    }
+}
+
+#[test]
+fn detached_run_reports_startup_failure() {
+    let fixture = Fixture::new();
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = format!("{}:8080", occupied.local_addr().unwrap());
+    let result = fixture
+        .command(&["run", "-d", "web.wasm", "-p", &port])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("cannot listen"));
+    assert!(fixture.instances(&[]).is_empty());
+}
+
+#[test]
 fn global_ps_distinguishes_concurrent_instances_and_respects_the_config_directory() {
     let fixture = Fixture::new();
     assert!(fixture.instances(&[]).is_empty());

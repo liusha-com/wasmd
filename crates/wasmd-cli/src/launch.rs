@@ -2,7 +2,9 @@
 use crate::{CliError, parse_positive_u32, parse_positive_u64, parse_positive_usize};
 use std::{
     ffi::{OsStr, OsString},
+    io::{self, BufRead, Read, Write},
     path::PathBuf,
+    process::{Command, Stdio},
 };
 use wasmd::RuntimeConfig;
 
@@ -11,6 +13,7 @@ Usage: wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
 
 Run a command to completion or serve a WASI HTTP handler automatically.
 
+  -d, --detach                   Run an HTTP service in the background and print its ID
   -p, --publish [IP:]HOST:GUEST  Publish HTTP (default 0.0.0.0:8080) or select Core HTTP
   -v, --volume SOURCE:/path      Mount a named volume or host directory
   -e, --env KEY=VALUE            Set a guest environment variable
@@ -82,6 +85,7 @@ pub(crate) fn is_flag(option: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct Options {
     pub(crate) module: PathBuf,
+    pub(crate) detach: bool,
     pub(crate) arguments: Vec<String>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) mounts: Vec<(String, PathBuf)>,
@@ -118,6 +122,7 @@ impl Options {
                 break;
             }
             match option.as_ref() {
+                "-d" | "--detach" => options.detach = true,
                 "-h" | "--help" | "--help-all" => {
                     options.help = Some(if option == "--help-all" {
                         format!("{HELP}\n\n{ADVANCED}")
@@ -207,17 +212,79 @@ impl Options {
     }
 }
 
-pub(crate) fn run(arguments: &[OsString]) -> Result<String, CliError> {
+pub(crate) fn run(arguments: &[OsString], child: bool) -> Result<String, CliError> {
     let options = Options::parse(arguments)?;
     if let Some(help) = options.help {
         return Ok(help);
     }
+    if child && !options.detach {
+        return Err(CliError::usage("missing --detach"));
+    }
+    if options.detach && !child {
+        return detach(arguments);
+    }
     let detected = detect_http(&options);
     if options.publish.is_some() || detected.is_some() {
         crate::server::run_service(options, detected)
+    } else if options.detach {
+        Err(CliError::usage("--detach requires an HTTP service"))
     } else {
         crate::run_command(options)
     }
+}
+
+fn startup_error(error: io::Error) -> CliError {
+    CliError::input(format!("cannot start background service: {error}"))
+}
+
+fn detach(arguments: &[OsString]) -> Result<String, CliError> {
+    let mut command = Command::new(std::env::current_exe().map_err(startup_error)?);
+    command
+        .args(["--json", "__serve"])
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::deployment::processes::prepare_detached_launcher(&mut command)
+        .map_err(CliError::input)?;
+    let mut child = command.spawn().map_err(startup_error)?;
+    let mut line = String::new();
+    let mut reader = io::BufReader::new(child.stdout.take().expect("piped stdout"));
+    reader.read_line(&mut line).map_err(startup_error)?;
+    let reply: serde_json::Value = serde_json::from_str(&line)
+        .map_err(|_| CliError::input("background service startup interrupted"))?;
+    if let Some(message) = reply["error"].as_str() {
+        let _ = child.wait();
+        return Err(if reply["kind"] == "usage" {
+            CliError::usage(message)
+        } else {
+            CliError::input(message)
+        });
+    }
+    let id = reply["id"]
+        .as_str()
+        .ok_or_else(|| CliError::input("missing instance ID"))?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(&[1])
+        .map_err(startup_error)?;
+    Ok(
+        serde_json::json!({"ok":true,"command":"run","detached":true,"id":id,"pid":child.id()})
+            .to_string(),
+    )
+}
+
+// Abort startup if the launcher disappeared before receiving the instance ID.
+pub(crate) fn detached_ready(id: &str) -> Result<(), CliError> {
+    writeln!(io::stdout(), "{}", serde_json::json!({"id":id})).map_err(startup_error)?;
+    let mut ack = [0];
+    io::stdin().read_exact(&mut ack).map_err(startup_error)?;
+    if ack != [1] {
+        return Err(CliError::input("background service startup cancelled"));
+    }
+    Ok(())
 }
 
 // Explicit publication also supports the Core Preview 1 exchange-directory

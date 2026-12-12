@@ -220,6 +220,7 @@ pub(crate) fn run_service(
     run: crate::launch::Options,
     detected: Option<(Engine, wasmd::Component)>,
 ) -> Result<String, CliError> {
+    let detached = run.detach;
     let runtime = run.runtime(true);
     let mut options = parse_options(run)?;
     // Keep the exact component that selected HTTP mode, including its engine.
@@ -259,11 +260,14 @@ pub(crate) fn run_service(
     let server = Arc::new(server);
     let private = private.map(Arc::new);
     let shutdown = Some(server_shutdown(&server, private.as_ref()));
-    let _instance = crate::instances::track(
-        &options.module,
-        Some(format!("{public}->{}/tcp", options.guest_port)),
-        shutdown.clone(),
-    );
+    let ports = Some(format!("{public}->{}/tcp", options.guest_port));
+    let _instance = if detached {
+        let (lease, id) = crate::instances::register(&options.module, ports, shutdown.clone())?;
+        crate::launch::detached_ready(&id)?;
+        Some(lease)
+    } else {
+        crate::instances::track(&options.module, ports, shutdown.clone())
+    };
     crate::deployment::processes::service_ready(shutdown).map_err(CliError::input)?;
     eprintln!(
         "Wasmd serving {} on http://{} with WASI data {}",

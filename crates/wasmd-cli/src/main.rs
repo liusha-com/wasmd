@@ -182,7 +182,7 @@ fn cli_arguments(mut input: impl Iterator<Item = OsString>) -> (Vec<OsString>, b
         }
         if output.is_empty() {
             has_module = looks_like_module(&text);
-            run = text == "run" || has_module;
+            run = matches!(text.as_ref(), "run" | "__serve") || has_module;
         } else if text.starts_with('-') {
             let compose_flag = output.first().is_some_and(|arg| arg == "compose")
                 && (matches!(
@@ -234,7 +234,14 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
     let arguments = arguments.collect::<Vec<_>>();
     match command.as_str() {
         "validate" => validate_command(&arguments),
-        "run" => launch::run(&arguments),
+        "run" => launch::run(&arguments, false),
+        // The launcher closes stdout after receiving the instance ID.
+        "__serve" => Ok(match launch::run(&arguments, true) {
+            Ok(_) => String::new(),
+            Err(error) => {
+                serde_json::json!({"error": error.message, "kind": error.kind}).to_string()
+            }
+        }),
         "inspect" => inspect_command(&arguments),
         "bind" => bind_command(&arguments),
         "test-spec" => test_spec_command(&arguments),
@@ -251,7 +258,7 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
         _ if looks_like_module(&command) => {
             let mut run_arguments = vec![OsString::from(command)];
             run_arguments.extend(arguments);
-            launch::run(&run_arguments)
+            launch::run(&run_arguments, false)
         }
         _ => Err(CliError::usage(format!(
             "unknown command {command:?}\n\n{}",
@@ -295,6 +302,9 @@ fn write_human_output(output: &str) -> io::Result<()> {
     };
     match value["command"].as_str() {
         Some("run") => {
+            if let Some(id) = value["id"].as_str() {
+                writeln!(io::stdout(), "{id}")?;
+            }
             if let Some(stdout) = value["stdout"].as_str() {
                 io::stdout().write_all(stdout.as_bytes())?;
             }

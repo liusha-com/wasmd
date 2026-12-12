@@ -65,7 +65,7 @@ pub(crate) fn track(path: &Path, ports: Option<String>, shutdown: Shutdown) -> O
     }
     // A read-only home must not prevent an otherwise valid local invocation.
     match register(path, ports, shutdown) {
-        Ok(lease) => Some(lease),
+        Ok((lease, _)) => Some(lease),
         Err(error) => {
             eprintln!("wasmd: instance will not appear in ps: {}", error.message);
             None
@@ -73,7 +73,11 @@ pub(crate) fn track(path: &Path, ports: Option<String>, shutdown: Shutdown) -> O
     }
 }
 
-fn register(path: &Path, ports: Option<String>, shutdown: Shutdown) -> Result<fs::File, CliError> {
+pub(crate) fn register(
+    path: &Path,
+    ports: Option<String>,
+    shutdown: Shutdown,
+) -> Result<(fs::File, String), CliError> {
     #[derive(Serialize)]
     struct Record<'a> {
         #[serde(flatten)]
@@ -106,8 +110,10 @@ fn register(path: &Path, ports: Option<String>, shutdown: Shutdown) -> Result<fs
     };
     serde_json::to_writer(file.as_file(), &record).map_err(|e| CliError::input(e.to_string()))?;
     fs4::FileExt::lock_shared(file.as_file()).map_err(error)?;
-    file.persist_noclobber(root.join(format!("{}.json", instance.id)))
-        .map_err(|e| error(e.error))
+    let lease = file
+        .persist_noclobber(root.join(format!("{}.json", instance.id)))
+        .map_err(|e| error(e.error))?;
+    Ok((lease, instance.id))
 }
 
 fn standalone(path: &Path) -> io::Result<Instance> {

@@ -1,4 +1,4 @@
-# Wasmd
+# Wasmd — Work in Progress (WIP)
 
 Wasmd is a WebAssembly runtime written in Rust. Run a single Wasm module,
 serve a WASI HTTP component, or start several services together from
@@ -77,7 +77,16 @@ wasmd run examples/component/wasi033-threads.wat --json
 Run the standalone [HTTP example](examples/server.wat) with
 `wasmd run examples/server.wasm`. Open <http://localhost:8080/> for the
 welcome page or <http://localhost:8080/health> for a JSON health check.
-Press Ctrl+C to stop the server.
+The server runs in the foreground by default. Press Ctrl+C to stop it.
+
+Use `-d` or `--detach` to run an HTTP service in the background. The command
+prints the instance ID once the server is listening.
+
+```sh
+id=$(wasmd run -d examples/server.wasm)
+wasmd ps
+wasmd stop "$id"
+```
 
 `wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]` runs commands
 and automatically serves WASI HTTP components on `0.0.0.0:8080`. Use `-p` to

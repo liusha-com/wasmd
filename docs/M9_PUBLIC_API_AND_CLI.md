@@ -62,6 +62,10 @@ controlled thread with a large stack so complex valid modules do not exhaust the
 `run` recognizes WASI HTTP components and serves them on `0.0.0.0:8080` by
 default. `-p [IP:]HOST:GUEST` publishes an explicit port and also selects HTTP
 serving for legacy Core HTTP modules. `--invoke NAME` selects command execution.
+HTTP services run in the foreground by default. `-d` or `--detach` starts an HTTP
+service in the background and prints its instance ID once it is listening.
+With `--json`, the response includes `id`, `pid` and `detached: true`.
+Use `wasmd stop ID` to stop the service.
 `--allow-http AUTHORITY` grants outbound HTTP access to a service. This grant
 and HTTP tuning flags apply after the execution mode has been selected.
 

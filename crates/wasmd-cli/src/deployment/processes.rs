@@ -292,6 +292,13 @@ fn detach_console(command: &mut Command) {
     std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000); // CREATE_NO_WINDOW
 }
 
+pub(crate) fn prepare_detached_launcher(command: &mut Command) -> Result<(), String> {
+    detach_console(command);
+    #[cfg(windows)]
+    isolate_stdio()?;
+    Ok(())
+}
+
 #[cfg(windows)]
 fn isolate_stdio() -> Result<(), String> {
     use filedescriptor::{FileDescriptor, StdioDescriptor};
@@ -337,9 +344,7 @@ pub(super) fn detach(manifest: &Path) -> Result<(), String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log);
-    detach_console(&mut command);
-    #[cfg(windows)]
-    isolate_stdio()?;
+    prepare_detached_launcher(&mut command)?;
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot start deployment supervisor: {e}"))?;
