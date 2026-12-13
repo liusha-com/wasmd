@@ -1,5 +1,7 @@
 //! Core HTTP reactors use one owned instance per worker. The transport holds
 //! guest-visible request data only while the handler is on the stack.
+pub(super) mod scheduler;
+
 use super::{
     CliError, Engine, GuestResponseData, Lifecycle, RequestStore, RequestTimer, ServeOptions,
     WasiCtx, guest_error, header_bytes, link_error,
@@ -15,6 +17,13 @@ use wasmd::{
 };
 
 pub(super) const HANDLE: &str = "wasmd_http_handle";
+pub(super) const POLL: &str = "wasmd_http_poll";
+
+pub(super) fn valid_poll(module: &Module) -> bool {
+    super::entrypoint_type(module, POLL)
+        .is_some_and(|ty| ty.parameters == [I32, I32] && ty.results == [I32])
+}
+
 const NAMESPACE: &str = "wasmd_http_v1";
 const I32: ValueType = ValueType::Number(NumberType::I32);
 
@@ -40,6 +49,7 @@ struct Request {
     head: Vec<u8>,
     body: Vec<u8>,
     response: Option<GuestResponseData>,
+    ready: Option<std::task::Waker>,
 }
 
 #[derive(Deserialize)]
@@ -82,14 +92,15 @@ impl Worker {
             (session, timer)
         } else {
             self.starts += 1;
-            Session::start(engine, module, options)?
+            Session::start(engine, module, options, None)?
         };
         let result = session.call(Request {
             head,
             body,
             response: None,
+            ready: None,
         });
-        // Join the timer before returning a live store to the worker. A
+        // Disarm the timer before returning a live store to the worker. A
         // racing cancellation must never be observed by the next request.
         drop(timer);
         let result = result.and_then(|response| {
@@ -117,10 +128,15 @@ impl Session {
         engine: &Engine,
         module: &Module,
         options: &ServeOptions,
+        deadline: Option<std::time::Instant>,
     ) -> Result<(Self, RequestTimer), CliError> {
         let mut store = options.new_store(engine);
         store.set_fuel(options.fuel);
-        let timer = RequestTimer::start(&store, options.timeout_ms)?;
+        let timer = if let Some(deadline) = deadline {
+            RequestTimer::until(&store, deadline)?
+        } else {
+            RequestTimer::start(&store, options.timeout_ms)?
+        };
         let context = options.core_context(None)?;
         let exchange = Exchange::default();
         let linker = linker(&context, &exchange, options);
@@ -227,6 +243,7 @@ fn linker(context: &Arc<WasiCtx>, exchange: &Exchange, options: &ServeOptions) -
         });
         linker.define(NAMESPACE, name, Extern::Function(function));
     }
+    scheduler::link_readiness(&mut linker, context, exchange);
     linker
 }
 

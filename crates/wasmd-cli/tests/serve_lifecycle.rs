@@ -288,6 +288,170 @@ fn execution_timeout_replaces_only_the_interrupted_session() {
     assert_eq!(post("ok").text().unwrap(), "*ok");
 }
 
+// A shared start counter makes overlapping calls observable without relying on
+// arrival order or sleeps. Each turn re-reads its own request into the same
+// scratch buffer. The first call cannot finish until a second call has started.
+const ASYNC_REACTOR: &str = r#"(module
+    (import "wasmd_http_v1" "request_body" (func $body (param i32 i32) (result i32)))
+    (import "wasmd_http_v1" "respond" (func $send (param i32 i32 i32 i32) (result i32)))
+    (memory (export "memory") 1 1)
+    (global $starts (mut i32) (i32.const 0))
+    (global $first (mut i32) (i32.const 0))
+    (global $polls (mut i32) (i32.const 0))
+    (data (i32.const 0) "{\22status\22:200}")
+    (func (export "wasmd_http_poll") (param $id i32) (param $op i32) (result i32)
+        (local $len i32) (local $tag i32)
+        local.get $op i32.eqz if
+            global.get $starts i32.const 1 i32.add global.set $starts
+            global.get $starts i32.const 1 i32.eq if
+                local.get $id global.set $first
+            end
+        else
+            local.get $id global.get $first i32.ne if unreachable end
+            local.get $op i32.const 2 i32.eq if
+                ;; Make cancellation observable to the next request.
+                global.get $starts i32.const 5 i32.add global.set $starts
+                i32.const 0 return
+            end
+            local.get $op i32.const 1 i32.ne if unreachable end
+        end
+        i32.const 1025 i32.const 64 call $body local.set $len
+        i32.const 1025 i32.load8_u local.set $tag
+        ;; W: wait for the other request to start on this same instance.
+        local.get $tag i32.const 87 i32.eq if
+            global.get $starts i32.const 1 i32.eq if i32.const 5 return end
+            local.get $op i32.eqz local.get $id global.get $first i32.eq i32.and
+            if unreachable end
+        end
+        ;; P: a suspended request whose deadline precedes its next poll.
+        local.get $tag i32.const 80 i32.eq if i32.const 60000 return end
+        ;; L: this turn never cooperates. A timer on the executor alone cannot interrupt it.
+        local.get $tag i32.const 76 i32.eq if loop br 0 end end
+        ;; T: the second call traps while the first is suspended.
+        local.get $tag i32.const 84 i32.eq if
+            global.get $starts i32.const 1 i32.eq if i32.const 60000 return end
+            unreachable
+        end
+        ;; F: each poll fits the fuel budget individually, but the sum exceeds it.
+        local.get $tag i32.const 70 i32.eq if
+            global.get $polls i32.const 1 i32.add global.set $polls
+            global.get $polls i32.const 64 i32.lt_u if i32.const 1 return end
+        end
+        i32.const 1024 global.get $starts i32.const 48 i32.add i32.store8
+        i32.const 0 i32.const 14 i32.const 1024 local.get $len i32.const 1 i32.add call $send drop
+        ;; S: deliberately violate the ABI by yielding after staging a response.
+        local.get $tag i32.const 83 i32.eq))"#;
+
+fn overlapping_posts(
+    service: &Service,
+    a: &'static str,
+    b: &'static str,
+) -> [reqwest::blocking::Response; 2] {
+    let client = client();
+    let url = &service.url;
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| client.post(url).body(a).send().unwrap());
+        let second = client.post(url).body(b).send().unwrap();
+        [first.join().unwrap(), second]
+    })
+}
+
+#[test]
+fn async_requests_share_one_instance_and_keep_their_own_bodies() {
+    let service = Service::start(ASYNC_REACTOR, &[]);
+    let [first, second] = overlapping_posts(&service, "Wone", "Wtwo");
+    assert_eq!(first.text().unwrap(), "2Wone");
+    assert_eq!(second.text().unwrap(), "2Wtwo");
+}
+
+#[test]
+fn async_pending_timeout_drops_only_the_expired_task() {
+    let service = Service::start_single_worker(ASYNC_REACTOR, &["--timeout-ms", "500"]);
+    let client = client();
+    let response = client.post(&service.url).body("P").send().unwrap();
+    assert_eq!(response.status(), 500);
+    let body: serde_json::Value = response.json().unwrap();
+    assert_eq!(body["error"]["code"], "WASMD_SERVE_TRAP");
+    let error = service.event("wasmd.serve.error");
+    assert_eq!(error["execution"]["worker"], 0);
+    assert_eq!(error["execution"]["timeout_ms"], 500);
+    assert_eq!(error["execution"]["client_closed"], false);
+    let next = client.post(&service.url).body("ok").send().unwrap();
+    assert_eq!(next.text().unwrap(), "7ok");
+}
+
+#[test]
+fn async_runaway_turn_discards_the_instance_and_restores_capacity() {
+    let service = Service::start(
+        ASYNC_REACTOR,
+        &["--timeout-ms", "300", "--fuel", "18446744073709551615"],
+    );
+    let client = client();
+    let response = client.post(&service.url).body("L").send().unwrap();
+    assert_eq!(response.status(), 500);
+    assert_eq!(
+        service.event("wasmd.serve.error")["message"],
+        "execution cancelled"
+    );
+    assert_eq!(service.metrics()["reactor"]["discarded"], 1);
+    let next = client.post(&service.url).body("ok").send().unwrap();
+    assert_eq!(next.text().unwrap(), "1ok");
+}
+
+#[test]
+fn async_ingress_rejects_oversize_before_reading_and_serves_during_upload() {
+    use std::{io::Write as _, net::TcpStream};
+    let service = Service::start(ASYNC_REACTOR, &["--max-body-bytes", "16"]);
+    let address = service.url.strip_prefix("http://").unwrap();
+    let upload = |length: u32| {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(stream, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {length}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status).unwrap();
+        (reader, status)
+    };
+    assert!(upload(17).1.contains(" 413 "));
+    let (mut slow, status) = upload(1);
+    assert!(status.contains(" 100 "), "{status}");
+    let fast = client().post(&service.url).body("fast").send().unwrap();
+    assert_eq!(fast.text().unwrap(), "1fast");
+    slow.get_mut().write_all(b"x").unwrap();
+    let mut response = String::new();
+    std::io::Read::read_to_string(&mut slow, &mut response).unwrap();
+    assert!(response.ends_with("2x"), "{response}");
+    assert_eq!(service.metrics()["reactor"]["starts"], 1);
+    assert_eq!(service.metrics()["reactor"]["reused"], 1);
+}
+
+#[test]
+fn async_trap_fails_suspended_peers_and_restarts_the_instance() {
+    let service = Service::start_single_worker(ASYNC_REACTOR, &[]);
+    for response in overlapping_posts(&service, "T", "T") {
+        assert_eq!(response.status(), 500);
+    }
+    let next = client().post(&service.url).body("ok").send().unwrap();
+    assert_eq!(next.text().unwrap(), "1ok");
+}
+
+#[test]
+fn async_turns_share_a_fuel_budget_and_cannot_yield_after_responding() {
+    let service = Service::start_single_worker(ASYNC_REACTOR, &["--fuel", "1000"]);
+    let client = client();
+    let post = |body: &'static str| client.post(&service.url).body(body).send().unwrap();
+    assert_eq!(post("F").status(), 500);
+    let error = service.event("wasmd.serve.error");
+    assert!(
+        error["message"].as_str().unwrap().contains("fuel"),
+        "{error}"
+    );
+    assert_eq!(post("S").status(), 500);
+    assert_eq!(post("ok").text().unwrap(), "1ok");
+}
+
 #[test]
 fn concurrent_core_requests_echo_independent_exchange_bodies_in_every_policy() {
     for mode in ["fresh", "pool", "snapshot"] {

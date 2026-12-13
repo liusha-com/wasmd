@@ -63,10 +63,10 @@ Command diagnostics:
 HTTP tuning:
   --max-body-bytes N         Maximum HTTP request/response body
   --max-header-bytes N       Maximum aggregate HTTP header bytes
-  --workers N                Cap HTTP workers at 1..256 (default: grow on demand)
+  --workers N                HTTP workers 1..256 (async reactor: 1, others: on demand)
   --queue-capacity N         Cap queued requests at 1..65536 (default: unlimited, full: 503)
   --lifecycle MODE           fresh (default), pool, snapshot, or persistent
-                             persistent retains one wasmd_http_handle guest per worker
+                             wasmd_http_poll uses persistent mode automatically
   --pool-max-instances N     Live Core reservations, including Component internals (128)
   --pool-max-bytes N         Aggregate defined memory/table growth capacity (1 GiB)
   --pool-idle-memory-bytes N Scrubbed idle linear-memory capacity (64 MiB)

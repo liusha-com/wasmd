@@ -4,5 +4,8 @@ mod routes;
 #[cfg(target_os = "wasi")]
 mod app;
 
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", not(feature = "async-http")))]
 wasmd_http::export!(app::State, app::handle);
+
+#[cfg(all(target_os = "wasi", feature = "async-http"))]
+wasmd_http::export_async!(app::State, app::handle);

@@ -1,5 +1,7 @@
 //! HTTP host for WASI command services.
 
+mod async_http;
+mod deadline;
 mod dispatch;
 mod reactor;
 
@@ -7,11 +9,13 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufReader, Read as _},
+    net::TcpListener,
     path::{Component, Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use deadline::RequestTimer;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tiny_http::{Header, Response, Server, StatusCode};
@@ -132,52 +136,10 @@ impl ServeOptions {
     }
 }
 
-// Covers instantiation/start as well as handler execution, and joins on every error path.
-struct RequestTimer {
-    completed: mpsc::Sender<()>,
-    timer: Option<std::thread::JoinHandle<()>>,
-}
-
-impl RequestTimer {
-    fn start(store: &Store, timeout_ms: u64) -> Result<Self, CliError> {
-        let cancellation = store.cancellation_handle();
-        let (completed, receiver) = mpsc::channel();
-        let timer = std::thread::Builder::new()
-            .spawn(move || {
-                if receiver
-                    .recv_timeout(Duration::from_millis(timeout_ms))
-                    .is_err()
-                {
-                    cancellation.cancel();
-                }
-            })
-            .map_err(|e| {
-                CliError::new(
-                    "WASMD_SERVE_CAPACITY",
-                    "serve",
-                    format!("cannot start request timer: {e}"),
-                    EXIT_TRAP,
-                )
-            })?;
-        Ok(Self {
-            completed,
-            timer: Some(timer),
-        })
-    }
-}
-
-impl Drop for RequestTimer {
-    fn drop(&mut self) {
-        let _ = self.completed.send(());
-        if let Some(timer) = self.timer.take() {
-            let _ = timer.join();
-        }
-    }
-}
-
 enum ServiceArtifact {
     Core(wasmd::Module),
     Reactor(wasmd::Module),
+    AsyncReactor(wasmd::Module),
     Component(Box<wasmd::Component>),
 }
 
@@ -245,6 +207,20 @@ fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact,
         Ok(ServiceArtifact::Component(Box::new(component)))
     } else {
         let module = engine.compile(bytes).map_err(compile_error)?;
+        let exports = &module.core().exports;
+        if exports.iter().any(|e| e.name == reactor::POLL) {
+            if !reactor::valid_poll(&module) {
+                return Err(CliError::usage(
+                    "wasmd_http_poll must have signature (i32, i32) -> i32",
+                ));
+            }
+            if exports.iter().any(|e| e.name == "_initialize")
+                && !has_core_entrypoint(&module, "_initialize", true)
+            {
+                return Err(CliError::usage("_initialize must have signature () -> ()"));
+            }
+            return Ok(ServiceArtifact::AsyncReactor(module));
+        }
         if module
             .core()
             .exports
@@ -268,7 +244,7 @@ fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact,
         }
         if !has_core_entrypoint(&module, "_start", false) {
             return Err(CliError::usage(
-                "--publish requires a Core HTTP module to export wasmd_http_handle or a zero-argument _start function",
+                "--publish requires a Core HTTP module to export wasmd_http_poll, wasmd_http_handle or a zero-argument _start function",
             ));
         }
         Ok(ServiceArtifact::Core(module))
@@ -276,12 +252,15 @@ fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact,
 }
 
 fn has_core_entrypoint(module: &wasmd::Module, name: &str, void: bool) -> bool {
+    entrypoint_type(module, name)
+        .is_some_and(|ty| ty.parameters.is_empty() && (!void || ty.results.is_empty()))
+}
+
+fn entrypoint_type<'a>(module: &'a wasmd::Module, name: &str) -> Option<&'a wasmd::FunctionType> {
     let core = module.core();
-    let Some(start) = core.exports.iter().find(|export| export.name == name) else {
-        return false;
-    };
+    let start = core.exports.iter().find(|export| export.name == name)?;
     let wasmd::ExportDescription::Function(index) = start.description else {
-        return false;
+        return None;
     };
     let imports = core
         .imports
@@ -294,7 +273,6 @@ fn has_core_entrypoint(module: &wasmd::Module, name: &str, void: bool) -> bool {
         .chain(core.functions.iter().map(|function| function.type_index))
         .nth(index.as_u32() as usize)
         .and_then(|ty| core.types[ty.as_u32() as usize].as_function())
-        .is_some_and(|ty| ty.parameters.is_empty() && (!void || ty.results.is_empty()))
 }
 
 pub(crate) fn run_service(
@@ -303,6 +281,7 @@ pub(crate) fn run_service(
 ) -> Result<String, CliError> {
     let detached = run.detach;
     let runtime = run.runtime(true);
+    let lifecycle_set = run.extra.chunks(2).any(|pair| pair[0] == "--lifecycle");
     let mut options = parse_options(run)?;
     // Keep the exact component that selected HTTP mode, including its engine.
     let (engine, artifact) = if let Some((engine, component)) = detected {
@@ -312,7 +291,14 @@ pub(crate) fn run_service(
         let artifact = published_artifact(&engine, &options.module)?;
         (engine, artifact)
     };
-    if options.lifecycle == Lifecycle::Persistent
+    if matches!(artifact, ServiceArtifact::AsyncReactor(_)) {
+        if lifecycle_set && options.lifecycle != Lifecycle::Persistent {
+            return Err(CliError::usage(
+                "wasmd_http_poll requires --lifecycle persistent",
+            ));
+        }
+        options.lifecycle = Lifecycle::Persistent;
+    } else if options.lifecycle == Lifecycle::Persistent
         && !matches!(artifact, ServiceArtifact::Reactor(_))
     {
         return Err(CliError::usage(
@@ -321,7 +307,9 @@ pub(crate) fn run_service(
     }
     // Reject unusable grants before publishing a listener or reporting readiness.
     match &artifact {
-        ServiceArtifact::Core(_) | ServiceArtifact::Reactor(_) => {
+        ServiceArtifact::Core(_)
+        | ServiceArtifact::Reactor(_)
+        | ServiceArtifact::AsyncReactor(_) => {
             options
                 .network
                 .core(WasiCtx::builder())
@@ -343,33 +331,72 @@ pub(crate) fn run_service(
             .mounts
             .push(crate::volumes::default_mount(&identity.to_string_lossy())?);
     }
-    let server = Server::http(&options.listen).map_err(|error| {
-        CliError::input(format!("cannot listen on {}: {error}", options.listen))
-    })?;
-    let public = server.server_addr().to_ip().expect("TCP listener");
-    // A listener bound to a specific LAN interface cannot be reached on
-    // loopback. Feed a private listener into the same bounded worker queue.
-    let private = if crate::deployment::is_child()
-        && !public.ip().is_loopback()
-        && !public.ip().is_unspecified()
-    {
-        Some(Server::http("127.0.0.1:0").map_err(|err| CliError::input(err.to_string()))?)
-    } else {
-        None
+    let listeners = Listeners::bind(&options.listen)?;
+    let _volume_leases = crate::volumes::create(&options.mounts, automatic_data)?;
+    if let ServiceArtifact::Reactor(module) | ServiceArtifact::AsyncReactor(module) = &artifact {
+        reactor::check_imports(&engine, module, &options)?;
+    }
+    if let ServiceArtifact::AsyncReactor(module) = &artifact {
+        async_http::serve(&engine, module, options, detached, listeners)?;
+        return Ok(json!({"ok":true,"command":"run"}).to_string());
+    }
+    let wrap = |socket| {
+        Server::from_listener(socket, None)
+            .map(Arc::new)
+            .map_err(|err| CliError::input(err.to_string()))
     };
+    let server = wrap(listeners.public)?;
+    let private = listeners.private.map(wrap).transpose()?;
+    let public = server.server_addr().to_ip().expect("TCP listener");
     let internal = private
         .as_ref()
         .map_or(public, |s| s.server_addr().to_ip().expect("TCP listener"));
-    let _volume_leases = crate::volumes::create(&options.mounts, automatic_data)?;
-    if let ServiceArtifact::Reactor(module) = &artifact {
-        reactor::check_imports(&engine, module, &options)?;
-    }
-    crate::deployment::network::register(internal, public)?;
-    let server = Arc::new(server);
-    let private = private.map(Arc::new);
     let shutdown = Some(server_shutdown(&server, private.as_ref()));
+    let _instance = announce(&options, detached, public, internal, shutdown)?;
+    dispatch::serve_requests(&engine, &artifact, &options, &server, private);
+    // Close the listener before the instance lease is released.
+    drop(server);
+    Ok(json!({"ok":true,"command":"run"}).to_string())
+}
+
+struct Listeners {
+    public: TcpListener,
+    private: Option<TcpListener>,
+}
+
+impl Listeners {
+    fn bind(address: &str) -> Result<Self, CliError> {
+        let bind = |address| {
+            TcpListener::bind(address)
+                .map_err(|error| CliError::input(format!("cannot listen on {address}: {error}")))
+        };
+        let public = bind(address)?;
+        let ip = public
+            .local_addr()
+            .map_err(|e| CliError::input(e.to_string()))?
+            .ip();
+        // A LAN-specific binding cannot be reached over loopback. Both
+        // listeners deliver to the same service and the same worker queue.
+        let private = if crate::deployment::is_child() && !ip.is_loopback() && !ip.is_unspecified()
+        {
+            Some(bind("127.0.0.1:0")?)
+        } else {
+            None
+        };
+        Ok(Self { public, private })
+    }
+}
+
+fn announce(
+    options: &ServeOptions,
+    detached: bool,
+    public: std::net::SocketAddr,
+    internal: std::net::SocketAddr,
+    shutdown: crate::instances::Shutdown,
+) -> Result<Option<fs::File>, CliError> {
+    crate::deployment::network::register(internal, public)?;
     let ports = Some(format!("{public}->{}/tcp", options.guest_port));
-    let _instance = if detached {
+    let instance = if detached {
         let (lease, id) = crate::instances::register(&options.module, ports, shutdown.clone())?;
         crate::launch::detached_ready(&id)?;
         Some(lease)
@@ -380,7 +407,7 @@ pub(crate) fn run_service(
     eprintln!(
         "Wasmd serving {} on http://{} with WASI data {}",
         options.module.display(),
-        server.server_addr(),
+        public,
         options
             .mounts
             .iter()
@@ -389,10 +416,7 @@ pub(crate) fn run_service(
             .1
             .display()
     );
-    dispatch::serve_requests(&engine, &artifact, &options, &server, private);
-    // Close the listener before the instance lease is released.
-    drop(server);
-    Ok(json!({"ok":true,"command":"run"}).to_string())
+    Ok(instance)
 }
 
 fn respond_request(
@@ -444,6 +468,13 @@ struct GuestResponseData {
 }
 
 fn request_error(error: &CliError) -> GuestResponseData {
+    request_error_with_context(error, None)
+}
+
+fn request_error_with_context(
+    error: &CliError,
+    execution: Option<serde_json::Value>,
+) -> GuestResponseData {
     let (status, message) = match error.code {
         "WASMD_SERVE_CAPACITY" => (503, "service capacity exhausted"),
         "WASMD_SERVE_LINK" => (500, "guest initialization failed"),
@@ -457,11 +488,12 @@ fn request_error(error: &CliError) -> GuestResponseData {
         "WASMD_SERVE_TRAP" => (500, "guest failed to handle the request"),
         _ => (500, "service could not complete the request"),
     };
-    eprintln!(
-        "{}",
-        json!({"event":"wasmd.serve.error", "code":error.code,
-        "message":error.message, "guest_stderr":error.stderr})
-    );
+    let mut event = json!({"event":"wasmd.serve.error", "code":error.code,
+        "message":error.message, "guest_stderr":error.stderr});
+    if let Some(execution) = execution {
+        event["execution"] = execution;
+    }
+    eprintln!("{event}");
     GuestResponseData {
         status,
         headers: vec![("content-type".to_owned(), b"application/json".to_vec())],
@@ -994,6 +1026,14 @@ mod tests {
             ),
             (
                 r#"(module (func (export "wasmd_http_handle")) (func (export "_initialize") (result i32) i32.const 1))"#,
+                "_initialize",
+            ),
+            (
+                r#"(module (func (export "wasmd_http_poll") (param i64 i32) (result i32) i32.const 0))"#,
+                "wasmd_http_poll",
+            ),
+            (
+                r#"(module (func (export "wasmd_http_poll") (param i32 i32) (result i32) i32.const 0) (func (export "_initialize") (param i32)))"#,
                 "_initialize",
             ),
         ] {

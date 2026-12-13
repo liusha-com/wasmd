@@ -244,6 +244,7 @@ impl DescriptorEntry {
 #[derive(Debug)]
 struct WasiState {
     descriptors: HashMap<u32, DescriptorEntry>,
+    nonblocking_waker: Option<std::task::Waker>,
     next_fd: u32,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -269,6 +270,21 @@ impl WasiCtx {
     #[must_use]
     pub fn builder() -> WasiCtxBuilder {
         WasiCtxBuilder::new()
+    }
+
+    /// Sets the readiness waker for nonblocking TCP/TLS reads and writes
+    /// during one guest turn. Socket operations still return `EAGAIN` and
+    /// blocking operations retain their own task's waker.
+    ///
+    /// Use on a context with one active guest invocation. Clear the waker
+    /// after the turn. Already registered socket notifications may still
+    /// arrive, so the scheduler must tolerate stale and spurious wakeups.
+    pub fn set_nonblocking_waker(&self, waker: Option<std::task::Waker>) {
+        if let Ok(mut state) = self.state.lock() {
+            let previous = std::mem::replace(&mut state.nonblocking_waker, waker);
+            drop(state);
+            drop(previous);
+        }
     }
 
     /// Returns captured standard output.
@@ -623,6 +639,7 @@ impl WasiCtxBuilder {
             limits: self.limits,
             state: Mutex::new(WasiState {
                 descriptors,
+                nonblocking_waker: None,
                 next_fd,
                 stdout: Vec::new(),
                 stderr: Vec::new(),

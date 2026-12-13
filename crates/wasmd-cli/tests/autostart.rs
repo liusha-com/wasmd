@@ -157,6 +157,46 @@ services:
 }
 
 #[test]
+fn reapplying_compose_refreshes_the_boot_list_and_keeps_completed_jobs() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.path().join("job.wasm"),
+        include_bytes!("../../../examples/hello.wasm"),
+    )
+    .unwrap();
+    let manifest = fixture.0.path().join("wasmd.yaml");
+    let apply = |name: &str| {
+        fs::write(
+            &manifest,
+            format!("services:\n  job: {{source: job.wasm}}\n  {name}: {{source: web.wasm, expose: [8080], depends_on: [job]}}\n"),
+        ).unwrap();
+        let output = fixture.run(&["compose", "up", "-d", "--json"]);
+        let response: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(fixture.status()["entries"][0]["services"], json!([name]));
+        response["result"].clone()
+    };
+    let job = || {
+        let output = fixture.run(&["compose", "ps", "--all", "--json"]);
+        let response: Value = serde_json::from_str(&output).unwrap();
+        let instances = response["instances"].as_array().unwrap();
+        assert_eq!(instances.len(), 2);
+        instances.iter().find(|row| row["name"] == "job").unwrap()["id"].clone()
+    };
+    fixture.run(&["autostart", "enable", "--external"]);
+    assert_eq!(apply("old"), "started");
+    let first_job = job();
+    assert_eq!(apply("new"), "updated");
+    assert_eq!(job(), first_job);
+    assert_eq!(apply("new"), "unchanged");
+    fixture.simulate_reboot(&["compose", "down"]);
+    fixture.restore(1, 0);
+    let rows: Value =
+        serde_json::from_str(&fixture.run(&["compose", "ps", "--all", "--json"])).unwrap();
+    assert_eq!(rows["instances"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["instances"][0]["name"], "new");
+}
+
+#[test]
 fn registration_is_opt_in_and_disable_leaves_the_service_running() {
     let fixture = Fixture::new();
     let launch = ["run", "-d", "-p", "127.0.0.1:0:8080", "./web.wasm"];

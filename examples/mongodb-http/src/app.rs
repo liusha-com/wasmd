@@ -8,7 +8,8 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::env;
+use std::{cell::Cell, env};
+use tokio::sync::OnceCell;
 use wasmd_http::{Request, Response};
 
 const COLLECTION: &str = "wasmd_http_jobs";
@@ -22,16 +23,16 @@ struct Backend {
 
 pub struct State {
     instance: String,
-    requests: u64,
-    backend: Option<Backend>,
+    requests: Cell<u64>,
+    backend: OnceCell<Backend>,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             instance: ObjectId::new().to_hex(),
-            requests: 0,
-            backend: None,
+            requests: Cell::new(0),
+            backend: OnceCell::new(),
         }
     }
 }
@@ -67,9 +68,10 @@ impl Backend {
             .ok()
             .or_else(|| options.default_database.clone())
             .unwrap_or_else(|| "wasmd_demo".into());
-        // One request runs at a time on this worker. Other workers have independent pools.
-        if options.max_pool_size.is_none() && options.min_pool_size.unwrap_or(0) <= 1 {
-            options.max_pool_size = Some(1);
+        // Concurrent handlers share the pool. Honor explicit URI settings.
+        let pool_size = if cfg!(feature = "async-http") { 2 } else { 1 };
+        if options.max_pool_size.is_none() && options.min_pool_size.unwrap_or(0) <= pool_size {
+            options.max_pool_size = Some(pool_size);
         }
         let client = Client::with_options(options)?;
         Ok(Self {
@@ -167,16 +169,13 @@ impl Backend {
 }
 
 impl State {
-    async fn dispatch(&mut self, request: Request) -> Result<Response> {
+    async fn dispatch(&self, request: Request) -> Result<Response> {
         let operation = match routes::parse(&request) {
             Ok(Route::Health) => return Ok(Response::json(200, &json!({"ok": true}))),
             Ok(operation) => operation,
             Err(response) => return Ok(response),
         };
-        let backend = match &mut self.backend {
-            Some(backend) => backend,
-            None => self.backend.insert(Backend::connect().await?),
-        };
+        let backend = self.backend.get_or_try_init(Backend::connect).await?;
         Ok(backend
             .run(operation)
             .await?
@@ -184,13 +183,19 @@ impl State {
     }
 }
 
-pub async fn handle(state: &mut State, request: Request) -> Response {
-    state.requests += 1;
+pub async fn handle(
+    #[cfg(not(feature = "async-http"))] state: &mut State,
+    #[cfg(feature = "async-http")] state: std::rc::Rc<State>,
+    request: Request,
+) -> Response {
+    // Reserve the sequence number before any suspension. Later requests may finish first.
+    let sequence = state.requests.get() + 1;
+    state.requests.set(sequence);
     // A driver error may include credentials, server names or document contents.
     state
         .dispatch(request)
         .await
         .unwrap_or_else(|_| error(503, "database unavailable"))
         .header("x-wasmd-instance", &state.instance)
-        .header("x-wasmd-requests", state.requests.to_string())
+        .header("x-wasmd-requests", sequence.to_string())
 }

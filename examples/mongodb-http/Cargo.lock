@@ -1211,6 +1211,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "tokio",
  "wasmd-http",
  "wasmd-mongodb-driver",
 ]

@@ -27,7 +27,7 @@ resolver = "2"
 exclude = ["vendor/tiny_http"]
 
 [workspace.package]
-version = "0.2.4"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -65,24 +65,24 @@ tiny_http = { package = "wasmd-tiny-http", version = "=0.12.0-wasmd.1", path = "
 wast = "254.0.0"
 wasmparser = { version = "0.254.0", features = ["component-model", "validate"] }
 wit-parser = { version = "0.254.0", default-features = false, features = ["std"] }
-wasmd = { path = "crates/wasmd", version = "0.2.4" }
-wasmd-binary = { path = "crates/wasmd-binary", version = "0.2.4" }
-wasmd-canonical-abi = { path = "crates/wasmd-canonical-abi", version = "0.2.4" }
-wasmd-component-binary = { path = "crates/wasmd-component-binary", version = "0.2.4" }
-wasmd-component-types = { path = "crates/wasmd-component-types", version = "0.2.4" }
-wasmd-component-validation = { path = "crates/wasmd-component-validation", version = "0.2.4" }
-wasmd-cranelift = { path = "crates/wasmd-cranelift", version = "0.2.4" }
-wasmd-runtime = { path = "crates/wasmd-runtime", version = "0.2.4" }
-wasmd-observability = { path = "crates/wasmd-observability", version = "0.2.4" }
-wasmd-spec-test = { path = "crates/wasmd-spec-test", version = "0.2.4" }
-wasmd-text = { path = "crates/wasmd-text", version = "0.2.4" }
-wasmd-types = { path = "crates/wasmd-types", version = "0.2.4" }
-wasmd-validation = { path = "crates/wasmd-validation", version = "0.2.4" }
-wasmd-wit = { path = "crates/wasmd-wit", version = "0.2.4" }
-wasmd-wasi = { path = "crates/wasmd-wasi", version = "0.2.4" }
-wasmd-wasi-02 = { path = "crates/wasmd-wasi-02", version = "0.2.4" }
-wasmd-wasi-03 = { path = "crates/wasmd-wasi-03", version = "0.2.4" }
-wasmd-wasi-test = { path = "crates/wasmd-wasi-test", version = "0.2.4" }
+wasmd = { path = "crates/wasmd", version = "0.3.0" }
+wasmd-binary = { path = "crates/wasmd-binary", version = "0.3.0" }
+wasmd-canonical-abi = { path = "crates/wasmd-canonical-abi", version = "0.3.0" }
+wasmd-component-binary = { path = "crates/wasmd-component-binary", version = "0.3.0" }
+wasmd-component-types = { path = "crates/wasmd-component-types", version = "0.3.0" }
+wasmd-component-validation = { path = "crates/wasmd-component-validation", version = "0.3.0" }
+wasmd-cranelift = { path = "crates/wasmd-cranelift", version = "0.3.0" }
+wasmd-runtime = { path = "crates/wasmd-runtime", version = "0.3.0" }
+wasmd-observability = { path = "crates/wasmd-observability", version = "0.3.0" }
+wasmd-spec-test = { path = "crates/wasmd-spec-test", version = "0.3.0" }
+wasmd-text = { path = "crates/wasmd-text", version = "0.3.0" }
+wasmd-types = { path = "crates/wasmd-types", version = "0.3.0" }
+wasmd-validation = { path = "crates/wasmd-validation", version = "0.3.0" }
+wasmd-wit = { path = "crates/wasmd-wit", version = "0.3.0" }
+wasmd-wasi = { path = "crates/wasmd-wasi", version = "0.3.0" }
+wasmd-wasi-02 = { path = "crates/wasmd-wasi-02", version = "0.3.0" }
+wasmd-wasi-03 = { path = "crates/wasmd-wasi-03", version = "0.3.0" }
+wasmd-wasi-test = { path = "crates/wasmd-wasi-test", version = "0.3.0" }
 
 [profile.release]
 lto = "thin"

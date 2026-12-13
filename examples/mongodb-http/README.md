@@ -94,7 +94,8 @@ update expressions. Database failures produce a generic HTTP 503.
 
 ## Check reuse and concurrency
 
-Each persistent worker runs one handler at a time on its own current-thread
+The default build uses `wasmd_http::export!`. Each persistent worker runs
+one handler at a time on its own current-thread
 Tokio runtime. It creates a `mongodb::Client` lazily and retains its pool
 across requests. By default Wasmd adds workers on demand and retires extra
 workers after 30 seconds idle. Concurrent workers create independent client
@@ -114,3 +115,33 @@ and its pool. The next request to that worker starts a new instance. Measure
 both cold and warm requests before choosing service limits.
 The Tokio runtime advances when the worker handles a request. Idle workers
 do not continuously run topology-monitoring tasks.
+
+## Try cooperative HTTP scheduling
+
+To overlap requests in a single Wasm instance, prepare the driver as above,
+then build with the optional `async-http` feature. This build uses
+[`export_async!`](../../bindings/rust/wasmd-http/#interleave-requests-in-one-instance).
+
+```sh
+cargo build --locked --release --target wasm32-wasip1 --features async-http \
+  --manifest-path examples/mongodb-http/Cargo.toml
+wasmd run examples/mongodb-http/target/wasm32-wasip1/release/wasmd_mongodb_http.wasm \
+  -p 127.0.0.1:8081:8080 --lifecycle persistent --workers 1 \
+  --allow-tcp localhost:27017 --timeout-ms 180000 --fuel 20000000000
+```
+
+The command uses the default local MongoDB URI. To use the existing Compose
+configuration, restart the service after rebuilding the Wasm file.
+
+The async build shares one lazily initialized client across all requests on
+an instance. Its pool defaults to two application connections per server.
+The URI can override that limit with `maxPoolSize`. A `Cell` reserves
+`x-wasmd-requests` on entry, so the value identifies request order even if
+responses finish out of order.
+
+Use concurrent `/ping` and `/health` requests to check isolation. Both
+responses should have the same `x-wasmd-instance` and different sequence
+numbers. `/health` can finish while `/ping` waits for MongoDB. The existing
+driver uses timed nonblocking socket retries. Synchronous connection setup
+and CPU-heavy authentication can still occupy a guest poll. Cancelling a
+suspended handler releases its future while preserving the shared client.

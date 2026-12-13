@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- Core HTTP modules can export `wasmd_http_poll` to interleave requests
+  in one persistent Wasm instance. The scheduler wakes requests on TCP
+  and TLS readiness and tracks fuel and deadlines per request.
+- Added `export_async!` to the Rust HTTP SDK and an optional `async-http`
+  build of the MongoDB example that shares a client across requests.
+
+### Changed
+
+- Run `wasmd compose up -d` again to apply changes to `wasmd.yaml`,
+  `.env` or service environment files. Wasmd recreates affected services,
+  keeps unchanged instances and named volumes, and refreshes the boot list.
+  If startup fails, it tries to restore the previous configuration.
+- Async HTTP services default to one persistent worker. Existing
+  `wasmd_http_handle` handlers keep their per-worker execution model.
+
+### Upgrading
+
+- For projects running under an older supervisor, run `wasmd compose down`
+  once before starting them with 0.3.0.
+
 ## 0.2.4
 
 ### Added

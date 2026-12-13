@@ -17,6 +17,11 @@ dotenvy = "0.15"
 fs4.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
 reqwest.workspace = true
 semver.workspace = true
 serde.workspace = true

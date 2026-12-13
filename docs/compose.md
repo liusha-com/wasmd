@@ -29,6 +29,7 @@ wasmd volume inspect echo-demo_history
 
 | Command | Effect |
 | --- | --- |
+| `wasmd compose up -d` | Start a background project or apply changes to one that is already running. |
 | `wasmd compose -f FILE up` | Select a different manifest. Its canonical path identifies the running project. |
 | `wasmd compose config` | Check references, dependencies, mounts and networks before startup. Render settings with guest environment values redacted. Use `--services` to list service names. |
 | `wasmd compose ps` | List running services, their published ports and their internal guest ports. |
@@ -126,7 +127,28 @@ guest arguments as a list under `args` or `command`. `fuel` and `timeout_ms` use
 the matching `wasmd run` limits. The short `depends_on` list waits for each
 dependency to finish instantiation or bind its HTTP socket before launching its
 dependents. A successful one-shot command leaves peers running. A failed service
-stops the project. Run `wasmd compose down` followed by `wasmd compose up` to apply configuration changes.
+stops the project.
+
+## Applying changes
+
+After editing `wasmd.yaml`, run `wasmd compose up -d` again from the same
+directory, or select the same manifest with `-f`. The command re-reads the
+invoking shell's variables, `.env` and each `env_file`. It starts new or
+stopped services, removes services no longer declared and recreates services
+whose settings or discovery routes changed. Unchanged running services keep
+their instance IDs. Comments alone have no effect. Completed jobs run again
+only when their own configuration changes while the project is running.
+
+Wasmd checks the manifest and resolves all sources before stopping any service.
+A replacement can briefly interrupt traffic on its port. If startup fails,
+Wasmd reports the error and tries to restart the previous services with their
+old settings. It keeps logs and volumes. It cannot undo writes made by a guest.
+Use `wasmd compose ps` to check the result. With `--json`, a successful
+`up -d` returns `started`, `updated` or `unchanged` in the `result` field.
+
+For a foreground project, stop it with Ctrl+C before restarting it. If the
+running supervisor predates support for updates, run `wasmd compose down`
+once before starting it with the new binary.
 
 ## Volumes
 
@@ -192,9 +214,8 @@ routing, without OS network namespaces or general TCP/UDP service discovery.
 
 ### Service limits
 
-All four controls are optional and independent. Omit a field to leave it
-uncapped by Wasmd. The host, container or parent process can still impose
-limits. Zero is invalid.
+All four controls are optional and independent. The host, container or
+parent process can still impose limits. Zero is invalid.
 
 | Service field | Runtime flag | Meaning |
 | --- | --- | --- |
@@ -230,7 +251,8 @@ boot launches. A requested quota that cannot be installed fails startup.
   Rates below one unit or above host capacity are rejected. The memory
   budget limits [committed virtual memory](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information).
 
-Without `workers`, Wasmd starts workers on demand and retires extra ones
+Without `workers`, async Core HTTP services use one persistent worker.
+For other services Wasmd starts workers on demand and retires extra ones
 after 30 seconds idle. It keeps one warm after the first request. Without
 `queue_capacity` the FIFO has no configured length limit, including when
 `workers` is set. Unbounded concurrency and backlog can exhaust host
@@ -243,9 +265,9 @@ runtime safety checks and explicit pool or snapshot budgets still apply.
 
 ### Persistent HTTP workers
 
-Use a Core module that exports `wasmd_http_handle` and set `ports` or
-`expose` to select HTTP execution. The [Rust HTTP bindings](../bindings/rust/wasmd-http/)
-generate this entry point for a `wasm32-wasip1` library.
+Use a Core module that exports `wasmd_http_handle` or `wasmd_http_poll` and
+set `ports` or `expose` to select HTTP execution. The [Rust HTTP bindings](../bindings/rust/wasmd-http/)
+generate these entry points for a `wasm32-wasip1` library.
 
 ```yaml
 services:
@@ -256,8 +278,16 @@ services:
 ```
 
 The `lifecycle` field maps to `--lifecycle` and accepts `fresh`, `pool`,
-`snapshot` or `persistent`. With `persistent`, a worker handles requests
-serially in one instance. Each worker has its own memory and client pool.
+`snapshot` or `persistent`. A module exporting `wasmd_http_poll` uses
+`persistent` automatically and rejects the other policies. It can interleave
+up to 64 active requests in one instance, then leaves additional work in
+the shared queue. A suspended request can time out independently. For
+graceful shutdown, stop the service first with `wasmd stop -t 10 PROJECT/api`
+using your project name. Direct `compose down` can interrupt active requests.
+See [async worker lifetimes](M20_INSTANCE_LIFECYCLE.md#asynchronous-core-http-workers).
+
+With `wasmd_http_handle` and `persistent`, a worker handles requests serially
+in one instance. Each worker has its own memory and client pool.
 Any worker can receive any request. Keep user-specific state local to the
 request. Traps, exhausted fuel, execution timeouts and invalid responses
 discard that worker's instance. Retiring an idle worker releases its instance.

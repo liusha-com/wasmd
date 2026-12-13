@@ -9,6 +9,10 @@ description = "HTTP handlers for stateful wasmd Core workers"
 
 [workspace]
 
+[[example]]
+name = "async_counter"
+crate-type = ["cdylib"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

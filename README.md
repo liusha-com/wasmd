@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.2.4**. If the latest release is older, or you use
+This guide covers **0.3.0**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -31,10 +31,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.2.4 after publication, pass its tag to the installer.
+To pin v0.3.0 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.2.4/install.sh | bash -s -- v0.2.4
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.3.0/install.sh | bash -s -- v0.3.0
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -118,6 +118,22 @@ across requests. The first authenticated connection can take tens of
 seconds. See the [HTTP and database measurements](docs/mongodb-http-benchmark.md)
 for cold starts, connection reuse and negotiated zlib compression.
 
+#### Share a MongoDB client across concurrent requests
+
+Build the example with `--features async-http` to use the cooperative
+[`export_async!` handler](bindings/rust/wasmd-http/#interleave-requests-in-one-instance).
+A single persistent instance can serve another request while a database
+operation is pending. The same Compose manifest works with both builds.
+
+```sh
+cargo build --release --locked --target wasm32-wasip1 --features async-http \
+  --manifest-path examples/mongodb-http/Cargo.toml
+```
+
+Restart the service to load the rebuilt Wasm. Existing `export!` handlers
+keep their serial, per-worker execution model. See the
+[scheduling and cancellation contract](docs/M20_INSTANCE_LIFECYCLE.md#asynchronous-core-http-workers).
+
 #### Run a one-shot command
 
 The [MongoDB example](examples/mongodb-official/) compiles a WASI port of
@@ -179,6 +195,9 @@ Use a protected Compose `env_file` for credentials. See the
 `wasmd compose up` reads `wasmd.yaml` in the current directory, starts
 services in dependency order and streams their logs. Press Ctrl+C to stop
 the project. Use `wasmd compose up -d` to run it in the background.
+After editing `wasmd.yaml` or its environment files, run `wasmd compose up -d`
+again. Wasmd recreates affected services and keeps named volumes. If the
+effective configuration is unchanged, the running instances keep their IDs.
 
 The [two-service example](examples/compose/wasmd.yaml) runs locally with the included Wasm files.
 
@@ -209,8 +228,8 @@ wasmd volume inspect echo-demo_history
 
 ### Optional service limits
 
-By default Wasmd imposes no service CPU quota, process memory limit, HTTP
-worker count or pending request limit. To limit a service to two CPUs and
+By default Wasmd imposes no service CPU quota, process memory limit
+or pending request limit. To limit a service to two CPUs and
 512 MiB, add just the resources you want to manage under the service.
 
 ```yaml
@@ -223,8 +242,9 @@ services:
 ```
 
 The equivalent CLI options are `wasmd run --cpus 2 --memory 512m -p 127.0.0.1:8080:8080 web.wasm`.
-HTTP workers grow on demand. Use the advanced `workers` and `queue_capacity`
-settings to cap concurrency and waiting requests independently. See
+Async HTTP modules start with one persistent worker. Other HTTP services
+grow workers on demand. The advanced `workers` and `queue_capacity`
+settings select a fixed worker count and a pending request limit independently. See
 [service limits](docs/compose.md#service-limits) for platform requirements.
 
 See the [Compose guide](docs/compose.md) for a complete manifest, service

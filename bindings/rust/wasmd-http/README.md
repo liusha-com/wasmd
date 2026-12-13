@@ -1,10 +1,15 @@
 # Rust HTTP handlers for Wasmd
 
 Use this crate in a `wasm32-wasip1` library. The host provides HTTP parsing,
-the listener and request limits. The guest handles one request at a time on
-each worker and returns one response. Each worker keeps a Tokio current-thread
-runtime and a separate value of your state type between calls under
-`--lifecycle persistent`.
+the listener and request limits. Choose one macro per module.
+
+| Macro | Handler arguments | Concurrency in one instance |
+| --- | --- | --- |
+| `export!` | `&mut State, Request` | One request at a time |
+| `export_async!` | `Rc<State>, Request` | Multiple requests can wait independently |
+
+Each persistent instance keeps one Tokio current-thread runtime and its own
+application state.
 
 ## A counter service
 
@@ -65,7 +70,56 @@ Use `cargo test` with `Worker::new(App::default())` and
 `worker.call(request, handle)` to exercise the same stateful dispatch on a
 native target.
 
-## State and concurrency
+## Interleave requests in one instance
+
+The [async counter](examples/async_counter.rs) assigns a sequence number on
+entry. The slow route suspends for a second and lets other requests proceed.
+From the repository root, run
+
+```sh
+cargo build --release --target wasm32-wasip1 --example async_counter \
+  --manifest-path bindings/rust/wasmd-http/Cargo.toml
+wasmd run bindings/rust/wasmd-http/target/wasm32-wasip1/release/examples/async_counter.wasm \
+  -p 127.0.0.1:8080:8080 --lifecycle persistent --workers 1
+```
+
+Use a second terminal to send overlapping requests to a fresh instance.
+
+```sh
+base=http://127.0.0.1:8080
+curl -fsS "$base/slow" -w ' slow\n' &
+slow=$!
+sleep 0.1
+curl -fsS "$base/fast" -w ' fast\n'
+wait "$slow"
+```
+
+Expect `2 fast` before `1 slow`. The async export selects persistent mode
+automatically. For native tests, `AsyncWorker::start` returns
+`Poll::Ready(response)` or `Poll::Pending`. Use `resume(id)` to poll a pending
+handler again or `cancel(id)` to drop its future.
+
+## Shared state and I/O
+
+Use `Cell` for small counters, or a Tokio `OnceCell` for a client that takes
+time to initialize. Release `RefCell` borrows before awaiting. A blocking
+call or CPU-intensive loop keeps other requests on that instance waiting
+until the handler yields.
+
+A nonblocking WASI stream with polling rights automatically registers a
+wakeup on `WouldBlock`. The socket keeps one waiter per direction. For
+explicit one-shot registration and suspension, a handler can call
+`wasmd_http::wait_io(fd, false).await?` for a read or pass `true` for a
+write. Retry the socket operation on resumption. Readiness is a hint and
+the host can also wake a request on a timer. Call this helper directly in
+the handler future, since the host associates readiness with the request
+currently being polled.
+
+Each async turn gives Tokio timers and background tasks a chance to progress
+before polling the selected handler. The SDK schedules a fallback turn after
+1 to 16 milliseconds for futures that rely on Tokio wakeups. Cancelling a
+suspended request drops its future. Shared state changes and detached
+`tokio::spawn` tasks can survive cancellation.
 
 Initialize long-lived clients lazily inside the async handler so their tasks
 are attached to the worker runtime. Tokio makes progress while requests run.
@@ -75,6 +129,15 @@ durable data. Never store request secrets across calls. See the
 [MongoDB service](../../../examples/mongodb-http/) for a complete example.
 
 ## ABI
+
+The `export_async!` macro exports `wasmd_http_poll(id, op) -> i32` and
+accepts a `Default` state. The host supplies a distinct ID for every active
+request. Operation 0 starts a handler, 1 resumes it and 2 cancels it. A
+positive result asks for another poll after that many milliseconds. Zero
+signals a completed response or cancellation. Negative values indicate a
+protocol error. The optional `wasmd_http_v2.wait_io(fd, write)` import
+registers a one-shot socket wakeup. Both macros use the same request and
+response imports below.
 
 The `export!` macro exports `wasmd_http_handle() -> ()`. It requires an app
 state implementing `Default` and an async function taking `&mut App` and an

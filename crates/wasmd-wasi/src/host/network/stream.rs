@@ -184,24 +184,31 @@ impl Stream {
         cx: &mut Context<'_>,
         event: u8,
     ) -> Poll<(u16, u64, u16)> {
-        if event == 1 {
-            return self.poll_input(cx).map(|result| match result {
-                Ok(bytes) => (SUCCESS, bytes.len() as u64, u16::from(bytes.is_empty())),
+        self.poll_io_ready(cx, event != 1)
+            .map(|result| match result {
+                Ok((nbytes, flags)) => (SUCCESS, nbytes, flags),
                 Err(error) => (socket_errno(error), 0, 0),
-            });
+            })
+    }
+
+    pub(super) fn poll_io_ready(
+        &mut self,
+        cx: &mut Context<'_>,
+        write: bool,
+    ) -> Poll<io::Result<(u64, u16)>> {
+        if !write {
+            return self
+                .poll_input(cx)
+                .map_ok(|bytes| (bytes.len() as u64, u16::from(bytes.is_empty())));
         }
         if self.write_closed {
-            return Poll::Ready((SUCCESS, 0, 1));
+            return Poll::Ready(Ok((0, 1)));
         }
-        if let Err(error) = ready!(self.writer().poll_flush(cx)) {
-            return Poll::Ready((socket_errno(error), 0, 0));
-        }
+        ready!(self.writer().poll_flush(cx))?;
         let socket = match &self.io {
             Transport::Plain(stream) => stream.get_ref(),
             Transport::Tls(stream) => stream.get_ref().get_ref().0,
         };
-        socket.poll_write_ready(cx).map(|result| {
-            result.map_or_else(|error| (socket_errno(error), 0, 0), |()| (SUCCESS, 0, 0))
-        })
+        socket.poll_write_ready(cx).map_ok(|()| (0, 0))
     }
 }

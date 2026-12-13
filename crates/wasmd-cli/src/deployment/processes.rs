@@ -1,4 +1,7 @@
 //! Project-scoped service supervision. Only the process owning a child handle stops it.
+mod reapply;
+
+use super::manifest::Plan;
 use crate::instances::{Action, Instance, Shutdown, control};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -106,15 +109,21 @@ struct Endpoint {
     token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control: Option<control::Control>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reapply: Option<reapply::Credentials>,
 }
 
 impl Endpoint {
     fn connect(&self) -> io::Result<TcpStream> {
+        self.connect_with(&self.token)
+    }
+
+    fn connect_with(&self, token: &str) -> io::Result<TcpStream> {
         let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port));
         let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
         stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
         stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
-        stream.write_all(self.token.as_bytes())?;
+        stream.write_all(token.as_bytes())?;
         Ok(stream)
     }
 }
@@ -343,9 +352,32 @@ fn isolate_stdio() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn detach(manifest: &Path, selected: Option<&BTreeSet<String>>) -> Result<(), String> {
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Outcome {
+    Started,
+    Updated,
+    Unchanged,
+}
+
+pub(crate) fn detach(
+    manifest: &Path,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<Outcome, String> {
     let dir = project_dir(manifest)?;
     create_project(&dir)?;
+    if selected.is_none() && try_lock(&dir)?.is_none() {
+        if let Some(result) = reapply::send(manifest, &dir)? {
+            crate::autostart::remember_project(manifest, &dir).map_err(|e| {
+                format!(
+                    "deployment applied but could not update autostart: {}",
+                    e.message
+                )
+            })?;
+            eprintln!("Deployment logs: {}", dir.display());
+            return Ok(result);
+        }
+    }
     let log_path = dir.join("supervisor.log");
     let log = log_file(&log_path)?;
     let offset = log.metadata().map_err(|e| e.to_string())?.len();
@@ -397,7 +429,7 @@ pub(crate) fn detach(manifest: &Path, selected: Option<&BTreeSet<String>>) -> Re
             if selected.is_none() {
                 eprintln!("Deployment logs: {}", dir.display());
             }
-            Ok(())
+            Ok(Outcome::Started)
         }
         result => {
             // Closing the pipe cancels any startup still in progress.
@@ -428,25 +460,20 @@ pub(super) struct ServiceSpec {
     pub instance: Instance,
     pub command: Command,
     pub depends_on: Vec<String>,
+    pub config_hash: [u8; 32],
+    pub routes_hash: [u8; 32],
 }
 
 type Services = Vec<ServiceSpec>;
 
-pub(super) fn up(
-    manifest: &Path,
-    prepare: impl FnOnce() -> Result<Services, String> + Send + 'static,
-    redirect_stdout: bool,
-) -> Result<(), String> {
-    run(manifest, prepare, false, redirect_stdout)
+pub(super) fn up(manifest: &Path, redirect_stdout: bool) -> Result<(), String> {
+    run(manifest, None, false, redirect_stdout)
 }
 
-pub(super) fn supervise(
-    manifest: &Path,
-    prepare: impl FnOnce() -> Result<Services, String> + Send + 'static,
-) -> Result<(), String> {
+pub(super) fn supervise(manifest: &Path, selected: Option<BTreeSet<String>>) -> Result<(), String> {
     #[cfg(windows)]
     isolate_stdio()?;
-    run(manifest, prepare, true, false)
+    run(manifest, selected, true, false)
 }
 
 #[derive(Default)]
@@ -523,22 +550,19 @@ fn forward_log(
 }
 
 fn spawn_service(
-    spec: ServiceSpec,
+    spec: &mut ServiceSpec,
     dir: &Path,
     port: u16,
     console: Option<&Arc<Console>>,
     redirect_stdout: bool,
 ) -> Result<Service, String> {
-    let ServiceSpec {
-        instance,
-        mut command,
-        ..
-    } = spec;
-    let name = instance.name;
+    let command = &mut spec.command;
+    let name = spec.instance.name.clone();
     let endpoint = Endpoint {
         port,
         token: cookie()?,
         control: None,
+        reapply: None,
     };
     command.env(
         CHILD_GUARD,
@@ -553,11 +577,14 @@ fn spawn_service(
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log.try_clone().map_err(|e| e.to_string())?);
-        detach_console(&mut command);
+        detach_console(command);
     }
     let child = command
         .spawn()
         .map_err(|e| format!("cannot start service {name}: {e}"))?;
+    // The supervisor retains the command for rollback. Only the child needs
+    // the log handles between launches.
+    command.stdout(Stdio::null()).stderr(Stdio::null());
     let mut service = Service {
         name,
         child,
@@ -596,23 +623,39 @@ fn spawn_service(
     Ok(service)
 }
 
+enum Request {
+    Stop(TcpStream),
+    Reapply(TcpStream),
+    Manage(TcpStream, control::Request),
+}
+
 fn accept_control(
     listener: &TcpListener,
     endpoint: &Endpoint,
     group: &mut ServiceGroup,
-) -> Result<Option<TcpStream>, String> {
+) -> Result<Option<Request>, String> {
     let mut stream = match listener.accept() {
         Ok((stream, _)) => stream,
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
         Err(e) => return Err(format!("deployment control socket failed: {e}")),
     };
+    // On Windows the accepted socket inherits the listener's nonblocking mode.
+    // The token and the subsequent authenticated payload can arrive separately.
     stream
-        .set_read_timeout(Some(Duration::from_millis(250)))
+        .set_nonblocking(false)
+        .and_then(|()| stream.set_read_timeout(Some(Duration::from_millis(250))))
         .map_err(|e| e.to_string())?;
     let mut received = [0; COOKIE_BYTES * 2];
     if stream.read_exact(&mut received).is_ok() {
         if received == endpoint.token.as_bytes() {
-            return Ok(Some(stream));
+            return Ok(Some(Request::Stop(stream)));
+        }
+        if endpoint
+            .reapply
+            .as_ref()
+            .is_some_and(|auth| auth.matches(&received))
+        {
+            return Ok(Some(Request::Reapply(stream)));
         }
         if endpoint
             .control
@@ -620,8 +663,7 @@ fn accept_control(
             .is_some_and(|c| c.matches(&received))
         {
             if let Ok(request) = control::read(&stream) {
-                let result = group.manage(&request.id, request.action);
-                control::reply(&mut stream, &result);
+                return Ok(Some(Request::Manage(stream, request)));
             }
             return Ok(None);
         }
@@ -776,7 +818,10 @@ pub(crate) fn manage(dir: &Path, id: &str, action: Action) -> Result<(), String>
 
 struct ServiceGroup {
     dir: PathBuf,
-    pending: Services,
+    manifest: PathBuf,
+    generation: String,
+    specs: BTreeMap<String, ServiceSpec>,
+    pending: Vec<String>,
     active: Vec<Service>,
     states: Statuses,
     dirty: bool,
@@ -786,13 +831,17 @@ struct ServiceGroup {
 
 impl ServiceGroup {
     fn prepared(&mut self, specs: Services) {
-        self.pending = specs;
-        self.states = self
-            .pending
-            .iter()
-            .map(|s| (s.instance.name.clone(), s.instance.clone()))
-            .collect();
+        for spec in specs {
+            let name = spec.instance.name.clone();
+            self.pending.push(name.clone());
+            self.states.insert(name.clone(), spec.instance.clone());
+            self.specs.insert(name, spec);
+        }
         self.dirty = true;
+    }
+
+    fn ready(&self) -> bool {
+        self.pending.is_empty() && self.active.iter().all(|s| s.guard.is_some() || s.finished)
     }
 
     fn record(&mut self, name: &str, state: &str, pid: Option<u32>) {
@@ -812,12 +861,16 @@ impl ServiceGroup {
 
     fn manage(&mut self, id: &str, action: Action) -> Result<(), String> {
         let name = find_target(&self.states, id, action)?;
-        if self.pending.iter().any(|s| s.depends_on.contains(&name)) {
+        if self
+            .pending
+            .iter()
+            .any(|s| self.specs[s].depends_on.contains(&name))
+        {
             return Err(format!(
                 "cannot stop {name} while its dependents are starting"
             ));
         }
-        self.pending.retain(|s| s.instance.name != name);
+        self.pending.retain(|s| *s != name);
         if let Some(index) = self.active.iter().position(|s| s.name == name) {
             let service = &mut self.active[index];
             if let Action::Stop(seconds) = action {
@@ -827,6 +880,7 @@ impl ServiceGroup {
             self.active.remove(index);
             super::network::unregister(&self.dir, &name);
         }
+        self.specs.remove(&name);
         if matches!(action, Action::Stop(_)) {
             if matches!(
                 self.states[&name].status.as_str(),
@@ -868,17 +922,21 @@ impl ServiceGroup {
         }
         let mut index = 0;
         while index < self.pending.len() {
-            if self.pending[index].depends_on.iter().any(|dependency| {
-                !self
-                    .states
-                    .get(dependency)
-                    .is_some_and(|item| matches!(item.status.as_str(), "running" | "exited"))
-            }) {
+            if self.specs[&self.pending[index]]
+                .depends_on
+                .iter()
+                .any(|dependency| {
+                    !self
+                        .states
+                        .get(dependency)
+                        .is_some_and(|item| matches!(item.status.as_str(), "running" | "exited"))
+                })
+            {
                 index += 1;
                 continue;
             }
-            let spec = self.pending.remove(index);
-            let name = spec.instance.name.clone();
+            let name = self.pending.remove(index);
+            let spec = self.specs.get_mut(&name).expect("pending service");
             match spawn_service(
                 spec,
                 &self.dir,
@@ -928,7 +986,7 @@ impl ServiceGroup {
 
 fn run(
     manifest: &Path,
-    prepare: impl FnOnce() -> Result<Services, String> + Send + 'static,
+    selected: Option<BTreeSet<String>>,
     detached: bool,
     redirect_stdout: bool,
 ) -> Result<(), String> {
@@ -948,6 +1006,7 @@ fn run(
         port,
         token: cookie()?,
         control: Some(control::Control::new(port).map_err(|e| e.to_string())?),
+        reapply: detached.then(reapply::Credentials::new).transpose()?,
     };
     let mut state = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
     serde_json::to_writer(state.as_file_mut(), &endpoint).map_err(|e| e.to_string())?;
@@ -960,6 +1019,9 @@ fn run(
         .map_err(|e| format!("cannot handle deployment shutdown: {e}"))?;
     let mut group = ServiceGroup {
         dir,
+        manifest: manifest.to_owned(),
+        generation: cookie()?,
+        specs: BTreeMap::new(),
         active: Vec::new(),
         pending: Vec::new(),
         states: Statuses::new(),
@@ -970,8 +1032,13 @@ fn run(
     group.save()?;
     let parent = launcher_handshake(detached)?;
     let (sender, preparation) = mpsc::channel();
+    let path = group.manifest.clone();
+    let generation = group.generation.clone();
     thread::spawn(move || {
-        let _ = sender.send(prepare());
+        let specs = Plan::load(&path, selected.as_ref())
+            .and_then(|plan| plan.commands(&path, &generation))
+            .map_err(|err| err.message);
+        let _ = sender.send(specs);
     });
     let result = drive(
         &listener,
@@ -1016,8 +1083,16 @@ fn drive(
                 _ => return Err("deployment startup cancelled".into()),
             }
         }
-        if let Some(stop) = accept_control(listener, endpoint, group)? {
-            break Some(stop);
+        match accept_control(listener, endpoint, group)? {
+            Some(Request::Stop(stream)) => break Some(stream),
+            Some(Request::Manage(mut stream, request)) => {
+                let result = group.manage(&request.id, request.action);
+                control::reply(&mut stream, &result);
+            }
+            Some(Request::Reapply(stream)) if announced.is_some() && parent.is_none() => {
+                reapply::serve(stream, listener, endpoint, group);
+            }
+            Some(Request::Reapply(_)) | None => {}
         }
         if !prepared {
             match preparation.try_recv() {
@@ -1035,10 +1110,7 @@ fn drive(
             }
         }
         group.progress(endpoint.port)?;
-        if announced.is_none()
-            && group.pending.is_empty()
-            && group.active.iter().all(|s| s.guard.is_some() || s.finished)
-        {
+        if announced.is_none() && group.ready() {
             if detached {
                 io::stdout()
                     .lock()

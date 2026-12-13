@@ -74,18 +74,15 @@ impl Options {
 fn up(arguments: &[OsString], json_output: bool) -> Result<String, CliError> {
     let options = Options::parse(arguments, Mode::Up)?;
     let path = options.manifest()?;
+    let mut response =
+        serde_json::json!({"command": "up", "file": path, "detached": options.detach});
     if options.detach {
-        processes::detach(&path, None).map_err(CliError::input)?;
+        response["result"] =
+            serde_json::json!(processes::detach(&path, None).map_err(CliError::input)?);
     } else {
-        let manifest = path.clone();
-        processes::up(
-            &path,
-            move || manifest::commands(&manifest, None).map_err(|err| err.message),
-            json_output,
-        )
-        .map_err(CliError::input)?;
+        processes::up(&path, json_output).map_err(CliError::input)?;
     }
-    Ok(serde_json::json!({"command": "up", "file": path, "detached": options.detach}).to_string())
+    Ok(response.to_string())
 }
 
 pub(crate) fn supervise(arguments: &[OsString]) -> Result<String, CliError> {
@@ -94,11 +91,7 @@ pub(crate) fn supervise(arguments: &[OsString]) -> Result<String, CliError> {
         .map(|value| serde_json::from_str(&value.to_string_lossy()))
         .transpose()
         .map_err(|_| CliError::input("invalid boot service list"))?;
-    let manifest = path.clone();
-    processes::supervise(&path, move || {
-        manifest::commands(&manifest, services.as_ref()).map_err(|err| err.message)
-    })
-    .map_err(CliError::input)?;
+    processes::supervise(&path, services).map_err(CliError::input)?;
     Ok(String::new())
 }
 

@@ -172,7 +172,7 @@ fn success(output: &Output) {
 }
 
 #[test]
-fn duplicate_starts_are_rejected_and_each_manifest_stops_its_own_services() {
+fn detached_up_is_idempotent_and_each_manifest_stops_its_own_services() {
     let dir = tempfile::tempdir().unwrap();
     let first = Project::new(dir.path(), "first", &[0]);
     success(&first.detach());
@@ -180,8 +180,9 @@ fn duplicate_starts_are_rejected_and_each_manifest_stops_its_own_services() {
     let first_port = published_port(&first_rows);
     assert!(reachable(first_port));
     let duplicate = first.detach();
-    assert!(!duplicate.status.success());
-    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already running"));
+    success(&duplicate);
+    assert!(String::from_utf8_lossy(&duplicate.stdout).contains("up to date"));
+    assert_eq!(first.instances(&[]), first_rows);
     let second = Project::new(dir.path(), "second", &[0]);
     success(&second.detach());
     let second_rows = second.instances(&[]);
@@ -289,6 +290,10 @@ fn a_killed_foreground_supervisor_releases_its_service_and_stale_state() {
         .spawn()
         .unwrap();
     wait_for(|| reachable(web));
+    let detached = project.detach();
+    assert!(!detached.status.success());
+    assert!(String::from_utf8_lossy(&detached.stderr).contains("already running"));
+    assert!(reachable(web));
     supervisor.kill().unwrap();
     supervisor.wait().unwrap();
     wait_for(|| !reachable(web));

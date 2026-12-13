@@ -5,10 +5,11 @@ use super::{
 };
 use crate::CliError;
 use serde::{Deserialize, Deserializer, Serialize, de};
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -44,8 +45,6 @@ pub(super) struct Service {
     depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     volumes: Vec<String>,
-    #[serde(skip)]
-    volume_rules: crate::volumes::Rules,
     #[serde(
         default,
         deserialize_with = "environment",
@@ -292,6 +291,7 @@ fn validate_dependencies(services: &BTreeMap<String, Service>) -> Result<(), Cli
 
 struct Project {
     manifest: Manifest,
+    rules: BTreeMap<String, crate::volumes::Rules>,
     routes: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -323,6 +323,7 @@ impl Project {
             }
         }
         storage::validate(&project, &manifest.volumes)?;
+        let mut rules = BTreeMap::new();
         let mut names = BTreeSet::new();
         for (name, service) in &mut manifest.services {
             if !valid_name(name) || !names.insert(name.to_ascii_lowercase()) {
@@ -330,17 +331,22 @@ impl Project {
                     "invalid or ambiguous deployment service name {name:?}"
                 )));
             }
-            service
+            let mounts = service
                 .prepare(base, &vars, &project, &manifest.volumes)
                 .map_err(|mut err| {
                     err.message = format!("service {name}: {}", err.message);
                     err
                 })?;
+            rules.insert(name.clone(), mounts);
         }
         manifest.name = Some(project);
         validate_dependencies(&manifest.services)?;
         let routes = network::routes(&manifest.services, &manifest.networks)?;
-        Ok(Self { manifest, routes })
+        Ok(Self {
+            manifest,
+            rules,
+            routes,
+        })
     }
 }
 
@@ -365,63 +371,130 @@ pub(super) fn config(path: &Path, names_only: bool, json: bool) -> Result<String
     yaml_serde::to_string(&manifest).map_err(|err| CliError::input(err.to_string()))
 }
 
-pub(super) fn commands(
-    path: &Path,
-    selected: Option<&BTreeSet<String>>,
-) -> Result<Vec<ServiceSpec>, CliError> {
-    let mut project = Project::load(path)?;
-    if let Some(selected) = selected {
-        let services = &mut project.manifest.services;
-        services.retain(|name, _| selected.contains(name));
-        if services.is_empty() || services.len() != selected.len() {
-            return Err(CliError::input(
-                "autostart service missing from the manifest",
-            ));
+// Resolve configuration and artifacts in the invoking process. A running
+// supervisor has an older environment and must never interpolate these again.
+#[derive(Deserialize, Serialize)]
+pub(super) struct Plan {
+    project: String,
+    services: BTreeMap<String, Definition>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Definition {
+    service: Service,
+    rules: crate::volumes::Rules,
+    peers: BTreeMap<String, String>,
+    artifact: PathBuf,
+}
+
+impl Plan {
+    pub(super) fn load(path: &Path, selected: Option<&BTreeSet<String>>) -> Result<Self, CliError> {
+        let mut project = Project::load(path)?;
+        if let Some(selected) = selected {
+            let services = &mut project.manifest.services;
+            services.retain(|name, _| selected.contains(name));
+            if services.is_empty() || services.len() != selected.len() {
+                return Err(CliError::input(
+                    "autostart service missing from the manifest",
+                ));
+            }
+            // Keep ordering between restored handlers without replaying completed jobs
+            // or starting a dependency that the operator explicitly stopped.
+            for service in services.values_mut() {
+                service.depends_on.retain(|name| selected.contains(name));
+            }
         }
-        // Keep ordering between restored handlers without replaying completed jobs
-        // or starting a dependency that the operator explicitly stopped.
-        for service in services.values_mut() {
-            service.depends_on.retain(|name| selected.contains(name));
+        let base = path.parent().expect("validated project directory");
+        let cache = std::path::absolute(crate::config_dir()?)
+            .map_err(|err| CliError::input(err.to_string()))?
+            .join("cache")
+            .join("github");
+        let mut services = BTreeMap::new();
+        for (name, service) in project.manifest.services {
+            let artifact =
+                source::resolve(&service.source, service.sha256.as_deref(), base, &cache).map_err(
+                    |mut err| {
+                        err.message = format!("service {name}: {}", err.message);
+                        err
+                    },
+                )?;
+            let peers = project.routes.remove(&name).expect("validated routes");
+            let rules = project.rules.remove(&name).expect("validated mounts");
+            services.insert(
+                name,
+                Definition {
+                    service,
+                    rules,
+                    peers,
+                    artifact,
+                },
+            );
         }
-    }
-    let base = path.parent().expect("validated project directory");
-    let dir = std::path::absolute(processes::project_dir(path).map_err(CliError::input)?)
-        .map_err(|err| CliError::input(err.to_string()))?;
-    let config = std::path::absolute(crate::config_dir()?)
-        .map_err(|err| CliError::input(err.to_string()))?;
-    let exe = env::current_exe().map_err(|err| CliError::input(err.to_string()))?;
-    let generation = hex::encode(
-        getrandom::u64()
-            .map_err(|error| CliError::input(error.to_string()))?
-            .to_ne_bytes(),
-    );
-    let project_name = project.manifest.name.as_deref().expect("validated project");
-    project
-        .manifest
-        .services
-        .into_iter()
-        .map(|(name, service)| {
-            let mut command = service.command(base, &config, &exe).map_err(|mut err| {
-                err.message = format!("service {name}: {}", err.message);
-                err
-            })?;
-            let peers = project
-                .routes
-                .remove(&name)
-                .expect("validated service routes");
-            network::configure(&mut command, &dir, &generation, &name, &service, peers)?;
-            Ok(ServiceSpec {
-                instance: crate::instances::Instance::service(
-                    &generation,
-                    project_name,
-                    &name,
-                    &service.source,
-                ),
-                command,
-                depends_on: service.depends_on,
-            })
+        Ok(Self {
+            project: project.manifest.name.expect("validated project"),
+            services,
         })
-        .collect()
+    }
+
+    pub(super) fn commands(
+        self,
+        path: &Path,
+        generation: &str,
+    ) -> Result<Vec<ServiceSpec>, CliError> {
+        let base = path.parent().expect("validated project directory");
+        let dir = std::path::absolute(processes::project_dir(path).map_err(CliError::input)?)
+            .map_err(|err| CliError::input(err.to_string()))?;
+        let config = std::path::absolute(crate::config_dir()?)
+            .map_err(|err| CliError::input(err.to_string()))?;
+        let exe = env::current_exe().map_err(|err| CliError::input(err.to_string()))?;
+        let revision = hex::encode(
+            getrandom::u64()
+                .map_err(|error| CliError::input(error.to_string()))?
+                .to_ne_bytes(),
+        );
+        if self.services.is_empty() {
+            return Err(CliError::usage("empty deployment plan"));
+        }
+        self.services
+            .into_iter()
+            .map(|(name, definition)| {
+                if !valid_name(&name) {
+                    return Err(CliError::usage("invalid deployment service name"));
+                }
+                let Definition {
+                    service,
+                    rules,
+                    peers,
+                    artifact,
+                } = definition;
+                // Compare the effective settings, including secret values, only in memory.
+                // Peer changes matter for live HTTP routing but must not replay completed jobs.
+                let config_hash = Sha256::digest(
+                    serde_json::to_vec(&(&self.project, &service, &rules))
+                        .map_err(|e| CliError::input(e.to_string()))?,
+                )
+                .into();
+                let routes_hash = Sha256::digest(
+                    serde_json::to_vec(&peers).map_err(|e| CliError::input(e.to_string()))?,
+                )
+                .into();
+                let mut command = service.command(base, &config, &exe, &artifact, &rules)?;
+                network::configure(&mut command, &dir, generation, &name, &service, peers)?;
+                Ok(ServiceSpec {
+                    instance: crate::instances::Instance::service(
+                        &revision,
+                        &self.project,
+                        &name,
+                        &service.source,
+                    ),
+                    command,
+                    depends_on: service.depends_on,
+                    config_hash,
+                    routes_hash,
+                })
+            })
+            .collect()
+    }
 }
 
 impl Service {
@@ -431,7 +504,7 @@ impl Service {
         vars: &Variables,
         project: &str,
         volumes: &BTreeMap<String, Option<storage::Volume>>,
-    ) -> Result<(), CliError> {
+    ) -> Result<crate::volumes::Rules, CliError> {
         self.source = expand(&self.source, vars)?;
         if let Some(sha) = &mut self.sha256 {
             *sha = expand(sha, vars)?;
@@ -501,7 +574,8 @@ impl Service {
                 }
             }
         }
-        (self.volumes, self.volume_rules) = storage::mounts(project, volumes, &self.volumes)?;
+        let (mounts, rules) = storage::mounts(project, volumes, &self.volumes)?;
+        self.volumes = mounts;
         for (flag, value) in [
             ("fuel", &mut self.fuel),
             ("timeout_ms", &mut self.timeout_ms),
@@ -530,24 +604,24 @@ impl Service {
             )));
         }
         self.environment = environment;
-        Ok(())
+        Ok(rules)
     }
 
-    fn command(&self, base: &Path, config: &Path, exe: &Path) -> Result<Command, CliError> {
-        let path = source::resolve(
-            &self.source,
-            self.sha256.as_deref(),
-            base,
-            &config.join("cache").join("github"),
-        )?;
+    fn command(
+        &self,
+        base: &Path,
+        config: &Path,
+        exe: &Path,
+        path: &Path,
+        rules: &crate::volumes::Rules,
+    ) -> Result<Command, CliError> {
         let mut command = Command::new(exe);
         command
             .current_dir(base)
             .env("WASMD_CONFIG", config)
             .env(
                 crate::volumes::RULES,
-                serde_json::to_string(&self.volume_rules)
-                    .map_err(|e| CliError::input(e.to_string()))?,
+                serde_json::to_string(rules).map_err(|e| CliError::input(e.to_string()))?,
             )
             .arg("run")
             .arg(path);
@@ -660,7 +734,10 @@ mod tests {
 "#,
         )
         .unwrap();
-        let mut services = commands(&path, None).unwrap();
+        let mut services = Plan::load(&path, None)
+            .unwrap()
+            .commands(&path, "generation")
+            .unwrap();
         let ServiceSpec {
             instance,
             command: cmd,

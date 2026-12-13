@@ -1,8 +1,13 @@
 //! HTTP request/response bindings for a Wasmd Core worker.
 //!
-//! Each exported handler owns a single Tokio runtime and an application state.
-//! The host calls the handler serially within an instance. Use separate
-//! instances for concurrency.
+//! [`export!`] handles requests serially with exclusive access to state.
+//! [`export_async!`] lets one instance interleave requests with shared state.
+//! Both use one Tokio current-thread runtime per instance.
+
+mod scheduler;
+pub use scheduler::AsyncWorker;
+#[cfg(target_os = "wasi")]
+pub use scheduler::wait_io;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, io};

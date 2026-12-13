@@ -14,7 +14,7 @@ use std::{
 const HELP: &str = "\
 Usage: wasmd compose [-f FILE] [COMMAND] [OPTIONS]
 
-  up [-d, --detach]                  Start services and stream logs (default)
+  up [-d, --detach]                  Start and stream logs, or use -d to start or update in the background
   down [--remove]                    Stop and remove services. --remove also deletes unused project volumes
   ps [-a, --all] [-q, --quiet] [--json]  List project instances. --all includes stopped instances, --quiet prints IDs
   logs [-f, --follow] [--tail N] [SERVICE...]  Show or follow service logs

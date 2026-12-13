@@ -9,9 +9,9 @@ use super::{
     Caller, Descriptor, DescriptorEntry, ERRNO_AGAIN, ERRNO_BADF, ERRNO_FAULT, ERRNO_HOSTUNREACH,
     ERRNO_INVAL, ERRNO_IO, ERRNO_NOTCAPABLE, ERRNO_NOTSOCK, ERRNO_NOTSUP, ERRNO_TIMEDOUT, Extern,
     FDFLAG_NONBLOCK, FunctionHandle, FunctionType, I32, Linker, MODULE, MemoryHandle,
-    RIGHT_FD_READ, RIGHT_FD_WRITE, RIGHT_SOCK_ACCEPT, RIGHT_SOCK_SHUTDOWN, SUCCESS, Value, WasiCtx,
-    WasiSocketPerms, audit, fd_read, fd_write, i32_arg, memory, offset, poll_oneoff, read_bytes,
-    read_iovecs, socket_errno, write_bytes, write_u32,
+    RIGHT_FD_READ, RIGHT_FD_WRITE, RIGHT_POLL_FD_READWRITE, RIGHT_SOCK_ACCEPT, RIGHT_SOCK_SHUTDOWN,
+    SUCCESS, Value, WasiCtx, WasiSocketPerms, audit, fd_read, fd_write, i32_arg, memory, offset,
+    poll_oneoff, read_bytes, read_iovecs, socket_errno, write_bytes, write_u32,
 };
 use crate::{NETWORK_MODULE, WasiState, invalid_preopen, tls};
 use rustls::{ClientConfig, pki_types::ServerName};
@@ -162,6 +162,45 @@ fn reactor() -> io::Result<&'static Runtime> {
         })
         .as_ref()
         .map_err(io::Error::other)
+}
+
+impl WasiCtx {
+    /// Tests a WASI TCP or TLS stream for readiness without consuming guest data.
+    ///
+    /// If `write` is false, buffered input and EOF both count as readable.
+    /// A pending result registers the supplied waker with the network reactor.
+    /// Keep one waiter per stream direction and retry the nonblocking operation
+    /// after a wakeup, which may be spurious. No Tokio runtime is needed on
+    /// the calling thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid descriptors, missing poll or I/O rights,
+    /// or an error encountered when polling the stream.
+    pub fn poll_socket_ready(
+        &self,
+        fd: u32,
+        write: bool,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        let _guard = reactor()?.enter();
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("WASI state poisoned"))?;
+        let entry = state
+            .descriptors
+            .get_mut(&fd)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let Descriptor::TcpStream(stream) = &mut entry.resource else {
+            return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
+        };
+        let rights = RIGHT_POLL_FD_READWRITE | if write { RIGHT_FD_WRITE } else { RIGHT_FD_READ };
+        if entry.rights_base & rights != rights {
+            return Poll::Ready(Err(io::ErrorKind::PermissionDenied.into()));
+        }
+        stream.poll_io_ready(cx, write).map_ok(|_| ())
+    }
 }
 
 // A synchronous embedder may itself be running in Tokio. Polling with our
@@ -456,7 +495,12 @@ async fn socket_op<T>(
 ) -> Result<T, u16> {
     let future = poll_fn(|cx| {
         let mut state = context.state.lock().map_err(|_| ERRNO_IO)?;
-        let entry = state.descriptors.get_mut(&fd).ok_or(ERRNO_BADF)?;
+        let WasiState {
+            descriptors,
+            nonblocking_waker,
+            ..
+        } = &mut *state;
+        let entry = descriptors.get_mut(&fd).ok_or(ERRNO_BADF)?;
         if !matches!(
             (right, &entry.resource),
             (RIGHT_SOCK_ACCEPT, Descriptor::TcpListener(_))
@@ -470,9 +514,22 @@ async fn socket_op<T>(
         if entry.rights_base & right == 0 {
             return Poll::Ready(Err(ERRNO_NOTCAPABLE));
         }
-        match operation(entry, cx) {
+        // Register the guest task's waker in the same poll that may return
+        // EAGAIN. A second read here could consume data after a readiness race.
+        let nonblocking = entry.fd_flags & FDFLAG_NONBLOCK != 0;
+        let guest_waker = nonblocking_waker.as_ref().filter(|_| {
+            nonblocking
+                && matches!(right, RIGHT_FD_READ | RIGHT_FD_WRITE)
+                && entry.rights_base & RIGHT_POLL_FD_READWRITE != 0
+        });
+        let result = if let Some(waker) = guest_waker {
+            operation(entry, &mut Context::from_waker(waker))
+        } else {
+            operation(entry, cx)
+        };
+        match result {
             Poll::Ready(result) => Poll::Ready(result.map_err(socket_errno)),
-            Poll::Pending if entry.fd_flags & FDFLAG_NONBLOCK != 0 => Poll::Ready(Err(ERRNO_AGAIN)),
+            Poll::Pending if nonblocking => Poll::Ready(Err(ERRNO_AGAIN)),
             Poll::Pending => Poll::Pending,
         }
     });

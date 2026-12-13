@@ -381,10 +381,16 @@ fn write_human_output(output: &str) -> io::Result<()> {
         Some("up") => {
             let file = value["file"].as_str().unwrap_or("wasmd.yaml");
             if value["detached"].as_bool() == Some(true) {
-                writeln!(
-                    io::stdout(),
-                    "Started deployment from {file} in the background"
-                )?;
+                match value["result"].as_str() {
+                    Some("unchanged") => {
+                        writeln!(io::stdout(), "Deployment from {file} is up to date")?;
+                    }
+                    Some("updated") => writeln!(io::stdout(), "Updated deployment from {file}")?,
+                    _ => writeln!(
+                        io::stdout(),
+                        "Started deployment from {file} in the background"
+                    )?,
+                }
             } else {
                 writeln!(io::stdout(), "Deployment from {file} finished")?;
             }

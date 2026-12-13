@@ -510,7 +510,7 @@ A Core HTTP module selected with `-p` can export `wasmd_http_handle() -> ()`.
 This export takes precedence over `_start`. Each worker instantiates lazily
 and calls the optional `_initialize() -> ()` once before its first handler.
 The host checks import types and entry point signatures before reporting
-readiness. Only these reactors support persistence. CLI commands, the
+readiness. The async entry point below also supports persistence. CLI commands, the
 legacy `/exchange` protocol and WASI HTTP components keep their own lifetimes.
 
 Each worker serializes requests and owns a separate Store, instance,
@@ -534,13 +534,67 @@ span requests, even across users. Keep credentials and user-specific buffers
 out of long-lived state. Use the default fresh policy when requests require
 separate guest state.
 
+### Asynchronous Core HTTP workers
+
+A module exporting `wasmd_http_poll(i32, i32) -> i32` selects the async
+HTTP/1 server when published with `-p` or Compose. This export takes
+precedence over `wasmd_http_handle` and `_start`. It requires persistent
+state. Omit the lifecycle option or set it to `persistent`. The default
+is one interpreter worker, so a burst of requests can share one runtime,
+cache and MongoDB client. Setting `--workers N` creates N separate workers
+with independent instances and application state.
+
+Hyper reads and writes HTTP on a separate Tokio event loop. A worker
+admits up to 64 active requests from the common FIFO. A slow upload does
+not occupy a Wasm execution slot. The server allows up to 64 simultaneous
+body readers, reduced to the queue capacity when that value is smaller.
+It applies a 30-second header read timeout and a 30-second idle timeout
+between body frames. Configure `--queue-capacity` and `--max-body-bytes`
+to bound pending work and individual buffers.
+
+Each worker runs one Wasm call at a time. A request retains its own host
+input, fuel balance and deadline across calls. The host assigns a request
+ID and calls the guest with that ID and an operation from this table.
+
+| Operation | Meaning | Valid return |
+| --- | --- | --- |
+| 0 | Start an owned handler future | 0 with one response, or 1–60000 without one |
+| 1 | Resume the same future | Same as start |
+| 2 | Drop the suspended future | 0 without a response |
+
+A positive result requests a delay in milliseconds before the next poll.
+The executor can resume earlier on a socket notification. The existing
+`wasmd_http_v1` imports see only the current request during each turn.
+Nonblocking WASI stream reads and writes register the current task on
+`WouldBlock` when the descriptor grants polling rights. Guests can also use
+`wasmd_http_v2.wait_io(fd, write) -> i32` with 0 for read and 1 for write.
+A zero result accepts the registration. Retry the operation after waking.
+Keep one waiter per direction per socket. The [Rust SDK](../bindings/rust/wasmd-http/)
+also schedules fallback turns at 1–16 ms intervals to drive Tokio timers
+and background tasks while a request is pending.
+
+The execution deadline starts at the first turn and covers initialization,
+suspension and execution. A deadline or dropped HTTP response receiver while
+suspended asks the guest to drop only that future. Cleanup uses the remaining
+fuel and at most 250 ms, capped by the configured request timeout. A trap,
+invalid poll result, exhausted fuel or interruption during an active turn
+invalidates the entire instance. Suspended peers fail without replay and
+the next request starts a new instance. External writes may already have
+committed. A CPU loop or blocking import, including synchronous connects,
+can occupy a worker until it returns or hits its deadline. Use cooperative
+handlers and avoid holding shared mutable state across awaits.
+
+`--lifecycle-metrics on` records the worker, request ID, queue time and
+execution time in microseconds. Async guest errors include execution
+context even when metrics are disabled. IDs are local to a worker.
+
 ### Serve configuration
 
 | Option | Default | Contract |
 |---|---:|---|
-| `--lifecycle fresh\|pool\|snapshot\|persistent` | fresh | Persistent mode requires a Core HTTP reactor |
-| `--workers N` | 1 | 1–256 concurrent request workers, not guest cooperative tasks |
-| `--queue-capacity N` | 16 | 1–65,536 pending application requests; excess returns 503 `WASMD_SERVE_BUSY` |
+| `--lifecycle fresh\|pool\|snapshot\|persistent` | fresh, persistent for async | Persistent mode requires a Core HTTP reactor |
+| `--workers N` | on demand, 1 for async | 1–256 interpreter workers |
+| `--queue-capacity N` | unlimited | 1–65,536 pending application requests; excess returns 503 `WASMD_SERVE_BUSY` |
 | `--pool-max-instances N` | 128 | Outstanding **Core** reservations across all requests/nested Components |
 | `--pool-max-bytes N` | 1 GiB | Aggregate defined memory/table **growth ceilings**, not initial size |
 | `--pool-idle-memory-bytes N` | 64 MiB | Separate scrubbed memory allocation capacity |
@@ -555,13 +609,15 @@ table, operand, GC tracking and GC payload budgets.
 
 Admission failure returns HTTP 503 `WASMD_SERVE_CAPACITY`. A Store-local sticky rejection flag
 classifies Core errors even when wrapped by the Component linker, without racing shared counters.
-Initialization and handler traps preserve existing error codes. The cancellation timer now begins
-**before instantiation/start** and is joined on every success/error path. It is a cooperative guest
-deadline, not a hard deadline for header/body reads, queue wait, filesystem calls or response writes.
-There is no forced termination of a blocking native host callback.
+Initialization and handler traps preserve existing error codes. One shared watchdog
+tracks running calls, including instantiation and start. Before reusing a Store, the
+worker disarms its deadline and waits for any racing cancellation to complete.
+The guest deadline excludes HTTP I/O and queue wait. A blocking native host
+callback must return before the guest can observe cancellation.
 
-`wasmd.serve.lifecycle` reports status, handled-request microseconds, live/peak admission, idle
-memory, allocation hit/miss/failure counts and snapshot capture/hit/fallback/entry/payload counts.
+`wasmd.serve.lifecycle` reports status and handled-request microseconds.
+The legacy HTTP path also includes live/peak admission, idle memory, allocation
+hit/miss/failure counts and snapshot capture/hit/fallback/entry/payload counts.
 Pool and snapshot counters are process-wide. The `reactor` object reports the
 zero-based `worker` index and its cumulative `starts`, `reused` and `discarded`
 counts. Concurrent logs can arrive out of order.
@@ -589,7 +645,8 @@ They exclude compiled code/metadata, imported host resources, filesystem data, I
 allocator overhead and transport threads. Images consume capture scratch space and shared backing;
 logical reservations are not RSS. They are not a security claim of a total process memory cap.
 
-The existing `tiny_http` transport has its own pre-parsed request queue and connection threads;
+Services without `wasmd_http_poll` use the existing `tiny_http` transport,
+which has its own pre-parsed request queue and connection threads.
 `--workers`/`--queue-capacity` bound the application stage, not TCP ingress. Production ingress
 still needs connection/header/read/write limits at a front proxy. M20.5 vendors locked tiny_http
 0.12.0 with a minimal worker-admission fix: queued connections now reserve reported waiters,
