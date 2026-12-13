@@ -3,7 +3,7 @@ use crate::{CliError, parse_positive_u32, parse_positive_u64, parse_positive_usi
 use std::{
     ffi::{OsStr, OsString},
     io::{self, BufRead, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 use wasmd::RuntimeConfig;
@@ -26,6 +26,8 @@ Run a command to completion or serve a WASI HTTP handler automatically.
       --async                    Enable async execution (automatic for wasmd_net_v1)
       --invoke NAME              Run a specific export instead of auto-detection
       --arg TYPE:VALUE           Pass a typed argument to an export
+      --cpus COUNT               Process CPU quota in cores, e.g. 1.5 (default: unlimited)
+  -m, --memory SIZE              Process memory limit, e.g. 512m (default: unlimited)
       --fuel N                   Instruction budget per command or HTTP request
       --timeout-ms N             Execution deadline per command or HTTP request
       --max-memory-pages N       Maximum pages per linear memory
@@ -61,8 +63,8 @@ Command diagnostics:
 HTTP tuning:
   --max-body-bytes N         Maximum HTTP request/response body
   --max-header-bytes N       Maximum aggregate HTTP header bytes
-  --workers N                Concurrent request workers, 1..256 (default: 1)
-  --queue-capacity N         Pending request capacity (default: 16, full: 503)
+  --workers N                Cap HTTP workers at 1..256 (default: grow on demand)
+  --queue-capacity N         Cap queued requests at 1..65536 (default: unlimited, full: 503)
   --lifecycle MODE           fresh (default), pool, snapshot, or persistent
                              persistent retains one wasmd_http_handle guest per worker
   --pool-max-instances N     Live Core reservations, including Component internals (128)
@@ -154,8 +156,8 @@ pub(crate) struct Options {
     pub(crate) publish: Option<(String, u16)>,
     // Only mode-specific flags reach the command and server parsers.
     pub(crate) extra: Vec<OsString>,
+    limits: crate::limits::Limits,
     runtime: RuntimeConfig,
-    memory_pages: Option<u32>,
     call_depth: Option<u32>,
     help: Option<String>,
 }
@@ -238,6 +240,10 @@ impl Options {
                 .push(crate::environment_entry(flag, &value)?),
             "--invoke" => self.invoke = Some(value.into_owned()),
             "--wasi-arg" => self.arguments.push(value.into_owned()),
+            "--cpus" => self.limits.cpu_millis = Some(crate::limits::parse_cpus(&value)?),
+            "-m" | "--memory" | "--mem-limit" => {
+                self.limits.memory_bytes = Some(crate::limits::parse_memory(&value)?);
+            }
             "--fuel" => {
                 self.fuel = Some(
                     value
@@ -247,7 +253,7 @@ impl Options {
             }
             "--timeout-ms" => self.timeout_ms = Some(parse_positive_u64("timeout-ms", &value)?),
             "--max-memory-pages" => {
-                self.memory_pages = Some(parse_positive_u32("max-memory-pages", &value)?);
+                self.runtime.max_memory_pages = parse_positive_u32("max-memory-pages", &value)?;
             }
             "--max-call-depth" => {
                 self.call_depth = Some(parse_positive_u32("max-call-depth", &value)?);
@@ -269,9 +275,6 @@ impl Options {
     // Preserve the different defaults for a one-shot command and a long-lived service.
     pub(crate) fn runtime(&self, http: bool) -> RuntimeConfig {
         let mut config = self.runtime;
-        config.max_memory_pages =
-            self.memory_pages
-                .unwrap_or(if http { 4096 } else { config.max_memory_pages });
         config.max_call_depth =
             self.call_depth
                 .unwrap_or(if http { 4096 } else { config.max_call_depth });
@@ -288,13 +291,23 @@ pub(crate) fn run(arguments: &[OsString], child: bool) -> Result<String, CliErro
         return Err(CliError::usage("missing --detach"));
     }
     if options.detach && !child {
-        return detach(arguments);
+        return detach(arguments, None, |id| {
+            crate::autostart::remember_run(&options.module, arguments, id)
+        });
     }
+    // Apply the quota in the guest process, never in a launcher or supervisor.
+    options.limits.apply()?;
     let detected = detect_http(&options);
     if options.publish.is_some() || detected.is_some() {
         crate::server::run_service(options, detected)
     } else if options.detach {
         Err(CliError::usage("--detach requires an HTTP service"))
+    } else if crate::deployment::is_child()
+        && std::env::var_os(crate::deployment::RESTORING).is_some()
+    {
+        Err(CliError::input(
+            "expected an HTTP service during boot restore",
+        ))
     } else {
         crate::run_command(options)
     }
@@ -304,8 +317,18 @@ fn startup_error(error: &io::Error) -> CliError {
     CliError::input(format!("cannot start background service: {error}"))
 }
 
-fn detach(arguments: &[OsString]) -> Result<String, CliError> {
+pub(crate) fn detach(
+    arguments: &[OsString],
+    directory: Option<&Path>,
+    ready: impl FnOnce(&str) -> Result<(), CliError>,
+) -> Result<String, CliError> {
     let mut command = Command::new(std::env::current_exe().map_err(|e| startup_error(&e))?);
+    if let Some(directory) = directory {
+        command.current_dir(directory).env(
+            "WASMD_CONFIG",
+            std::path::absolute(crate::config_dir()?).map_err(|e| startup_error(&e))?,
+        );
+    }
     command
         .args(["--json", "__serve"])
         .args(arguments)
@@ -330,6 +353,8 @@ fn detach(arguments: &[OsString]) -> Result<String, CliError> {
     let id = reply["id"]
         .as_str()
         .ok_or_else(|| CliError::input("missing instance ID"))?;
+    // The child exits on EOF if we cannot commit its startup record.
+    ready(id)?;
     child
         .stdin
         .take()
@@ -383,6 +408,31 @@ pub(crate) fn has_http_handler(component: &wasmd::Component) -> bool {
 mod tests {
     use super::{Options, detect_http};
     use std::ffi::OsString;
+
+    #[test]
+    fn process_quotas_are_optional_and_independent_of_guest_memory() {
+        let options = Options::parse(&[OsString::from("web.wasm")]).unwrap();
+        assert_eq!(options.limits.cpu_millis, None);
+        assert_eq!(options.limits.memory_bytes, None);
+        assert_eq!(
+            options.runtime(true).max_memory_pages,
+            wasmd::RuntimeConfig::default().max_memory_pages
+        );
+        let args = [
+            "web.wasm",
+            "--cpus",
+            "0.75",
+            "--memory",
+            "1g",
+            "--max-memory-pages",
+            "42",
+        ]
+        .map(OsString::from);
+        let options = Options::parse(&args).unwrap();
+        assert_eq!(options.limits.cpu_millis, Some(750));
+        assert_eq!(options.limits.memory_bytes, Some(1 << 30));
+        assert_eq!(options.runtime(true).max_memory_pages, 42);
+    }
 
     #[test]
     fn detects_http_components_without_publish_flag() {

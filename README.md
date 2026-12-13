@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.2.3**. If the latest release is older, or you use
+This guide covers **0.2.4**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -31,10 +31,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.2.3 after publication, pass its tag to the installer.
+To pin v0.2.4 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.2.3/install.sh | bash -s -- v0.2.3
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.2.4/install.sh | bash -s -- v0.2.4
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -151,6 +151,29 @@ or `wasmd rm -f TARGET...` to stop and remove them. Both commands preserve
 volumes and accept instance IDs, unique ID prefixes, unique names, or
 `project/service` names.
 
+## Start services at boot
+
+Run `wasmd autostart enable` **before** starting the services you want restored.
+Use the same account and `WASMD_CONFIG` for all commands.
+
+```sh
+wasmd autostart enable
+wasmd run -d -p 127.0.0.1:8081:8080 examples/server.wasm
+wasmd compose -f examples/compose/wasmd.yaml up -d
+wasmd autostart status
+```
+
+At boot, systemd on Linux or Task Scheduler on Windows runs
+`wasmd autostart restore`. You can run it manually to retry missing services.
+It skips live instances. Only detached HTTP services join the list.
+`wasmd stop`, `wasmd rm` and `wasmd compose down` remove their targets.
+`wasmd autostart disable` clears the list and removes the boot hook while
+leaving current services running.
+
+Standalone arguments, including literal `-e` values, are saved locally.
+Use a protected Compose `env_file` for credentials. See the
+[boot setup guide](docs/autostart.md) for account requirements and examples.
+
 ## Deploying with wasmd.yaml
 
 `wasmd compose up` reads `wasmd.yaml` in the current directory, starts
@@ -183,6 +206,26 @@ wasmd volume inspect echo-demo_history
 - **Volumes** keep data across project restarts. Use `wasmd compose down --remove` for unused volumes the project created and owns. To preview cleanup across projects, run `wasmd volume prune --dry-run`.
 - **Networks** let WASI HTTP services reach peers by name or alias on shared networks.
 - **Outbound access** uses per-service [`allow_tcp`, `allow_tls`, `allow_dns` and `tls_ca`](docs/compose.md#outbound-network-permissions) settings.
+
+### Optional service limits
+
+By default Wasmd imposes no service CPU quota, process memory limit, HTTP
+worker count or pending request limit. To limit a service to two CPUs and
+512 MiB, add just the resources you want to manage under the service.
+
+```yaml
+services:
+  web:
+    source: ./web.wasm
+    ports: ["127.0.0.1:8080:8080"]
+    cpus: 2
+    mem_limit: 512m
+```
+
+The equivalent CLI options are `wasmd run --cpus 2 --memory 512m -p 127.0.0.1:8080:8080 web.wasm`.
+HTTP workers grow on demand. Use the advanced `workers` and `queue_capacity`
+settings to cap concurrency and waiting requests independently. See
+[service limits](docs/compose.md#service-limits) for platform requirements.
 
 See the [Compose guide](docs/compose.md) for a complete manifest, service
 discovery, port mappings and log streaming. For systemd supervision, readiness

@@ -54,9 +54,9 @@ curl -fi -w '\n%{time_total} seconds\n' "$base/ping"
 curl -fi -w '\n%{time_total} seconds\n' "$base/ping"
 ```
 
-For multiple workers, issue concurrent pings and check for one distinct
-`x-mongodb-client` value per worker before measuring steady-state latency.
-One successful ping only warms the worker that handled it.
+One successful ping only warms the worker that handled it. To warm a fixed
+pool, set `workers` explicitly, issue concurrent pings and check for one
+distinct `x-mongodb-client` value per worker before measuring steady-state latency.
 
 ## Exercise the API
 
@@ -96,11 +96,13 @@ update expressions. Database failures produce a generic HTTP 503.
 
 Each persistent worker runs one handler at a time on its own current-thread
 Tokio runtime. It creates a `mongodb::Client` lazily and retains its pool
-across requests. Increasing `workers` allows concurrent handlers and creates
-independent pools. By default this example sets `maxPoolSize=1` per server
-and worker. The driver may open additional monitoring sockets.
+across requests. By default Wasmd adds workers on demand and retires extra
+workers after 30 seconds idle. Concurrent workers create independent client
+pools. The example sets `maxPoolSize=1` per server and worker. The driver
+may open additional monitoring sockets. Set [`workers` and `queue_capacity`](../../docs/compose.md#service-limits)
+to bound the number of pools and waiting requests.
 
-With one worker, `x-wasmd-instance` stays constant and `x-wasmd-requests`
+With `workers: 1`, `x-wasmd-instance` stays constant and `x-wasmd-requests`
 increments. Successful database requests include `x-mongodb-client`, which
 stays constant for a retained driver client. These headers identify guest
 objects. Use the [benchmark](../../docs/mongodb-http-benchmark.md) to check

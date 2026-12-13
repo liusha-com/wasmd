@@ -69,6 +69,10 @@ pub(super) struct Service {
     #[serde(skip_serializing_if = "Option::is_none")]
     lifecycle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    cpus: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mem_limit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     workers: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     queue_capacity: Option<String>,
@@ -361,8 +365,25 @@ pub(super) fn config(path: &Path, names_only: bool, json: bool) -> Result<String
     yaml_serde::to_string(&manifest).map_err(|err| CliError::input(err.to_string()))
 }
 
-pub(super) fn commands(path: &Path) -> Result<Vec<ServiceSpec>, CliError> {
+pub(super) fn commands(
+    path: &Path,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<Vec<ServiceSpec>, CliError> {
     let mut project = Project::load(path)?;
+    if let Some(selected) = selected {
+        let services = &mut project.manifest.services;
+        services.retain(|name, _| selected.contains(name));
+        if services.is_empty() || services.len() != selected.len() {
+            return Err(CliError::input(
+                "autostart service missing from the manifest",
+            ));
+        }
+        // Keep ordering between restored handlers without replaying completed jobs
+        // or starting a dependency that the operator explicitly stopped.
+        for service in services.values_mut() {
+            service.depends_on.retain(|name| selected.contains(name));
+        }
+    }
     let base = path.parent().expect("validated project directory");
     let dir = std::path::absolute(processes::project_dir(path).map_err(CliError::input)?)
         .map_err(|err| CliError::input(err.to_string()))?;
@@ -428,6 +449,8 @@ impl Service {
             .chain(&mut self.allow_dns)
             .chain(&mut self.tls_ca)
             .chain(&mut self.lifecycle)
+            .chain(&mut self.cpus)
+            .chain(&mut self.mem_limit)
             .chain(&mut self.workers)
             .chain(&mut self.queue_capacity)
             .chain(&mut self.depends_on)
@@ -436,6 +459,12 @@ impl Service {
         }
         if let Some(value) = &self.lifecycle {
             crate::server::Lifecycle::parse(value)?;
+        }
+        if let Some(value) = &self.cpus {
+            crate::limits::parse_cpus(value)?;
+        }
+        if let Some(value) = &self.mem_limit {
+            crate::limits::parse_memory(value)?;
         }
         if let Some(value) = &self.workers {
             crate::server::parse_workers(value)?;
@@ -542,6 +571,8 @@ impl Service {
         for (flag, value) in [
             ("--tls-ca", &self.tls_ca),
             ("--lifecycle", &self.lifecycle),
+            ("--cpus", &self.cpus),
+            ("--memory", &self.mem_limit),
             ("--workers", &self.workers),
             ("--queue-capacity", &self.queue_capacity),
             ("--fuel", &self.fuel),
@@ -618,6 +649,8 @@ mod tests {
             r#"services:
   worker:
     source: "${WASMD_TEST_FILE}"
+    cpus: "${WASMD_TEST_CPU:-0.75}"
+    mem_limit: 1GiB
     fuel: 900
     timeout_ms: "${WASMD_TEST_TIMEOUT_MS:-750}"
     env_file: [first.env, second.env]
@@ -627,7 +660,7 @@ mod tests {
 "#,
         )
         .unwrap();
-        let mut services = commands(&path).unwrap();
+        let mut services = commands(&path, None).unwrap();
         let ServiceSpec {
             instance,
             command: cmd,
@@ -636,6 +669,14 @@ mod tests {
         assert_eq!(instance.name, "worker");
         assert_eq!(cmd.get_current_dir(), Some(dir));
         let args: Vec<_> = cmd.get_args().collect();
+        for (flag, value) in [("--cpus", "0.75"), ("--memory", "1GiB")] {
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == [OsStr::new(flag), OsStr::new(value)])
+            );
+        }
+        assert!(!args.contains(&OsStr::new("--workers")));
+        assert!(!args.contains(&OsStr::new("--queue-capacity")));
         assert!(
             args.windows(2)
                 .any(|pair| pair == [OsStr::new("--fuel"), OsStr::new("900")])

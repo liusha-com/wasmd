@@ -1,5 +1,6 @@
 //! HTTP host for WASI command services.
 
+mod dispatch;
 mod reactor;
 
 use std::{
@@ -7,7 +8,7 @@ use std::{
     fs,
     io::{BufReader, Read as _},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -40,8 +41,8 @@ struct ServeOptions {
     allowed_http_authorities: Vec<String>,
     lifecycle: Lifecycle,
     allocator: Option<InstanceAllocator>,
-    workers: usize,
-    queue_capacity: usize,
+    workers: Option<usize>,
+    queue_capacity: Option<usize>,
     lifecycle_metrics: bool,
 }
 
@@ -138,21 +139,30 @@ struct RequestTimer {
 }
 
 impl RequestTimer {
-    fn start(store: &Store, timeout_ms: u64) -> Self {
+    fn start(store: &Store, timeout_ms: u64) -> Result<Self, CliError> {
         let cancellation = store.cancellation_handle();
         let (completed, receiver) = mpsc::channel();
-        let timer = std::thread::spawn(move || {
-            if receiver
-                .recv_timeout(Duration::from_millis(timeout_ms))
-                .is_err()
-            {
-                cancellation.cancel();
-            }
-        });
-        Self {
+        let timer = std::thread::Builder::new()
+            .spawn(move || {
+                if receiver
+                    .recv_timeout(Duration::from_millis(timeout_ms))
+                    .is_err()
+                {
+                    cancellation.cancel();
+                }
+            })
+            .map_err(|e| {
+                CliError::new(
+                    "WASMD_SERVE_CAPACITY",
+                    "serve",
+                    format!("cannot start request timer: {e}"),
+                    EXIT_TRAP,
+                )
+            })?;
+        Ok(Self {
             completed,
             timer: Some(timer),
-        }
+        })
     }
 }
 
@@ -379,58 +389,10 @@ pub(crate) fn run_service(
             .1
             .display()
     );
-    serve_requests(&engine, &artifact, &options, &server, private);
+    dispatch::serve_requests(&engine, &artifact, &options, &server, private);
     // Close the listener before the instance lease is released.
     drop(server);
     Ok(json!({"ok":true,"command":"run"}).to_string())
-}
-
-fn serve_requests(
-    engine: &Engine,
-    artifact: &ServiceArtifact,
-    options: &ServeOptions,
-    server: &Server,
-    private: Option<Arc<Server>>,
-) {
-    let (sender, receiver) = mpsc::sync_channel::<tiny_http::Request>(options.queue_capacity);
-    let receiver = Mutex::new(receiver);
-    std::thread::scope(|scope| {
-        let receiver = &receiver;
-        for id in 0..options.workers {
-            scope.spawn(move || {
-                let mut worker = reactor::Worker::new(id);
-                loop {
-                    let request = receiver
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .recv();
-                    let Ok(request) = request else { break };
-                    respond_request(engine, artifact, options, &mut worker, request);
-                }
-            });
-        }
-        if let Some(private) = private {
-            let tx = sender.clone();
-            scope.spawn(move || enqueue_requests(&private, &tx));
-        }
-        enqueue_requests(server, &sender);
-        drop(sender);
-    });
-}
-
-fn enqueue_requests(server: &Server, sender: &mpsc::SyncSender<tiny_http::Request>) {
-    for request in server.incoming_requests() {
-        match sender.try_send(request) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(request) | mpsc::TrySendError::Disconnected(request)) => {
-                let _ = request.respond(Response::from_string(
-                        r#"{"error":{"code":"WASMD_SERVE_BUSY","message":"request queue is full"}}"#,
-                    ).with_status_code(StatusCode(503)).with_header(
-                        Header::from_bytes("content-type", "application/json").expect("static header"),
-                    ));
-            }
-        }
-    }
 }
 
 fn respond_request(
@@ -451,7 +413,6 @@ fn respond_request(
             outgoing.add_header(header);
         }
     }
-    let _ = request.respond(outgoing);
     if options.lifecycle_metrics {
         let pool = options
             .allocator
@@ -473,6 +434,7 @@ fn respond_request(
                 "snapshots":{"hits":snapshots.hits,"captures":snapshots.captures,"fallbacks":snapshots.fallbacks,"entries":snapshots.entries,"bytes":snapshots.bytes}})
         );
     }
+    let _ = request.respond(outgoing);
 }
 
 struct GuestResponseData {
@@ -607,7 +569,7 @@ fn handle_component_request(
     }
     let mut store = options.new_store(engine);
     store.set_fuel(options.fuel);
-    let timer = RequestTimer::start(&store, options.timeout_ms);
+    let timer = RequestTimer::start(&store, options.timeout_ms)?;
     let run = |store: &mut Store| {
         let instance = engine
             .instantiate_component(component, &linker, store)
@@ -711,7 +673,7 @@ fn handle_request_in_exchange(
     }
     let mut store = options.new_store(engine);
     store.set_fuel(options.fuel);
-    let timer = RequestTimer::start(&store, options.timeout_ms);
+    let timer = RequestTimer::start(&store, options.timeout_ms)?;
     let run = |store: &mut Store| {
         let instance = engine
             .instantiate(module, &linker, store)
@@ -851,8 +813,8 @@ fn parse_options(run: crate::launch::Options) -> Result<ServeOptions, CliError> 
         allowed_http_authorities: Vec::new(),
         lifecycle: Lifecycle::Fresh,
         allocator: None,
-        workers: 1,
-        queue_capacity: 16,
+        workers: None,
+        queue_capacity: None,
         lifecycle_metrics: false,
     };
     apply_http_options(&mut options, &run.extra)?;
@@ -885,8 +847,8 @@ fn apply_http_options(
             .to_string_lossy();
         match option.as_ref() {
             "--lifecycle" => options.lifecycle = Lifecycle::parse(&value)?,
-            "--workers" => options.workers = parse_workers(&value)?,
-            "--queue-capacity" => options.queue_capacity = parse_queue_capacity(&value)?,
+            "--workers" => options.workers = Some(parse_workers(&value)?),
+            "--queue-capacity" => options.queue_capacity = Some(parse_queue_capacity(&value)?),
             "--lifecycle-metrics" => {
                 options.lifecycle_metrics = match value.as_ref() {
                     "on" => true,

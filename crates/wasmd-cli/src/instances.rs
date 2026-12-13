@@ -49,7 +49,7 @@ impl Instance {
     }
 }
 
-// Never persist guest arguments, credentials, environment or absolute paths.
+// Instance records never include guest arguments, credentials, environment or absolute paths.
 fn module_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -116,7 +116,7 @@ pub(crate) fn register(
     Ok((lease, instance.id))
 }
 
-fn standalone(path: &Path) -> io::Result<Instance> {
+pub(crate) fn standalone(path: &Path) -> io::Result<Instance> {
     let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
     let mut instance: Instance = serde_json::from_reader(&file)?;
     if path.file_stem().and_then(|s| s.to_str()) != Some(&instance.id) {
@@ -446,13 +446,22 @@ pub(crate) fn manage(command: &str, args: &[OsString], json: bool) -> Result<Str
             ids.push(item.id.as_str());
         }
     }
+    // Serialize with restore, but still allow shutdown if the list is unreadable.
+    let mut registry = crate::autostart::Registry::active();
     for (item, origin) in selected {
         match origin {
             Origin::Standalone(path) => manage_standalone(path, &item.id, action),
             Origin::Project(dir) => deployment::processes::manage(dir, &item.id, action),
         }
         .map_err(|e| CliError::input(format!("{}: {e}", item.id)))?;
+        if let Ok(Some(registry)) = &mut registry {
+            match origin {
+                Origin::Standalone(_) => registry.forget_run(&item.id)?,
+                Origin::Project(dir) => registry.forget_project(dir, Some(&item.name))?,
+            }
+        }
     }
+    registry?;
     Ok(if json {
         serde_json::json!({"command": command, "instances": ids}).to_string()
     } else {

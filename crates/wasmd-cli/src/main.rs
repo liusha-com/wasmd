@@ -2,10 +2,12 @@
 
 #![forbid(unsafe_code)]
 
+mod autostart;
 mod deployment;
 mod diagnostics;
 mod instances;
 mod launch;
+mod limits;
 mod metrics;
 mod server;
 mod upgrade;
@@ -46,6 +48,10 @@ pub(crate) fn cli_decoder_config() -> DecoderConfig {
 }
 
 pub(crate) fn config_dir() -> Result<PathBuf, CliError> {
+    #[cfg(windows)]
+    if let Some(config) = autostart::BOOT_CONFIG.get() {
+        return Ok(config.clone());
+    }
     if let Some(path) = std::env::var_os("WASMD_CONFIG").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(path));
     }
@@ -211,7 +217,10 @@ fn cli_arguments(mut input: impl Iterator<Item = OsString>) -> (Vec<OsString>, b
                 && !instance_flag
                 && !volume_flag
                 && !launch::is_flag(&text)
-                && !matches!(text.as_ref(), "--async" | "-d" | "--detach" | "--remove");
+                && !matches!(
+                    text.as_ref(),
+                    "--async" | "-d" | "--detach" | "--remove" | "--external"
+                );
             output.push(argument);
             if takes_value {
                 output.extend(input.next());
@@ -250,6 +259,7 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
         "ps" => instances::command(&arguments, json_output),
         "stop" | "rm" => instances::manage(&command, &arguments, json_output),
         "compose" => deployment::compose(&arguments, json_output),
+        "autostart" => autostart::command(&arguments, json_output),
         "__supervise" => deployment::supervise(&arguments),
         "volume" => volumes::command(&arguments),
         "upgrade" => upgrade::command(&arguments),
@@ -2021,6 +2031,7 @@ fn usage() -> String {
         "  wasmd ps [-a|--all] [-q|--quiet] [--json] (all projects and standalone runs)\n",
         "  wasmd stop [-t|--timeout SECONDS] TARGET [TARGET...]\n",
         "  wasmd rm [-f|--force] TARGET [TARGET...]\n",
+        "  wasmd autostart enable [--external] | status | restore | disable [--json]\n",
         "  wasmd compose [-f FILE] [up [-d] | down [--remove] | ps [-a|--all] [-q|--quiet] [--json] | logs [-f] [SERVICE...] | config] (default: wasmd.yaml)\n",
         "  wasmd volume create <NAME> | inspect <NAME> | ls | rm NAME [NAME...]\n",
         "  wasmd volume prune [--dry-run] [-a|--all] [-f|--force]\n",

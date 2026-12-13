@@ -149,6 +149,28 @@ const REACTOR: &str = r#"(module
         end))"#;
 
 #[test]
+fn default_dispatch_starts_another_worker_while_one_is_reading_a_body() {
+    use std::{io::Write as _, net::TcpStream};
+
+    let service = Service::start(REACTOR, &["--lifecycle", "persistent"]);
+    let addr = service.url.strip_prefix("http://").unwrap();
+    let mut slow = TcpStream::connect(addr).unwrap();
+    slow.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    slow.write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").unwrap();
+    // tiny_http sends 100 only when a worker actually starts reading the body.
+    let mut reader = BufReader::new(&slow);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.contains(" 100 "), "{line}");
+    let response = client().post(&service.url).body("fast").send().unwrap();
+    assert_eq!(response.text().unwrap(), ")fast");
+    assert_eq!(service.metrics()["reactor"]["worker"], 1);
+    slow.write_all(b"a").unwrap();
+    assert_eq!(service.metrics()["reactor"]["worker"], 0);
+}
+
+#[test]
 fn only_persistent_reactors_retain_guest_state_across_requests() {
     let client = client();
     for policy in ["fresh", "pool", "snapshot", "persistent"] {

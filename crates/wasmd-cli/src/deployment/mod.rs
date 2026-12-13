@@ -13,6 +13,7 @@ use crate::CliError;
 use std::{ffi::OsString, path::PathBuf};
 
 pub(crate) const DIRECTORY: &str = "_WASMD_COMPOSE_DIRECTORY";
+pub(crate) const RESTORING: &str = "_WASMD_COMPOSE_RESTORE";
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -74,12 +75,12 @@ fn up(arguments: &[OsString], json_output: bool) -> Result<String, CliError> {
     let options = Options::parse(arguments, Mode::Up)?;
     let path = options.manifest()?;
     if options.detach {
-        processes::detach(&path).map_err(CliError::input)?;
+        processes::detach(&path, None).map_err(CliError::input)?;
     } else {
         let manifest = path.clone();
         processes::up(
             &path,
-            move || manifest::commands(&manifest).map_err(|err| err.message),
+            move || manifest::commands(&manifest, None).map_err(|err| err.message),
             json_output,
         )
         .map_err(CliError::input)?;
@@ -89,9 +90,13 @@ fn up(arguments: &[OsString], json_output: bool) -> Result<String, CliError> {
 
 pub(crate) fn supervise(arguments: &[OsString]) -> Result<String, CliError> {
     let path = Options::parse(arguments, Mode::FileOnly)?.manifest()?;
+    let services = std::env::var_os(RESTORING)
+        .map(|value| serde_json::from_str(&value.to_string_lossy()))
+        .transpose()
+        .map_err(|_| CliError::input("invalid boot service list"))?;
     let manifest = path.clone();
     processes::supervise(&path, move || {
-        manifest::commands(&manifest).map_err(|err| err.message)
+        manifest::commands(&manifest, services.as_ref()).map_err(|err| err.message)
     })
     .map_err(CliError::input)?;
     Ok(String::new())
@@ -99,7 +104,13 @@ pub(crate) fn supervise(arguments: &[OsString]) -> Result<String, CliError> {
 
 fn down(arguments: &[OsString]) -> Result<String, CliError> {
     let options = Options::parse(arguments, Mode::Down)?;
+    // A broken boot record must not prevent an operator from stopping a project.
+    let registry = crate::autostart::Registry::active();
     let cleanup = processes::down(&options.file, options.remove).map_err(CliError::input)?;
+    if let Some(mut registry) = registry? {
+        let dir = processes::project_dir(&options.file).map_err(CliError::input)?;
+        registry.forget_project(&dir, None)?;
+    }
     let mut result = serde_json::json!({"command": "down", "file": options.file});
     if options.remove {
         result["removed_volumes"] = serde_json::json!(cleanup.removed);

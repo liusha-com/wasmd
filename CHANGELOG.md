@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.4
+
+### Added
+
+- Added `wasmd autostart` to restore detached HTTP services and Compose
+  projects at boot on Linux and Windows. Explicitly stopped services stay
+  stopped. External boot managers can invoke `wasmd autostart restore`.
+- Added optional per-service CPU and memory limits through Compose
+  `cpus` and `mem_limit` or `wasmd run --cpus` and `--memory`.
+
+### Changed
+
+- HTTP workers now grow on demand and retire after idle periods, keeping
+  one worker warm. The default queue has no length limit. Set `workers`
+  and `queue_capacity` independently or use `1` and `16` for the previous
+  defaults.
+- HTTP services now use the runtime's standard linear memory limit unless
+  `--max-memory-pages` is set.
+
 ## 0.2.3
 
 ### Security

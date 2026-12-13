@@ -1,0 +1,226 @@
+//! Restore detached HTTP services using an isolated registry and no system startup hooks.
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+
+struct Fixture(tempfile::TempDir);
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("boot")).unwrap();
+        fs::write(
+            dir.path().join("web.wasm"),
+            include_bytes!("../../../examples/compose/echo.wasm"),
+        )
+        .unwrap();
+        Self(dir)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wasmd"));
+        command
+            .current_dir(self.0.path())
+            .env("WASMD_CONFIG", self.0.path().join("home"))
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        success(&mut self.command(args))
+    }
+
+    fn status(&self) -> Value {
+        let text = self.run(&["--json", "autostart", "status"]);
+        assert!(!text.contains("private-env") && !text.contains("private-arg"));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn simulate_reboot(&self, shutdown: &[&str]) {
+        // Preserve the registry while shutting down only this fixture's processes.
+        let registry = self.0.path().join("home/autostart");
+        let saved = self.0.path().join("saved");
+        fs::rename(&registry, &saved).unwrap();
+        self.run(shutdown);
+        assert!(self.run(&["ps", "-q"]).is_empty());
+        if registry.exists() {
+            fs::rename(&registry, self.0.path().join("unused")).unwrap();
+        }
+        fs::rename(saved, registry).unwrap();
+    }
+
+    fn restore(&self, started: u32, running: u32) {
+        let mut command = self.command(&["--json", "autostart", "restore"]);
+        // A scheduled task does not inherit the user's interactive environment.
+        #[cfg(windows)]
+        command
+            .env_remove("WASMD_CONFIG")
+            .arg("--config")
+            .arg(self.0.path().join("home"));
+        let text = success(command.current_dir(self.0.path().join("boot")));
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["started"], started, "{report}");
+        assert_eq!(report["running"], running, "{report}");
+        assert_eq!(report["failed"], 0, "{report}");
+    }
+}
+
+fn success(command: &mut Command) -> String {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if self.0.path().join("wasmd.yaml").exists() {
+            let _ = self.command(&["compose", "down"]).output();
+        }
+        if let Ok(output) = self.command(&["ps", "-q"]).output() {
+            for id in String::from_utf8_lossy(&output.stdout).lines() {
+                let _ = self.command(&["rm", "-f", id]).output();
+            }
+        }
+    }
+}
+
+#[test]
+fn restore_reuses_the_launch_directory_and_stop_forgets_the_new_instance() {
+    let fixture = Fixture::new();
+    fixture.run(&["autostart", "enable", "--external"]);
+    let original = fixture.run(&[
+        "run",
+        "-d",
+        "-p",
+        "127.0.0.1:0:8080",
+        "-e",
+        "TOKEN=private-env",
+        "./web.wasm",
+        "--",
+        "private-arg",
+    ]);
+    let status = fixture.status();
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["external"], true);
+    assert_eq!(status["entries"].as_array().unwrap().len(), 1);
+    let text = fixture.run(&["autostart", "status"]);
+    assert!(!text.contains("private-env") && !text.contains("private-arg"));
+    fixture.simulate_reboot(&["stop", &original]);
+    fixture.restore(1, 0);
+    let restored = fixture.run(&["ps", "-q"]);
+    assert_ne!(restored, original);
+    fixture.restore(0, 1);
+    assert_eq!(fixture.run(&["ps", "-q"]), restored);
+    fixture.run(&["stop", &restored]);
+    assert_eq!(fixture.status()["entries"], json!([]));
+    fixture.restore(0, 0);
+}
+
+#[test]
+fn compose_restores_only_remaining_services_and_down_forgets_the_project() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.path().join("job.wasm"),
+        include_bytes!("../../../examples/hello.wasm"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.path().join("wasmd.yaml"),
+        r"name: demo
+services:
+  api: {source: ./web.wasm, expose: [8080]}
+  worker: {source: ./web.wasm, expose: [8081], depends_on: [api, job]}
+  job: {source: ./job.wasm}
+",
+    )
+    .unwrap();
+    fixture.run(&["autostart", "enable", "--external"]);
+    fixture.run(&["compose", "up", "-d"]);
+    fixture.run(&["stop", "demo/api"]);
+    assert_eq!(
+        fixture.status()["entries"][0]["services"],
+        json!(["worker"])
+    );
+    fixture.simulate_reboot(&["compose", "down"]);
+    fixture.restore(1, 0);
+    let rows: Value =
+        serde_json::from_str(&fixture.run(&["compose", "ps", "--all", "--json"])).unwrap();
+    assert_eq!(rows["instances"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["instances"][0]["name"], "worker");
+    assert_eq!(rows["instances"][0]["status"], "running");
+    fixture.restore(0, 1);
+    fixture.run(&["compose", "down"]);
+    assert_eq!(fixture.status()["entries"], json!([]));
+}
+
+#[test]
+fn registration_is_opt_in_and_disable_leaves_the_service_running() {
+    let fixture = Fixture::new();
+    let launch = ["run", "-d", "-p", "127.0.0.1:0:8080", "./web.wasm"];
+    let first = fixture.run(&launch);
+    let status = fixture.status();
+    assert_eq!(status["enabled"], false);
+    assert_eq!(status["entries"], json!([]));
+    fixture.run(&["rm", "-f", &first]);
+    fixture.run(&["autostart", "enable", "--external"]);
+    let failed = fixture
+        .command(&["run", "-d", "./missing.wasm"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert_eq!(fixture.status()["entries"], json!([]));
+    let second = fixture.run(&launch);
+    assert_eq!(fixture.status()["entries"].as_array().unwrap().len(), 1);
+    fixture.run(&["autostart", "disable"]);
+    let status = fixture.status();
+    assert_eq!(status["enabled"], false);
+    assert_eq!(status["entries"], json!([]));
+    assert_eq!(fixture.run(&["ps", "-q"]), second);
+}
+
+#[test]
+fn invalid_state_blocks_restore_but_still_allows_shutdown() {
+    let fixture = Fixture::new();
+    fixture.run(&["autostart", "enable", "--external"]);
+    let id = fixture.run(&["run", "-d", "-p", "127.0.0.1:0:80", "web.wasm"]);
+    fs::write(fixture.0.path().join("home/autostart/state.json"), b"{").unwrap();
+    for args in [&["autostart", "restore"][..], &["stop", &id]] {
+        let output = fixture.command(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("invalid autostart"));
+    }
+    assert!(fixture.run(&["ps", "-q"]).is_empty());
+}
+
+#[test]
+fn a_missing_module_does_not_block_other_services_or_duplicate_them_on_retry() {
+    let fixture = Fixture::new();
+    fixture.run(&["autostart", "enable", "--external"]);
+    let module = fixture.0.path().join("web.wasm");
+    let second = fixture.0.path().join("other.wasm");
+    fs::copy(&module, &second).unwrap();
+    let first_id = fixture.run(&["run", "-d", "-p", "127.0.0.1:0:80", "web.wasm"]);
+    let second_id = fixture.run(&["run", "-d", "-p", "127.0.0.1:0:80", "other.wasm"]);
+    fixture.simulate_reboot(&["stop", &first_id, &second_id]);
+    fs::remove_file(&module).unwrap();
+    let output = fixture
+        .command(&["--json", "autostart", "restore"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(8));
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "WASMD_CLI_RESTORE");
+    assert!(error["message"].as_str().unwrap().contains("web.wasm"));
+    let healthy = fixture.run(&["ps", "-q"]);
+    assert_eq!(healthy.lines().count(), 1);
+    fs::copy(second, module).unwrap();
+    fixture.restore(1, 1);
+    let ids = fixture.run(&["ps", "-q"]);
+    assert_eq!(ids.lines().count(), 2);
+    assert!(ids.lines().any(|id| id == healthy));
+    fixture.run(&["rm", "-f", &healthy]);
+    assert_eq!(fixture.status()["entries"].as_array().unwrap().len(), 1);
+}

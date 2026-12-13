@@ -78,7 +78,7 @@ impl Worker {
         let (mut session, timer) = if let Some(mut session) = self.live.take() {
             self.reused += 1;
             session.store.set_fuel(options.fuel);
-            let timer = RequestTimer::start(&session.store, options.timeout_ms);
+            let timer = RequestTimer::start(&session.store, options.timeout_ms)?;
             (session, timer)
         } else {
             self.starts += 1;
@@ -120,7 +120,7 @@ impl Session {
     ) -> Result<(Self, RequestTimer), CliError> {
         let mut store = options.new_store(engine);
         store.set_fuel(options.fuel);
-        let timer = RequestTimer::start(&store, options.timeout_ms);
+        let timer = RequestTimer::start(&store, options.timeout_ms)?;
         let context = options.core_context(None)?;
         let exchange = Exchange::default();
         let linker = linker(&context, &exchange, options);

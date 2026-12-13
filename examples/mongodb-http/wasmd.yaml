@@ -3,7 +3,6 @@ services:
   api:
     source: ./target/wasm32-wasip1/release/wasmd_mongodb_http.wasm
     lifecycle: persistent
-    workers: 1
     timeout_ms: 180000
     fuel: 20000000000
     ports: ["127.0.0.1:${HTTP_PORT:-8080}:8080"]

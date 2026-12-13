@@ -52,9 +52,12 @@ fn manifest_path(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+pub(crate) fn project_key(path: &Path) -> std::ffi::OsString {
+    hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes())).into()
+}
+
 pub(crate) fn project_dir(manifest: &Path) -> Result<PathBuf, String> {
-    let path = manifest_path(manifest)?;
-    let key = hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let key = project_key(&manifest_path(manifest)?);
     Ok(crate::config_dir()
         .map_err(|e| e.message)?
         .join("deployments")
@@ -312,6 +315,15 @@ fn isolate_stdio() -> Result<(), String> {
         StdioDescriptor::Stdout,
         StdioDescriptor::Stderr,
     ] {
+        // A scheduled task can start with no console or standard handles.
+        let handle = match descriptor {
+            StdioDescriptor::Stdin => io::stdin().as_raw_handle(),
+            StdioDescriptor::Stdout => io::stdout().as_raw_handle(),
+            StdioDescriptor::Stderr => io::stderr().as_raw_handle(),
+        };
+        if handle.is_null() || handle as usize == usize::MAX {
+            continue;
+        }
         let prior = match descriptor {
             StdioDescriptor::Stdin => FileDescriptor::redirect_stdio(&io::stdin(), descriptor),
             StdioDescriptor::Stdout => FileDescriptor::redirect_stdio(&io::stdout(), descriptor),
@@ -331,13 +343,23 @@ fn isolate_stdio() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn detach(manifest: &Path) -> Result<(), String> {
+pub(crate) fn detach(manifest: &Path, selected: Option<&BTreeSet<String>>) -> Result<(), String> {
     let dir = project_dir(manifest)?;
     create_project(&dir)?;
     let log_path = dir.join("supervisor.log");
     let log = log_file(&log_path)?;
     let offset = log.metadata().map_err(|e| e.to_string())?.len();
     let mut command = Command::new(env::current_exe().map_err(|e| e.to_string())?);
+    if let Some(services) = selected {
+        command
+            .env(
+                super::RESTORING,
+                serde_json::to_string(services).map_err(|e| e.to_string())?,
+            )
+            .env("WASMD_CONFIG", crate::config_dir().map_err(|e| e.message)?);
+    } else {
+        command.env_remove(super::RESTORING);
+    }
     command
         .args(["__supervise", "--file"])
         .arg(manifest_path(manifest)?)
@@ -363,13 +385,18 @@ pub(super) fn detach(manifest: &Path) -> Result<(), String> {
     let started = rx.recv_timeout(CONTROL_TIMEOUT);
     match started {
         Ok(true) if rx.recv() == Ok(true) => {
+            if selected.is_none() {
+                crate::autostart::remember_project(manifest, &dir).map_err(|e| e.message)?;
+            }
             child
                 .stdin
                 .take()
                 .expect("piped supervisor stdin")
                 .write_all(b"ACK\n")
                 .map_err(|e| format!("cannot confirm deployment startup: {e}"))?;
-            eprintln!("Deployment logs: {}", dir.display());
+            if selected.is_none() {
+                eprintln!("Deployment logs: {}", dir.display());
+            }
             Ok(())
         }
         result => {
@@ -638,7 +665,7 @@ enum Snapshot {
     Legacy(BTreeMap<String, String>),
 }
 
-pub(super) fn is_running(manifest: &Path) -> Result<bool, String> {
+pub(crate) fn is_running(manifest: &Path) -> Result<bool, String> {
     let dir = project_dir(manifest)?;
     Ok(dir.exists() && try_lock(&dir)?.is_none())
 }

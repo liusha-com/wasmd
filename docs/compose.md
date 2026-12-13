@@ -41,6 +41,11 @@ wasmd volume inspect echo-demo_history
 Both forms of `wasmd compose down` remove the project's service records. Use
 `wasmd compose logs` to read the retained output.
 
+To [start services at boot](autostart.md), run `wasmd autostart enable` before
+`wasmd compose up -d`. Wasmd remembers the HTTP services that reached readiness.
+Stopping one service removes just that service from the list. Either form of
+`compose down` removes the whole project from the list.
+
 Run `wasmd ps` from any directory to list running instances across projects
 sharing the same `WASMD_CONFIG`. This includes standalone `wasmd run` commands
 and direct `.wasm` or `.wat` invocations. `wasmd ps -a` also lists exited
@@ -185,6 +190,57 @@ component without either field uses guest port 8080 on loopback. Local host
 processes can reach loopback listeners. Network membership controls WASI HTTP
 routing, without OS network namespaces or general TCP/UDP service discovery.
 
+### Service limits
+
+All four controls are optional and independent. Omit a field to leave it
+uncapped by Wasmd. The host, container or parent process can still impose
+limits. Zero is invalid.
+
+| Service field | Runtime flag | Meaning |
+| --- | --- | --- |
+| `cpus` | `--cpus` | CPU time in cores, in increments of 0.001. For example, `0.5` allows half of one CPU. |
+| `mem_limit` | `-m`, `--memory` | Memory budget for the service process. Use positive integer bytes or a binary unit such as `512m`, `512MiB` or `1g`. |
+| `workers` | `--workers` | Advanced HTTP setting. Select a fixed pool of 1 through 256 workers. |
+| `queue_capacity` | `--queue-capacity` | Advanced HTTP setting. Allow 1 through 65,536 pending requests. A full queue returns HTTP 503. |
+
+```yaml
+services:
+  web:
+    source: ./web.wasm
+    ports: ["127.0.0.1:8080:8080"]
+    cpus: 1.5
+    mem_limit: "${WEB_MEMORY:-512m}"
+```
+
+CPU and memory quotas apply to the service process, including the runtime
+and all of its workers. Each Compose service has its own process. Wasmd
+applies the quota before compiling the guest on foreground, detached and
+boot launches. A requested quota that cannot be installed fails startup.
+`compose config` checks the values without changing the host.
+
+- **Linux** uses a [transient systemd scope](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html)
+  and checks the resulting `cpu.max` or `memory.max` on cgroup v2. The host
+  needs systemd as PID 1, `busctl` and the requested controllers. An
+  unprivileged account needs a running user manager, its local D-Bus socket
+  and delegated controllers. Root uses the system manager. [Memory charged
+  before joining the scope](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-ownership)
+  stays with the original group.
+- **Windows** uses a Job Object. [CPU rates](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_cpu_rate_control_information)
+  round down in units of 0.01% of the logical processors' total capacity.
+  Rates below one unit or above host capacity are rejected. The memory
+  budget limits [committed virtual memory](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information).
+
+Without `workers`, Wasmd starts workers on demand and retires extra ones
+after 30 seconds idle. It keeps one warm after the first request. Without
+`queue_capacity` the FIFO has no configured length limit, including when
+`workers` is set. Unbounded concurrency and backlog can exhaust host
+resources. Use explicit limits for public traffic or scarce database
+connections.
+
+`fuel` and `timeout_ms` still govern individual guest executions. The CLI
+option `--max-memory-pages` limits each Wasm linear memory. Module maxima,
+runtime safety checks and explicit pool or snapshot budgets still apply.
+
 ### Persistent HTTP workers
 
 Use a Core module that exports `wasmd_http_handle` and set `ports` or
@@ -197,21 +253,14 @@ services:
     source: ./api.wasm
     ports: ["127.0.0.1:8080:8080"]
     lifecycle: persistent
-    workers: 2
-    queue_capacity: 16
 ```
 
-| Service field | Default | Corresponding runtime flag |
-| --- | --- | --- |
-| `lifecycle` | `fresh` | `--lifecycle` accepts `fresh`, `pool`, `snapshot` or `persistent` |
-| `workers` | 1 | `--workers` accepts 1 through 256 |
-| `queue_capacity` | 16 | `--queue-capacity` accepts 1 through 65,536 pending requests |
-
-With `persistent`, a worker handles requests serially in one instance.
-The two workers above have separate memory and separate client pools.
+The `lifecycle` field maps to `--lifecycle` and accepts `fresh`, `pool`,
+`snapshot` or `persistent`. With `persistent`, a worker handles requests
+serially in one instance. Each worker has its own memory and client pool.
 Any worker can receive any request. Keep user-specific state local to the
 request. Traps, exhausted fuel, execution timeouts and invalid responses
-discard that worker's instance. A full waiting queue returns HTTP 503.
+discard that worker's instance. Retiring an idle worker releases its instance.
 The default `fresh` policy creates a new instance per request. Legacy
 `_start` services and WASI HTTP components reject `persistent`.
 

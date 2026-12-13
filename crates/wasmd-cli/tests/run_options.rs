@@ -75,6 +75,8 @@ fn help_separates_the_command_index_common_run_options_and_full_reference() {
         "--invoke",
         "--arg",
         "--inherit-env",
+        "--cpus",
+        "--memory",
         "--fuel",
         "--timeout-ms",
         "--max-memory-pages",

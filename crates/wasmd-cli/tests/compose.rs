@@ -41,6 +41,8 @@ services:
     source: https://github.com/acme/project/releases/download/v1/front.wasm
     ports: ['127.0.0.1:${WASMD_DEMO_PORT}:8080']
     lifecycle: persistent
+    cpus: 1.5
+    mem_limit: '${WASMD_TEST_MEMORY:-512m}'
     workers: 2
     queue_capacity: '${WASMD_TEST_QUEUE:-16}'
     environment: ['URL=http://payments:8081']
@@ -78,6 +80,11 @@ networks:
     assert_eq!(services["api"]["volumes"][0], "shop_db:/data");
     assert_eq!(services["front"]["ports"][0], "127.0.0.1:8200:8080");
     assert_eq!(services["front"]["lifecycle"], "persistent");
+    assert_eq!(services["front"]["cpus"], "1.5");
+    assert_eq!(services["front"]["mem_limit"], "512m");
+    for field in ["cpus", "mem_limit", "workers", "queue_capacity"] {
+        assert!(services["api"].get(field).is_none(), "{field}");
+    }
     assert_eq!(services["front"]["workers"], "2");
     assert_eq!(services["front"]["queue_capacity"], "16");
     assert_eq!(
@@ -140,6 +147,10 @@ fn invalid_dependencies_or_networks_fail_before_launch() {
         ("a: {source: a.wasm, tls_ca: root.pem}", "allow_tls"),
         ("a: {source: a.wasm, lifecycle: keep}", "--lifecycle"),
         ("a: {source: a.wasm, workers: 0}", "--workers"),
+        ("a: {source: a.wasm, cpus: 0}", "cpus"),
+        ("a: {source: a.wasm, cpus: 1.1234}", "cpus"),
+        ("a: {source: a.wasm, mem_limit: -1}", "mem_limit"),
+        ("a: {source: a.wasm, mem_limit: 512meg}", "mem_limit"),
         ("a: {source: a.wasm, queue_capacity: 0}", "--queue-capacity"),
         (
             "a: {source: a.wasm, allow_tls: ['db:27017'], tls_ca: ''}",

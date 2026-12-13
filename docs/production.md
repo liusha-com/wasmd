@@ -1,9 +1,14 @@
-# Running Wasmd 0.2.3 on a Linux host
+# Running Wasmd 0.2.4 on a Linux host
 
 Use one unprivileged account and a persistent `WASMD_CONFIG` directory per trust
 boundary. The directory contains deployment state, control tokens, logs, cached
 modules and volumes. Keep it private and outside the guest's mounts. Use the
 same account, directory and absolute manifest path for operational commands.
+
+For automatic restoration of detached services at boot, see
+[Wasmd autostart](autostart.md). Choose one startup method per project.
+The foreground systemd unit below provides ongoing supervision and restart
+policies for a single project.
 
 ## Stage the service
 
@@ -14,7 +19,7 @@ same account, directory and absolute manifest path for operational commands.
    previously tested executable and application files for rollback.
 
    ```sh
-   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.2.3 "$TRUSTED_COMMIT"
+   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.2.4 "$TRUSTED_COMMIT"
    ```
 
 2. Put the manifest and reviewed Wasm artifacts in a directory writable only
@@ -46,6 +51,13 @@ to loopback behind a TLS reverse proxy. Set request size, connection count and
 read/write timeouts at the proxy. Guest execution deadlines do not bound HTTP
 I/O. Size the host's memory and CPU limits using measured peak traffic and
 leave room for request bodies, workers and the runtime.
+
+By default there is no Wasmd limit on CPU time per second, process memory,
+worker count or queued requests. See [service limits](compose.md#service-limits)
+to set these budgets independently. When using a custom systemd unit,
+choose where to enforce CPU and memory quotas. Setting `CPUQuota=` and
+`MemoryMax=` on a supervisor unit covers the whole project in its cgroup.
+Per-service Compose quotas move individual processes to separate scopes.
 
 ## Supervise the foreground process
 
