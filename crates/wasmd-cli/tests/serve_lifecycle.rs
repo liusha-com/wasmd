@@ -27,6 +27,12 @@ impl Drop for Service {
 }
 
 impl Service {
+    // Sessions and reactor counters belong to a worker. Even sequential
+    // requests can reach different workers with the default elastic pool.
+    fn start_single_worker(source: &str, arguments: &[&str]) -> Self {
+        Self::start(source, &[arguments, &["--workers", "1"]].concat())
+    }
+
     fn start(source: &str, arguments: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let module = root.path().join("service.wasm");
@@ -174,7 +180,7 @@ fn default_dispatch_starts_another_worker_while_one_is_reading_a_body() {
 fn only_persistent_reactors_retain_guest_state_across_requests() {
     let client = client();
     for policy in ["fresh", "pool", "snapshot", "persistent"] {
-        let service = Service::start(REACTOR, &["--lifecycle", policy]);
+        let service = Service::start_single_worker(REACTOR, &["--lifecycle", policy]);
         for (index, body) in [b"abc\0\xff".as_slice(), b"", b"z"].into_iter().enumerate() {
             let response = client
                 .post(&service.url)
@@ -195,7 +201,7 @@ fn only_persistent_reactors_retain_guest_state_across_requests() {
 
 #[test]
 fn failed_handlers_discard_state_and_any_staged_response() {
-    let service = Service::start(
+    let service = Service::start_single_worker(
         REACTOR,
         &[
             "--lifecycle",
@@ -224,7 +230,7 @@ fn failed_handlers_discard_state_and_any_staged_response() {
 
 #[test]
 fn request_metadata_is_scoped_to_the_current_call() {
-    let service = Service::start(
+    let service = Service::start_single_worker(
         r#"(module
             (import "wasmd_http_v1" "request_head" (func $head (param i32 i32) (result i32)))
             (import "wasmd_http_v1" "respond" (func $send (param i32 i32 i32 i32) (result i32)))
@@ -249,16 +255,18 @@ fn request_metadata_is_scoped_to_the_current_call() {
     assert_eq!(head["query"], "a=1%202");
     assert_eq!(head["headers"]["x-test"], "one");
     assert!(head.get("body_file").is_none());
+    assert_eq!(service.metrics()["reactor"]["reused"], 0);
     let next: serde_json::Value = client.get(&service.url).send().unwrap().json().unwrap();
     assert_eq!(next["method"], "GET");
     assert_eq!(next["path"], "/");
     assert_eq!(next["query"], "");
     assert!(next["headers"].get("x-test").is_none());
+    assert_eq!(service.metrics()["reactor"]["reused"], 1);
 }
 
 #[test]
 fn execution_timeout_replaces_only_the_interrupted_session() {
-    let service = Service::start(
+    let service = Service::start_single_worker(
         REACTOR,
         &[
             "--lifecycle",
