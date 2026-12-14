@@ -1,9 +1,10 @@
 # MongoDB HTTP service in a Wasm worker
 
-This example links the [Wasmd HTTP bindings](../../bindings/rust/wasmd-http/)
-and [wasmd-mongodb-driver](../../bindings/rust/wasmd-mongodb/) into the Wasm
-file. The preparation script adapts MongoDB's Rust driver 2.8.2 to the Wasmd
-WASI network imports. The application uses that package as `mongodb`.
+This example enables the `http` and `mongodb` features of the
+[Wasmd Rust SDK](../../bindings/rust/wasmd-sdk/). Cargo links the
+[WASI port of MongoDB Rust Driver 2.8.2](../../bindings/rust/wasmd-mongodb/)
+into the WASI Preview 2 component. Each persistent instance keeps a
+`wasmd_sdk::mongodb::ClientPool` in its application state.
 
 ## Run locally
 
@@ -12,17 +13,26 @@ publishes the API on loopback. It allows raw TCP to a local MongoDB server
 on port 27017. The example has no HTTP authentication and permits writes.
 Keep it on a trusted development machine.
 
-From the repository root, run
+With Rust 1.88 or newer, run these commands from the repository root.
 
 ```sh
-rustup target add wasm32-wasip1
-python3 bindings/rust/wasmd-mongodb/prepare.py
-cargo build --locked --release --target wasm32-wasip1 --manifest-path examples/mongodb-http/Cargo.toml
+rustup target add wasm32-wasip2
 cargo build --locked --release -p wasmd-cli
-target/release/wasmd compose -f examples/mongodb-http/wasmd.yaml up
+target/release/wasmd compose -f examples/mongodb-http/wasmd.yaml up -d --build
 ```
 
-Use `up -d` for background execution. To stop that deployment, run
+The manifest selects the library target and requires the Cargo lockfile.
+The [build command](../../docs/build.md) also works separately. Either
+command below builds the same file at
+`examples/mongodb-http/target/wasm32-wasip2/release/wasmd_mongodb_http.wasm`.
+
+```sh
+target/release/wasmd build -f examples/mongodb-http/wasmd.yaml api
+# Alternatively, use Cargo directly.
+cargo build --locked --release --target wasm32-wasip2 --manifest-path examples/mongodb-http/Cargo.toml
+```
+
+Use `up -d` without `--build` to start a prebuilt component. To stop the deployment, run
 `target/release/wasmd compose -f examples/mongodb-http/wasmd.yaml down`.
 For a different HTTP port set `HTTP_PORT` before launch.
 
@@ -31,7 +41,8 @@ The default connection string is
 Set `MONGO_URI` in the parent environment or a local `.env` beside
 `wasmd.yaml`. Include `compressors=zlib` on custom URIs to request zlib when
 the server supports it. The manifest sets `MONGO_DATABASE` to `wasmd_demo`
-by default. The example only writes to `wasmd_http_jobs`. For a remote
+by default. Without that variable, the guest uses the URI database or
+falls back to `wasmd_demo`. The example only writes to `wasmd_http_jobs`. For a remote
 server, request TLS in the URI and replace `allow_tcp` with the exact
 `allow_tls` endpoints. See [network permissions](../../docs/network.md)
 for private CAs and DNS seed lists.
@@ -94,12 +105,15 @@ update expressions. Database failures produce a generic HTTP 503.
 
 ## Check reuse and concurrency
 
-The default build uses `wasmd_http::export!`. Each persistent worker runs
-one handler at a time on its own current-thread
-Tokio runtime. It creates a `mongodb::Client` lazily and retains its pool
-across requests. By default Wasmd adds workers on demand and retires extra
+The default build uses `wasmd_sdk::http::export!`. Each persistent worker runs
+one handler at a time on its own current-thread Tokio runtime.
+[`ClientPool::with_options_fn`](src/app.rs) loads the URI and pool settings
+on the first database request. Calling `pool.client().await` returns a
+handle to the shared client. The `/health` route skips this step.
+By default Wasmd adds workers on demand and retires extra
 workers after 30 seconds idle. Concurrent workers create independent client
-pools. The example sets `maxPoolSize=1` per server and worker. The driver
+pools. The default pool size is one connection per server and worker.
+An explicit `maxPoolSize` or a larger `minPoolSize` in the URI takes precedence. The driver
 may open additional monitoring sockets. Set [`workers` and `queue_capacity`](../../docs/compose.md#service-limits)
 to bound the number of pools and waiting requests.
 
@@ -118,20 +132,20 @@ do not continuously run topology-monitoring tasks.
 
 ## Try cooperative HTTP scheduling
 
-To overlap requests in a single Wasm instance, prepare the driver as above,
-then build with the optional `async-http` feature. This build uses
+To overlap requests in a single Wasm instance, build with the optional `async-http` feature. This build uses
 [`export_async!`](../../bindings/rust/wasmd-http/#interleave-requests-in-one-instance).
 
 ```sh
-cargo build --locked --release --target wasm32-wasip1 --features async-http \
+cargo build --locked --release --target wasm32-wasip2 --features async-http \
   --manifest-path examples/mongodb-http/Cargo.toml
-wasmd run examples/mongodb-http/target/wasm32-wasip1/release/wasmd_mongodb_http.wasm \
+wasmd run examples/mongodb-http/target/wasm32-wasip2/release/wasmd_mongodb_http.wasm \
   -p 127.0.0.1:8081:8080 --lifecycle persistent --workers 1 \
   --allow-tcp localhost:27017 --timeout-ms 180000 --fuel 20000000000
 ```
 
-The command uses the default local MongoDB URI. To use the existing Compose
-configuration, restart the service after rebuilding the Wasm file.
+The command uses the default local MongoDB URI. To use Compose, add
+`features: [async-http]` to the service's `build` mapping and run
+`target/release/wasmd compose -f examples/mongodb-http/wasmd.yaml up -d --build`.
 
 The async build shares one lazily initialized client across all requests on
 an instance. Its pool defaults to two application connections per server.

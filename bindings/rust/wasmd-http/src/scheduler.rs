@@ -98,7 +98,7 @@ impl<S> AsyncWorker<S> {
     }
 
     #[doc(hidden)]
-    #[cfg(target_os = "wasi")]
+    #[cfg(all(target_os = "wasi", target_env = "p2"))]
     pub fn serve<F>(
         &mut self,
         id: i32,
@@ -121,7 +121,7 @@ impl<S> AsyncWorker<S> {
     }
 }
 
-/// Export a cooperative HTTP handler from a `wasm32-wasip1` cdylib.
+/// Export a cooperative HTTP handler from a `wasm32-wasip2` cdylib.
 ///
 /// The application state must implement `Default`. The handler takes
 /// `(Rc<State>, Request)` and returns a future producing a [`Response`].
@@ -130,8 +130,13 @@ impl<S> AsyncWorker<S> {
 #[macro_export]
 macro_rules! export_async {
     ($state:ty, $handler:path $(,)?) => {
-        #[cfg(target_os = "wasi")]
-        #[unsafe(no_mangle)]
+        #[cfg(all(target_os = "wasi", target_env = "p2"))]
+        #[used]
+        #[unsafe(link_section = "component-type:wasmd:async-handler")]
+        static WASMD_ASYNC_TYPE: [u8; $crate::ASYNC_TYPE.len()] = *$crate::ASYNC_TYPE;
+
+        #[cfg(all(target_os = "wasi", target_env = "p2"))]
+        #[unsafe(export_name = "wasmd-http-poll")]
         pub extern "C" fn wasmd_http_poll(id: i32, op: i32) -> i32 {
             ::std::thread_local! {
                 static WORKER: ::std::cell::RefCell<$crate::AsyncWorker<$state>> =
@@ -150,11 +155,11 @@ macro_rules! export_async {
 /// Use directly in a handler after a read or write returns `WouldBlock`.
 /// A timer may resume the request before the socket is ready, so retry the
 /// operation and register again if necessary. The host holds no guest buffers.
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
 pub async fn wait_io(fd: u32, write: bool) -> io::Result<()> {
-    #[link(wasm_import_module = "wasmd_http_v2")]
+    #[link(wasm_import_module = "wasmd:guest/http-v2@1.0.0")]
     unsafe extern "C" {
-        #[link_name = "wait_io"]
+        #[link_name = "wait-io"]
         fn register(fd: u32, write: i32) -> i32;
     }
 

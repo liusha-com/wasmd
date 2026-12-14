@@ -1,11 +1,11 @@
-//! Wasmd's outbound DNS, TCP and TLS extension for wasm32-wasip1 guests.
+//! Wasmd's outbound DNS, TCP and TLS extension for wasm32-wasip2 guests.
 //! Blocking operations yield at the host's asynchronous WASI boundary.
-#![cfg(any(test, target_os = "wasi"))]
+#![cfg(any(test, all(target_os = "wasi", target_env = "p2")))]
 use std::io::{self, ErrorKind};
 
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
 mod guest;
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
 pub use guest::{Stream, dns_txt, mongodb_srv, resolve, wait};
 
 /// One MongoDB SRV answer with its DNS TTL in seconds.

@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 
@@ -13,13 +12,11 @@ def main():
     parser.add_argument("wasmd", help="path to the Wasmd executable")
     args = parser.parse_args()
     example = Path(__file__).resolve().parent
-    prepare = example.parents[1] / "bindings/rust/wasmd-mongodb/prepare.py"
-    subprocess.run([sys.executable, prepare], check=True)
     target = os.environ.get("CARGO_TARGET_DIR", example / "target/shutdown")
     output = subprocess.check_output([
         os.environ.get("CARGO", "cargo"), "test", "--locked", "--release",
         "--manifest-path", example / "Cargo.toml", "--target-dir", target,
-        "--target", "wasm32-wasip1", "--test", "shutdown", "--no-run",
+        "--target", "wasm32-wasip2", "--test", "shutdown", "--no-run",
         "--message-format=json-render-diagnostics",
     ], text=True)
     guest, = (
@@ -27,6 +24,9 @@ def main():
         if message["reason"] == "compiler-artifact" and message["target"]["name"] == "shutdown"
         and message["profile"]["test"] and message["executable"]
     )
+    with Path(guest).open("rb") as wasm:
+        if wasm.read(8) != b"\0asm\x0d\0\x01\0":
+            raise SystemExit("Expected wasm32-wasip2 to emit a WebAssembly component")
     with tempfile.TemporaryDirectory(prefix="wasmd-mongo-shutdown-") as config:
         subprocess.run(
             [args.wasmd, "run", "--timeout-ms", "60000", guest, "--", "--test-threads=1"],

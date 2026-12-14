@@ -34,6 +34,8 @@ use wasmd::{
 pub const WASI_02_VERSION: &str = "0.2.12";
 /// Original stable WASI 0.2 interface version accepted for compatibility.
 pub const WASI_02_BASE_VERSION: &str = "0.2.0";
+/// WASI version emitted by the Rust 1.88 `wasm32-wasip2` command adapter.
+pub const WASI_02_RUST_188_VERSION: &str = "0.2.3";
 /// WASI HTTP handler version emitted by the Rust 1.85-compatible `wasip2` crate.
 pub const WASI_02_RUST_185_VERSION: &str = "0.2.4";
 /// WASI support-library version imported by Rust 1.85's `wasm32-wasip2` standard library.
@@ -41,6 +43,7 @@ pub const WASI_02_RUST_STD_VERSION: &str = "0.2.9";
 /// Every stable WASI 0.2 interface version registered by [`add_to_linker`].
 pub const WASI_02_SUPPORTED_VERSIONS: &[&str] = &[
     WASI_02_BASE_VERSION,
+    WASI_02_RUST_188_VERSION,
     WASI_02_RUST_185_VERSION,
     WASI_02_RUST_STD_VERSION,
     WASI_02_VERSION,
@@ -81,6 +84,7 @@ pub const WASI_02_INTERFACE_FAMILIES: &[&str] = &[
 /// Standard incoming-handler export names recognized by `wasmd serve`.
 pub const WASI_HTTP_INCOMING_HANDLER_EXPORTS: &[&str] = &[
     "wasi:http/incoming-handler@0.2.0",
+    "wasi:http/incoming-handler@0.2.3",
     "wasi:http/incoming-handler@0.2.4",
     "wasi:http/incoming-handler@0.2.9",
     "wasi:http/incoming-handler@0.2.12",
@@ -254,6 +258,13 @@ impl Wasi02Ctx {
         self.stderr
             .as_ref()
             .map(|stream| lock(stream).bytes.clone())
+    }
+
+    /// Clears captured stdout and stderr between requests on a persistent instance.
+    pub fn clear_output(&self) {
+        for stream in self.stdout.iter().chain(&self.stderr) {
+            lock(stream).bytes.clear();
+        }
     }
 
     fn insecure_u64(&self) -> u64 {
@@ -817,13 +828,11 @@ pub fn command_export_name(component: &WasmdComponent) -> Option<&str> {
         .iter()
         .find(|export| {
             export.kind == ComponentExternalKind::Instance
-                && matches!(
-                    export.name.name.as_str(),
-                    "wasi:cli/run@0.2.0"
-                        | "wasi:cli/run@0.2.4"
-                        | "wasi:cli/run@0.2.9"
-                        | "wasi:cli/run@0.2.12"
-                )
+                && export
+                    .name
+                    .name
+                    .strip_prefix("wasi:cli/run@")
+                    .is_some_and(|version| WASI_02_SUPPORTED_VERSIONS.contains(&version))
         })
         .map(|export| export.name.name.as_str())
 }

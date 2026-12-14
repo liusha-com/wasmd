@@ -14,9 +14,10 @@ We aim to acknowledge a report within 3 business days, provide an initial assess
 
 Wasmd treats WebAssembly bytes, WAT/WAST text, cache files, guest memory and WASI paths as untrusted. Decoder and validator limits, capability-based WASI and runtime resource budgets are part of the boundary. A host application that grants directories, environment variables, host functions or network imports is explicitly extending that boundary and remains responsible for those capabilities.
 
-WASI Preview 1 guest network access is denied by default. Guest network
-permissions and the HTTP listener on the host are independent. In 0.3.1,
-`wasmd run` can detect an HTTP component and listen on all IPv4 interfaces.
+Wasmd denies outbound network access by default for both Preview 1 modules
+and Preview 2 components. Guest network permissions and the HTTP listener on
+the host are independent. In 0.4.0, `wasmd run` can detect a WASI HTTP or
+Wasmd SDK handler and listen on all IPv4 interfaces.
 Use an explicit loopback address for a local service. Keep the Wasmd state
 directory and control tokens outside guest mounts. See the
 [Linux deployment guide](docs/production.md) for operational controls.

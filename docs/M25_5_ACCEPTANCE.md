@@ -67,7 +67,8 @@ Thus **M25.5 and parent M25 remain unchecked** in the roadmap; completion of M25
 SHA-256: `60942e0f023d4ddf14c8a614861b68e9acb23a06e7a0de6696c2463c61cd2607`.
 Includes Windows/Python logs, specification reports, final isolated CSV/JSON, build environment, fuzz lock/metadata/corpora, and source identities. Excludes DLL/EXE and sanitizer build directories. Hashes record binary identity, not cross-toolchain byte reproducibility.
 
-Windows reproduction (requires pinned Core/Threads checkouts and wasm32-wasip1 toolchain):
+To repeat the Windows run, supply the pinned Core and Threads checkouts and install
+`wasm32-unknown-unknown` for the Core fixture.
 
 ```bash
 bash scripts/check-m25-5.sh --core-spec-root ../spec --threads-spec-root target/threads-spec --stress-rounds 20

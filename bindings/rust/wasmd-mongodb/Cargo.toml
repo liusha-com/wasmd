@@ -5,13 +5,13 @@ edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 publish = false
-description = "WASI Preview 1 port of MongoDB's official Rust driver for Wasmd"
+description = "WASI Preview 2 port of MongoDB's official Rust driver for Wasmd"
 
 [workspace]
-exclude = [".generated/mongodb"]
+exclude = ["driver"]
 
 [dependencies]
-mongodb = { path = ".generated/mongodb", version = "=2.8.2", features = ["zlib-compression"] }
+mongodb = { path = "driver", version = "=2.8.2", features = ["zlib-compression"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "time", "macros", "test-util"] }

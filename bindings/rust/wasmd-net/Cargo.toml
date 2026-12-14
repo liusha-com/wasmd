@@ -8,5 +8,7 @@ license = "Apache-2.0"
 
 [workspace]
 
-[target.'cfg(target_os = "wasi")'.dependencies]
+[target.wasm32-wasip2.dependencies]
+# The Wasmd network ABI reuses these structure layouts and errno constants.
+# No WASI Preview 1 functions are imported by this crate.
 wasi = "0.11"

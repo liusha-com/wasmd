@@ -1,4 +1,4 @@
-//! Core HTTP reactors use one owned instance per worker. The transport holds
+//! Core and component HTTP reactors use one owned instance per worker. The transport holds
 //! guest-visible request data only while the handler is on the stack.
 pub(super) mod scheduler;
 
@@ -6,6 +6,7 @@ use super::{
     CliError, Engine, GuestResponseData, Lifecycle, RequestStore, RequestTimer, ServeOptions,
     WasiCtx, guest_error, header_bytes, link_error,
 };
+use crate::sdk;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -15,6 +16,11 @@ use wasmd::{
     Caller, Extern, Func, FunctionType, Instance, Linker, Memory, Module, NumberType, Trap, Value,
     ValueType, add_wasi_to_linker_async,
 };
+use wasmd::{
+    CanonicalValue, Component, ComponentInstance, ComponentLinker, ComponentPrimitiveType,
+    ComponentValueType, Store,
+};
+use wasmd_wasi_02::Wasi02Ctx;
 
 pub(super) const HANDLE: &str = "wasmd_http_handle";
 pub(super) const POLL: &str = "wasmd_http_poll";
@@ -36,9 +42,47 @@ pub(super) struct Worker {
     discarded: u64,
 }
 
+pub(super) enum Artifact {
+    Core(Module),
+    Component(Box<Component>),
+}
+
+enum Guest {
+    Core(Instance),
+    Component(ComponentInstance, Arc<Wasi02Ctx>),
+}
+
+impl Guest {
+    fn invoke(&self, store: &mut Store, name: &str, args: &[Value]) -> Result<Vec<Value>, Trap> {
+        let guest = match self {
+            Self::Core(guest) => return guest.invoke(store, name, args),
+            Self::Component(guest, _) => guest,
+        };
+        let (export, arguments) = match (name, args) {
+            (HANDLE, []) => (sdk::HANDLE, vec![]),
+            (POLL, [Value::I32(id), Value::I32(op)]) => (
+                sdk::POLL,
+                vec![
+                    CanonicalValue::S32(id.cast_signed()),
+                    CanonicalValue::S32(op.cast_signed()),
+                ],
+            ),
+            _ => return Err(invalid_exchange()),
+        };
+        match guest
+            .invoke(store, export, &arguments)
+            .map_err(|err| Trap::Host(err.to_string()))?
+        {
+            Some(CanonicalValue::S32(code)) => Ok(vec![Value::I32(code.cast_unsigned())]),
+            None => Ok(vec![]),
+            _ => Err(invalid_exchange()),
+        }
+    }
+}
+
 struct Session {
     store: RequestStore,
-    instance: Instance,
+    instance: Guest,
     context: Arc<WasiCtx>,
     exchange: Exchange,
 }
@@ -78,7 +122,7 @@ impl Worker {
     pub(super) fn handle(
         &mut self,
         engine: &Engine,
-        module: &Module,
+        module: &Artifact,
         options: &ServeOptions,
         head: Vec<u8>,
         body: Vec<u8>,
@@ -110,23 +154,37 @@ impl Worker {
         match result {
             Ok(response) => {
                 if options.lifecycle == Lifecycle::Persistent {
-                    session.context.clear_output();
+                    session.clear_output();
                     self.live = Some(session);
                 }
                 Ok(response)
             }
             Err(error) => {
                 self.discarded += 1;
-                Err(guest_error(&error, &session.context.stderr()))
+                Err(guest_error(&error, &session.stderr()))
             }
         }
     }
 }
 
 impl Session {
+    fn clear_output(&self) {
+        match &self.instance {
+            Guest::Core(_) => self.context.clear_output(),
+            Guest::Component(_, context) => context.clear_output(),
+        }
+    }
+
+    fn stderr(&self) -> Vec<u8> {
+        match &self.instance {
+            Guest::Core(_) => self.context.stderr(),
+            Guest::Component(_, context) => context.stderr_bytes().unwrap_or_default(),
+        }
+    }
+
     fn start(
         engine: &Engine,
-        module: &Module,
+        module: &Artifact,
         options: &ServeOptions,
         deadline: Option<std::time::Instant>,
     ) -> Result<(Self, RequestTimer), CliError> {
@@ -137,17 +195,36 @@ impl Session {
         } else {
             RequestTimer::start(&store, options.timeout_ms)?
         };
-        let context = options.core_context(None)?;
         let exchange = Exchange::default();
-        let linker = linker(&context, &exchange, options);
-        let instance = store
-            .with_async_support(|s| engine.instantiate(module, &linker, s))
-            .map_err(|e| link_error(&store, &e))?;
-        if instance.export("_initialize").is_some() {
-            store
-                .with_async_support(|s| instance.invoke(s, "_initialize", &[]))
-                .map_err(|e| guest_error(&e, &context.stderr()))?;
-        }
+        let (context, instance) = match module {
+            Artifact::Core(module) => {
+                let context = options.core_context(None)?;
+                let linker = linker(&context, &exchange, options);
+                let instance = store
+                    .with_async_support(|s| engine.instantiate(module, &linker, s))
+                    .map_err(|e| link_error(&store, &e))?;
+                if instance.export("_initialize").is_some() {
+                    store
+                        .with_async_support(|s| instance.invoke(s, "_initialize", &[]))
+                        .map_err(|e| guest_error(&e, &context.stderr()))?;
+                }
+                (context, Guest::Core(instance))
+            }
+            Artifact::Component(component) => {
+                let context = sdk::network_context(&options.network)?;
+                let core = linker(&context, &exchange, options);
+                let wasi = options.component_context(sdk::uses_network(component))?;
+                let mut imports = ComponentLinker::new();
+                wasmd_wasi_02::add_to_linker(&mut imports, &wasi);
+                sdk::link_http(&mut imports, &core);
+                sdk::link_network(&mut imports, &core);
+                let instance = store
+                    .with_async_support(|s| engine.instantiate_component(component, &imports, s))
+                    .map_err(|e| link_error(&store, &e))?;
+                check_component_handler(component, &instance)?;
+                (context, Guest::Component(instance, wasi))
+            }
+        };
         Ok((
             Self {
                 store,
@@ -172,11 +249,42 @@ impl Session {
     }
 }
 
+fn check_component_handler(
+    component: &Component,
+    instance: &ComponentInstance,
+) -> Result<(), CliError> {
+    let name =
+        sdk::handler(component).ok_or_else(|| CliError::usage("missing SDK HTTP handler"))?;
+    let function = instance
+        .get_func(name)
+        .ok_or_else(|| CliError::usage("missing SDK HTTP function"))?;
+    let ty = function.function_type();
+    let s32_type = ComponentValueType::Primitive(ComponentPrimitiveType::S32);
+    let valid = if name == sdk::POLL {
+        ty.params.len() == 2
+            && ty.params.iter().all(|(_, ty)| *ty == s32_type)
+            && ty.result == Some(s32_type)
+    } else {
+        ty.params.is_empty() && ty.result.is_none()
+    };
+    if !valid || ty.async_ {
+        return Err(CliError::usage(format!(
+            "invalid Wasmd SDK handler signature for {name}"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn check_imports(
     engine: &Engine,
-    module: &Module,
+    module: &Artifact,
     options: &ServeOptions,
 ) -> Result<(), CliError> {
+    let Artifact::Core(module) = module else {
+        // Check imports and the lifted handler signature before reporting readiness.
+        Session::start(engine, module, options, None)?;
+        return Ok(());
+    };
     let context = options.core_context(None)?;
     let linker = linker(&context, &Exchange::default(), options);
     engine

@@ -1,0 +1,43 @@
+package wasmd:guest@1.0.0;
+
+// Pointer and length arguments use the caller's wasm32 linear memory.
+interface http-v1 {
+    request-head: func(ptr: u32, capacity: u32) -> s32;
+    request-body: func(ptr: u32, capacity: u32) -> s32;
+    respond: func(head: u32, head-len: u32, body: u32, body-len: u32) -> s32;
+}
+
+interface http-v2 {
+    wait-io: func(fd: u32, write: s32) -> s32;
+}
+
+// All descriptor operations refer to Wasmd network handles. Vectors,
+// subscriptions and events use the WASI 0.1 layouts for wire compatibility.
+interface net-v1 {
+    dns-resolve: func(host: u32, len: u32, port: u32, output: u32, capacity: u32, written: u32) -> u32;
+    dns-txt: func(host: u32, len: u32, output: u32, capacity: u32, written: u32) -> u32;
+    mongodb-srv: func(host: u32, len: u32, output: u32, capacity: u32, written: u32) -> u32;
+    tcp-connect: func(host: u32, len: u32, port: u32, timeout-ms: u32, fd: u32) -> u32;
+    tls-connect: func(host: u32, len: u32, port: u32, timeout-ms: u32, fd: u32) -> u32;
+    fd-read: func(fd: u32, iovs: u32, len: u32, count: u32) -> u32;
+    fd-write: func(fd: u32, iovs: u32, len: u32, count: u32) -> u32;
+    fd-close: func(fd: u32) -> u32;
+    poll-oneoff: func(input: u32, output: u32, len: u32, count: u32) -> u32;
+}
+
+world network {
+    import net-v1;
+}
+
+world requests {
+    import http-v1;
+    import http-v2;
+}
+
+world serial-handler {
+    export wasmd-http-handle: func();
+}
+
+world async-handler {
+    export wasmd-http-poll: func(id: s32, op: s32) -> s32;
+}

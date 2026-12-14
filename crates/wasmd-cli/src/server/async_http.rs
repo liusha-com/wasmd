@@ -1,5 +1,6 @@
 //! HTTP/1 ingress and egress for cooperative Core reactors. A slow client never
 //! owns an interpreter thread. Only complete, size-checked bodies enter the FIFO.
+use super::reactor::Artifact;
 use super::{
     CliError, Engine, GuestRequest, GuestResponseData, ServeOptions, announce,
     ingress_limit_response, reactor::scheduler, request_error,
@@ -25,7 +26,6 @@ use tokio::{
     sync::{Semaphore, oneshot, watch},
     task::JoinSet,
 };
-use wasmd::Module;
 
 pub(super) struct Job {
     pub head: Vec<u8>,
@@ -85,7 +85,7 @@ impl Drop for Ingress {
 
 pub(super) fn serve(
     engine: &Engine,
-    module: &Module,
+    module: &Artifact,
     options: ServeOptions,
     detached: bool,
     listeners: super::Listeners,

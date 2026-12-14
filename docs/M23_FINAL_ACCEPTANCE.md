@@ -10,8 +10,8 @@ a complete debugger or remove explicitly unsupported component/native-PC/debug-f
 bash scripts/check-m23-6.sh
 ```
 
-Prerequisites are the existing installed Rust toolchain and `wasm32-wasip1` target, the pinned Core
-repository at `D:\code\spec`, and the pinned Threads checkout at `target/threads-spec`. The script
+Current runs require Rust with `wasm32-unknown-unknown` for the Core fixture, the pinned Core
+repository at `D:\code\spec` and the pinned Threads checkout at `target/threads-spec`. The script
 does not fetch targets/specifications, invoke GitHub CI, publish artifacts or change registry data.
 `-CoreSpecRoot`, `-ThreadsSpecRoot` and `-StressRounds` can select existing inputs and repetition.
 Performance sampling remains the separate fixed 30-sample/100-operation protocol.

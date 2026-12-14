@@ -1,14 +1,14 @@
 use std::cell::RefCell;
 use std::future::{Future, poll_fn};
 use std::io::{self, ErrorKind};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::RawFd;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 use wasmd_net::Stream;
 
 /// Single-threaded reactor for one top-level future using this client's I/O.
-/// Outside the task poll, the guest yields through WASI poll_oneoff.
+/// Outside the task poll, the guest yields through Wasmd's network interface.
 #[derive(Default)]
 pub struct Network {
     interests: RefCell<Vec<(RawFd, wasi::Eventtype)>>,
@@ -58,7 +58,7 @@ impl Network {
     pub(crate) async fn read(&self, stream: &mut Stream, mut output: &mut [u8]) -> io::Result<()> {
         while !output.is_empty() {
             let n = self
-                .transfer(stream.as_raw_fd(), wasi::EVENTTYPE_FD_READ, || {
+                .transfer(stream.descriptor(), wasi::EVENTTYPE_FD_READ, || {
                     stream.try_read(output)
                 })
                 .await?;
@@ -70,7 +70,7 @@ impl Network {
     pub(crate) async fn write(&self, stream: &mut Stream, mut input: &[u8]) -> io::Result<()> {
         while !input.is_empty() {
             let n = self
-                .transfer(stream.as_raw_fd(), wasi::EVENTTYPE_FD_WRITE, || {
+                .transfer(stream.descriptor(), wasi::EVENTTYPE_FD_WRITE, || {
                     stream.try_write(input)
                 })
                 .await?;

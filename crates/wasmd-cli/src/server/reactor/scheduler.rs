@@ -2,9 +2,9 @@
 //! until the guest returns. Suspended tasks hold their own inputs and budgets,
 //! never a mutable borrow of the Store or a pointer into guest memory.
 use super::{
-    CliError, Engine, Exchange, Extern, Func, FunctionType, GuestResponseData, I32, Linker, Module,
-    POLL, Request, RequestTimer, ServeOptions, Session, Trap, Value, WasiCtx, Worker, guest_error,
-    invalid_exchange,
+    Artifact, CliError, Engine, Exchange, Extern, Func, FunctionType, GuestResponseData, I32,
+    Linker, POLL, Request, RequestTimer, ServeOptions, Session, Trap, Value, WasiCtx, Worker,
+    guest_error, invalid_exchange,
 };
 use crate::server::{
     async_http::{Inbox, Job},
@@ -67,7 +67,7 @@ pub(super) fn link_readiness(linker: &mut Linker, context: &Arc<WasiCtx>, exchan
 
 struct Scheduler<'a> {
     engine: &'a Engine,
-    module: &'a Module,
+    module: &'a Artifact,
     options: &'a ServeOptions,
     worker: RefCell<Worker>,
     // A trap destroys the entire guest heap. Never resume a task against
@@ -92,7 +92,7 @@ enum Turn {
 pub(in crate::server) async fn run(
     id: usize,
     engine: &Engine,
-    module: &Module,
+    module: &Artifact,
     options: &ServeOptions,
     receiver: Arc<Inbox>,
 ) {
@@ -244,14 +244,14 @@ impl Scheduler<'_> {
         });
         match result {
             Ok(turn) => {
-                session.context.clear_output();
+                session.clear_output();
                 worker.live = Some(session);
                 Ok(turn)
             }
             Err(trap) => {
                 worker.discarded += 1;
                 self.invalidated.send_replace(());
-                Err(guest_error(&trap, &session.context.stderr()))
+                Err(guest_error(&trap, &session.stderr()))
             }
         }
     }

@@ -1,25 +1,22 @@
-"""Prepare the checksum-pinned MongoDB 2.8.2 source tree for wasm32-wasip1."""
+"""Regenerate or verify the checked-in WASI port of MongoDB 2.8.2."""
+import argparse
 import hashlib
 import io
 from pathlib import Path, PurePosixPath
-import sys
 import tarfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent
-OUT = ROOT / ".generated"
-DRIVER = OUT / "mongodb"
+DRIVER = ROOT / "driver"
 VERSION = "mongodb-2.8.2"
 DIGEST = "ef206acb1b72389b49bc9985efe7eb1f8a9bb18e5680d262fac26c07f44025f1"
 
 
-def sources():
-    OUT.mkdir(exist_ok=True)
-    archive = OUT / (VERSION + ".crate")
-    if len(sys.argv) > 1:
-        data = Path(sys.argv[1]).read_bytes()
-    elif archive.exists():
-        data = archive.read_bytes()
+def sources(archive):
+    # Reuse an older checkout's cached archive without changing its contents.
+    cached = ROOT / ".generated" / (VERSION + ".crate")
+    if archive is not None or cached.exists():
+        data = (archive or cached).read_bytes()
     else:
         with urllib.request.urlopen(
             f"https://static.crates.io/crates/mongodb/{VERSION}.crate", timeout=60
@@ -27,8 +24,6 @@ def sources():
             data = response.read()
     if hashlib.sha256(data).hexdigest() != DIGEST:
         raise ValueError("mongodb crate checksum mismatch")
-    if not archive.exists():
-        archive.write_bytes(data)
     files = {}
     with tarfile.open(fileobj=io.BytesIO(data)) as package:
         for item in package:
@@ -42,8 +37,8 @@ def sources():
     return files
 
 
-def prepare():
-    files = sources()
+def prepare(archive):
+    files = sources(archive)
 
     def replace(file, start, end, replacement=""):
         key = "src/" + file
@@ -65,7 +60,7 @@ tokio-runtime = ["tokio/rt", "tokio/time", "serde_bytes"]
 zlib-compression = ["dep:flate2"]
 
 [dependencies]
-wasmd-net = { path = "../../../wasmd-net" }
+wasmd-net = { path = "../../wasmd-net" }
 flate2 = { version = "1.0", default-features = false, features = ["rust_backend"], optional = true }
 """ + "\n".join(selected) + "\n"
     for dep in ("pbkdf2", "serde", "serde_bytes", "tokio", "tokio-util", "uuid"):
@@ -77,11 +72,30 @@ flate2 = { version = "1.0", default-features = false, features = ["rust_backend"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values(any()))', 'cfg(mongodb_internal_tracking_arc)'] }
 """
     files["Cargo.toml"] = manifest.encode()
-    # The topology has finished processing updates. Release their pending
-    # acknowledgments before waiting for the monitors that sent them.
-    closing = "            // indicate to the topology watchers that the topology is no longer alive"
-    replace("sdam/topology.rs", closing, "\n",
-            "            drop(self.update_receiver);\n" + closing)
+
+    # Keep this port compatible with the pinned Rust and BSON versions.
+    replace("sdam/description/topology.rs", "Option<TopologyDescriptionDiff>", " {",
+            "Option<TopologyDescriptionDiff<'a>>")
+    # The update loop has stopped. Drop queued acknowledgments before waiting
+    # for monitors, including updates sent while the pools were shutting down.
+    replace("sdam/topology.rs", "            // indicate to the topology watchers", "\n",
+            "            // Release monitors waiting for an acknowledgment before joining them.\n"
+            "            drop(self.update_receiver);\n"
+            "            // indicate to the topology watchers that the topology is no longer alive")
+    # BSON's document serializer is human-readable by default. The raw path is not.
+    replace("serde_util.rs", "use bson::SerializerOptions;", "use serde::{")
+    replace("serde_util.rs", "let doc = bson::to_document_with_options(", "        RawDocumentBuf",
+            "let doc = bson::to_document(doc)?;\n")
+    # RawOutput is only used by the optional encryption state machine.
+    replace("operation.rs", "mod raw_output;", "\n",
+            '#[cfg(feature = "in-use-encryption-unstable")]\nmod raw_output;')
+    # The WASI manifest only exposes zlib. Keep the existing feature guard.
+    replace("compression.rs", "        if let Compressor::Zlib {", "    }\n\n    pub(crate) fn parse_str",
+            "        {\n"
+            "            let Compressor::Zlib { level: zlib_level } = self;\n"
+            "            *zlib_level = if level == -1 { None } else { Some(level) };\n"
+            "        }\n")
+
     replace("runtime.rs", "mod resolver;", "pub(crate) mod stream;", "mod timing;\n")
     replace("runtime.rs", "    resolver::AsyncResolver,", "    stream::AsyncStream,")
     replace("runtime.rs", "net::SocketAddr, ", "time::Duration")
@@ -138,14 +152,39 @@ pub(crate) struct SrvResolver;
     for name in ("stream.rs", "timing.rs", "tls_rustls.rs"):
         files["src/runtime/" + name] = (ROOT / "adapter" / name).read_text(encoding="utf-8").encode()
 
-    # Do not invalidate cached driver builds when another guest prepares the same port.
+    # Normalize trailing whitespace in Rust sources only. Preserve the license verbatim.
+    for name, data in files.items():
+        if name.endswith(".rs"):
+            files[name] = b"\n".join(line.rstrip() for line in data.rstrip().splitlines()) + b"\n"
+    return files
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path, nargs="?", help="local mongodb-2.8.2.crate")
+    parser.add_argument("--check", action="store_true", help="verify driver/ without writing files")
+    args = parser.parse_args()
+    files = prepare(args.archive)
+    changed = []
     for name, data in files.items():
         path = DRIVER / name
-        if path.is_file() and path.read_bytes() == data:
+        if path.is_file() and path.read_bytes().replace(b"\r\n", b"\n") == data:
+            continue
+        if args.check:
+            changed.append(name)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+    if args.check:
+        for path in DRIVER.rglob("*"):
+            name = path.relative_to(DRIVER).as_posix()
+            if name == "Cargo.lock" or name.startswith("target/"):
+                continue
+            if path.is_file() and name not in files:
+                changed.append(name)
+        if changed:
+            raise SystemExit("Driver differs from the pinned sources: " + ", ".join(sorted(changed)))
 
 
 if __name__ == "__main__":
-    prepare()
+    main()

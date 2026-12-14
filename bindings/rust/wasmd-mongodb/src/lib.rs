@@ -1,4 +1,4 @@
-//! MongoDB Rust driver for Wasmd core guests. Run prepare.py before building.
+//! MongoDB Rust driver for Wasmd components targeting wasm32-wasip2.
 pub use mongodb::*;
 
 // Compile the same timer adapter as the generated driver, without its native

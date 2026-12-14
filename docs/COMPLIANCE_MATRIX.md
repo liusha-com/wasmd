@@ -61,7 +61,7 @@ instruction has native lowering. Cross-platform CI awaits remote results; see [M
 |---|---|---|---|
 | Component Model synchronous profile | `WebAssembly/component-model@d98a0c4553fba25d707810777a589bf17a068db6` | 29 files, 1,118 passed, 0 deferred/failed/skip; async files run separately | Passed (selected profile) |
 | WASI 0.2 interface surface | `spec/wasi-02-inventory.json` | Exact match between Rust constants and JSON contract | Passed |
-| WASI HTTP proxy | incoming-handler 0.2.0/0.2.4/0.2.9/0.2.12 | Registry, positive resource injection, negative missing-response fixture | Passed |
+| WASI HTTP proxy | incoming-handler 0.2.0/0.2.3/0.2.4/0.2.9/0.2.12 | Registry, positive resource injection, negative missing-response fixture | Passed |
 | Capability security | deny-by-default context | filesystem escape, outgoing authority confusion, socket denial | Passed |
 | HTTP security limits | CLI configuration and context limits | request/response headers/body, fuel, deadline, cancellation | Passed |
 | Release supply chain | Cargo.lock, cargo-deny, SPDX 2.3 | gated platform archives, SHA-256, two-build reproducibility | Passed |

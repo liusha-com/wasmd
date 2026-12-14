@@ -1,5 +1,5 @@
 //! Start /slow, then call /fast. The second request finishes first.
-#![cfg(target_os = "wasi")]
+#![cfg(all(target_os = "wasi", target_env = "p2"))]
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 use wasmd_http::{Request, Response};
@@ -13,6 +13,19 @@ async fn handle(count: Rc<Cell<u32>>, request: Request) -> Response {
     count.set(entry);
     if request.path == "/slow" {
         tokio::time::sleep(Duration::from_secs(1)).await;
+    } else if request.path == "/wait" {
+        // A second handler must enter this instance to release the first.
+        let next_request = async {
+            while count.get() == entry {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(30), next_request)
+            .await
+            .is_err()
+        {
+            return Response::new(504, "No second request");
+        }
     }
     Response::json(200, &entry)
 }

@@ -90,7 +90,14 @@ pub(super) fn resolve(
     Ok(path)
 }
 
-fn normalize_digest(raw: &str) -> Result<String, CliError> {
+pub(super) fn snapshot_build(path: &Path, cache: &Path) -> Result<PathBuf, CliError> {
+    let directory = cache.join("local");
+    fs::create_dir_all(&directory).map_err(io_error)?;
+    let file = File::open(path).map_err(io_error)?;
+    store_asset(&directory, file, None, u64::MAX).map(|(path, _)| path)
+}
+
+pub(super) fn normalize_digest(raw: &str) -> Result<String, CliError> {
     let digest = raw.strip_prefix("sha256:").unwrap_or(raw);
     if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(CliError::input(
@@ -267,7 +274,7 @@ fn store_asset(
     Ok((path, digest))
 }
 
-fn copy_wasm(
+pub(super) fn copy_wasm(
     mut reader: impl Read,
     mut target: impl Write,
     limit: u64,

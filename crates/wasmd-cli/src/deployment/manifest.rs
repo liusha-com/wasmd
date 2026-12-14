@@ -30,9 +30,11 @@ struct Manifest {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Service {
-    source: String,
+    pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    sha256: Option<String>,
+    pub build: Option<super::build::Settings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -297,20 +299,44 @@ struct Project {
     routes: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+fn read_manifest(path: &Path) -> Result<Manifest, CliError> {
+    let file = fs::File::open(path)
+        .map_err(|err| CliError::input(format!("{}: {err}", path.display())))?;
+    let manifest: Manifest = yaml_serde::from_reader(file)
+        .map_err(|err| CliError::input(format!("{}: {err}", path.display())))?;
+    if manifest.services.is_empty() {
+        return Err(CliError::usage(
+            "deployment must define at least one service",
+        ));
+    }
+    Ok(manifest)
+}
+
+pub(super) fn builds(path: &Path, deploy: bool) -> Result<BTreeMap<String, Service>, CliError> {
+    if deploy {
+        return Ok(Project::load(path)?.manifest.services);
+    }
+    // Compiling a release must not require production credentials or env_file.
+    let mut manifest = read_manifest(path)?;
+    let base = path.parent().expect("absolute manifest");
+    let vars = dotenv(&base.join(".env"), true)?;
+    for (name, service) in &mut manifest.services {
+        if !valid_name(name) {
+            return Err(CliError::usage(format!("invalid service name {name:?}")));
+        }
+        if service.build.is_some() {
+            service.prepare_source(&vars)?;
+        }
+    }
+    Ok(manifest.services)
+}
+
 impl Project {
     fn load(path: &Path) -> Result<Self, CliError> {
         let base = path
             .parent()
             .ok_or_else(|| CliError::input("deployment manifest has no parent directory"))?;
-        let file = fs::File::open(path)
-            .map_err(|err| CliError::input(format!("{}: {err}", path.display())))?;
-        let mut manifest: Manifest = yaml_serde::from_reader(file)
-            .map_err(|err| CliError::input(format!("{}: {err}", path.display())))?;
-        if manifest.services.is_empty() {
-            return Err(CliError::usage(
-                "deployment must define at least one service",
-            ));
-        }
+        let mut manifest = read_manifest(path)?;
         let vars = dotenv(&base.join(".env"), true)?;
         let project = manifest
             .name
@@ -415,6 +441,13 @@ impl Plan {
                         err
                     },
                 )?;
+            // A new build can overwrite the same source name. Keep the old
+            // binary available for rollback, even after a failed replacement.
+            let artifact = if service.build.is_some() && service.sha256.is_none() {
+                source::snapshot_build(&artifact, &cache)?
+            } else {
+                artifact
+            };
             let peers = project.routes.remove(&name).expect("validated routes");
             let rules = project.rules.remove(&name).expect("validated mounts");
             services.insert(
@@ -468,8 +501,13 @@ impl Plan {
                 let isolate_on_failure = service.on_failure.take().as_deref() == Some("isolate");
                 // Compare the effective settings, including secret values, only in memory.
                 // Peer changes matter for live HTTP routing but must not replay completed jobs.
+                // Build flags only affect a running guest through the output bytes.
+                let built = service.build.take().is_some();
+                let digest = built
+                    .then(|| artifact.file_stem().and_then(|s| s.to_str()))
+                    .flatten();
                 let config_hash = Sha256::digest(
-                    serde_json::to_vec(&(&self.project, &service, &rules))
+                    serde_json::to_vec(&(&self.project, &service, &rules, digest))
                         .map_err(|e| CliError::input(e.to_string()))?,
                 )
                 .into();
@@ -478,6 +516,9 @@ impl Plan {
                 )
                 .into();
                 let mut command = service.command(base, &config, &exe, &artifact, &rules)?;
+                if built {
+                    command.env(super::BUILD_SOURCE, base.join(&service.source));
+                }
                 network::configure(&mut command, &dir, generation, &name, &service, peers)?;
                 Ok(ServiceSpec {
                     instance: crate::instances::Instance::service(
@@ -498,6 +539,18 @@ impl Plan {
 }
 
 impl Service {
+    fn prepare_source(&mut self, vars: &Variables) -> Result<(), CliError> {
+        self.source = expand(&self.source, vars)?;
+        if let Some(sha) = &mut self.sha256 {
+            *sha = expand(sha, vars)?;
+        }
+        source::validate(&self.source, self.sha256.as_deref())?;
+        if let Some(build) = &mut self.build {
+            build.prepare(&self.source, |value| expand(value, vars))?;
+        }
+        Ok(())
+    }
+
     fn prepare(
         &mut self,
         base: &Path,
@@ -505,11 +558,7 @@ impl Service {
         project: &str,
         volumes: &BTreeMap<String, Option<storage::Volume>>,
     ) -> Result<crate::volumes::Rules, CliError> {
-        self.source = expand(&self.source, vars)?;
-        if let Some(sha) = &mut self.sha256 {
-            *sha = expand(sha, vars)?;
-        }
-        source::validate(&self.source, self.sha256.as_deref())?;
+        self.prepare_source(vars)?;
         for value in self
             .ports
             .iter_mut()

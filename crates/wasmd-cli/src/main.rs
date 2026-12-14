@@ -9,6 +9,7 @@ mod instances;
 mod launch;
 mod limits;
 mod metrics;
+mod sdk;
 mod server;
 mod upgrade;
 mod volumes;
@@ -222,7 +223,7 @@ fn cli_arguments(mut input: impl Iterator<Item = OsString>) -> (Vec<OsString>, b
                 && !launch::is_flag(&text)
                 && !matches!(
                     text.as_ref(),
-                    "--async" | "-d" | "--detach" | "--remove" | "--external"
+                    "--async" | "-d" | "--detach" | "--remove" | "--external" | "--build"
                 );
             output.push(argument);
             if takes_value {
@@ -261,6 +262,7 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
         "test-wasi" => test_wasi_command(&arguments),
         "ps" => instances::command(&arguments, json_output),
         "stop" | "rm" => instances::manage(&command, &arguments, json_output),
+        "build" => deployment::build(&arguments),
         "compose" => deployment::compose(&arguments, json_output),
         "autostart" => autostart::command(&arguments, json_output),
         "__supervise" => deployment::supervise(&arguments),
@@ -379,6 +381,19 @@ fn write_human_output(output: &str) -> io::Result<()> {
                     io::stdout(),
                     "Wasmd {current} is up to date (latest stable: {latest})."
                 )?;
+            }
+        }
+        Some("build") => {
+            if let Some(artifacts) = value["artifacts"].as_array() {
+                for artifact in artifacts {
+                    writeln!(
+                        io::stdout(),
+                        "Built {} -> {} (sha256 {})",
+                        artifact["service"].as_str().unwrap_or_default(),
+                        artifact["path"].as_str().unwrap_or_default(),
+                        artifact["sha256"].as_str().unwrap_or_default(),
+                    )?;
+                }
             }
         }
         Some("up") => {
@@ -1181,6 +1196,8 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                 ));
             }
             let component = engine.compile_component(&bytes).map_err(compile_error)?;
+            let sdk_network = sdk::uses_network(&component);
+            wasi_02 |= sdk_network;
             let wasi_02_command = command_export_name(&component);
             let wasi_03_command = wasi_03_command_export_name(&component);
             let command_export = wasi_02_command.or(wasi_03_command);
@@ -1210,7 +1227,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                 for argument in &wasi_arguments {
                     builder = builder.argument(argument);
                 }
-                builder = network.component(builder)?;
+                builder = network.component(builder, sdk_network)?;
                 for (key, value) in &wasi_environment {
                     builder = builder.environment(key, value);
                 }
@@ -1244,7 +1261,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                 wasi_context.as_ref(),
                 wasi_02,
                 wasi_03,
-                network.asynchronous,
+                &network,
             );
         }
         let invoke = invoke.unwrap_or_else(|| "_start".to_owned());
@@ -1404,7 +1421,7 @@ fn run_component(
     wasi_context: Option<&Arc<Wasi02Ctx>>,
     wasi_02: bool,
     wasi_03: bool,
-    asynchronous: bool,
+    network: &launch::NetworkOptions,
 ) -> Result<String, CliError> {
     let arguments = arguments
         .iter()
@@ -1423,6 +1440,13 @@ fn run_component(
             add_wasi_03_to_linker(&mut linker, context);
         }
     }
+    let sdk_network = sdk::uses_network(component);
+    if sdk_network {
+        let mut core = Linker::new();
+        wasmd::add_wasi_to_linker_async(&mut core, &sdk::network_context(network)?);
+        sdk::link_network(&mut linker, &core);
+    }
+    let asynchronous = network.asynchronous || sdk_network;
     let timeout = timeout_ms.map(|ms| CommandDeadline::start(engine, &mut store, ms));
     let instantiate =
         |store: &mut wasmd::Store| engine.instantiate_component(component, &linker, store);
@@ -2041,7 +2065,8 @@ fn usage() -> String {
         "  wasmd stop [-t|--timeout SECONDS] TARGET [TARGET...]\n",
         "  wasmd rm [-f|--force] TARGET [TARGET...]\n",
         "  wasmd autostart enable [--external] | status | restore | disable [--json]\n",
-        "  wasmd compose [-f FILE] [up [-d] | down [--remove] | ps [-a|--all] [-q|--quiet] [--json] | logs [-f] [SERVICE...] | config] (default: wasmd.yaml)\n",
+        "  wasmd build [-f FILE] [SERVICE...] [--json]\n",
+        "  wasmd compose [-f FILE] [up [-d] [--build] | build [SERVICE...] | down [--remove] | ps [-a|--all] [-q|--quiet] [--json] | logs [-f] [SERVICE...] | config] (default: wasmd.yaml)\n",
         "  wasmd volume create <NAME> | inspect <NAME> | ls | rm NAME [NAME...]\n",
         "  wasmd volume prune [--dry-run] [-a|--all] [-f|--force]\n",
         "  wasmd validate <module-component-or-wit> [--json]\n",

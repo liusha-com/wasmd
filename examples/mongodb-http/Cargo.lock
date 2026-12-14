@@ -1211,9 +1211,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
- "tokio",
- "wasmd-http",
- "wasmd-mongodb-driver",
+ "wasmd-sdk",
 ]
 
 [[package]]
@@ -1221,6 +1219,15 @@ name = "wasmd-net"
 version = "0.1.0"
 dependencies = [
  "wasi",
+]
+
+[[package]]
+name = "wasmd-sdk"
+version = "0.4.0"
+dependencies = [
+ "tokio",
+ "wasmd-http",
+ "wasmd-mongodb-driver",
 ]
 
 [[package]]

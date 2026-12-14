@@ -5,7 +5,7 @@ one WASI context. They apply to command guests and HTTP handlers and remain
 independent of `--allow-http`. For deployment, set
 [`allow_tcp`, `allow_tls`, `allow_dns` and `tls_ca` on each Compose service](compose.md#outbound-network-permissions).
 Use the [Rust bindings](../bindings/rust/wasmd-net/)
-in a `wasm32-wasip1` guest or build the [MongoDB driver example](../examples/mongodb-official/).
+in a `wasm32-wasip2` guest or build the [MongoDB driver example](../examples/mongodb-official/).
 
 The [MongoDB HTTP example](../examples/mongodb-http/) keeps its driver
 client and network descriptors across calls by opting into
@@ -32,11 +32,24 @@ names you control, or use literal IPs when the destination must be fixed.
 A raw TCP grant permits any bytes, including a guest-controlled TLS handshake.
 Grant only `--allow-tls` when the host must enforce certificate verification.
 
-Core TLS uses rustls with TLS 1.2 and 1.3. The host checks certificate trust
+SDK and Core TLS use rustls with TLS 1.2 and 1.3. The host checks certificate trust
 and DNS name or IP identity. A missing trust store, invalid certificate or
 incorrect identity fails the connection. An explicit bundle stays on the
 host. This API provides client TLS with server authentication. It does not
 expose client certificates, TLS listeners or STARTTLS.
+
+## Rust SDK components
+
+The Rust SDK targets WASI Preview 2. Standard environment, CLI, clocks and
+filesystem imports come from WASI 0.2. Wasmd's versioned
+[net-v1 interface](../bindings/rust/component-types/guest.wit) provides
+TCP, verified TLS, DNS queries and MongoDB SRV discovery. The runtime
+enables asynchronous execution for commands importing this interface.
+
+A network handle belongs to the SDK socket table of one instance. Use
+`wasmd_sdk::net::Stream` for reads, writes, readiness and close. Passing
+a socket number to the standard library's file APIs would address the
+component adapter's separate file table.
 
 ## Core modules
 
@@ -107,6 +120,7 @@ allows up to 64 simultaneous TCP connections per context. Connect and blocking
 I/O use 30-second deadlines. WASI 0.3 receive streams participate in waitable
 sets. Connect and writes under backpressure may wait inside a host call.
 
-Components supply their own TLS implementation over raw TCP. The host TLS,
-TXT and MongoDB SRV imports above are Core-only. Component bind, listen,
+Components using only standard WASI sockets supply their own TLS over TCP.
+SDK components can also use the host TLS, TXT and MongoDB SRV imports
+through `wasmd:guest/net-v1@1.0.0`. Component bind, listen,
 UDP and advanced socket options are outside this profile.

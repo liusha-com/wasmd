@@ -1,10 +1,10 @@
-#[cfg(not(target_os = "wasi"))]
+#[cfg(not(all(target_os = "wasi", target_env = "p2")))]
 fn main() {
-    eprintln!("Build this guest for wasm32-wasip1 and run it with wasmd.");
+    eprintln!("Build this guest for wasm32-wasip2 and run it with wasmd.");
     std::process::exit(2);
 }
 
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
 fn main() -> std::io::Result<()> {
     use std::{env, io, time::Duration};
     use wasmd_mongodb::{Client, Network, bson::doc};

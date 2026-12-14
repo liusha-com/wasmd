@@ -1,7 +1,7 @@
 {
   "schema": "wasmd.wasi-02-inventory/v1",
   "locked_release": "0.2.12",
-  "supported_versions": ["0.2.0", "0.2.4", "0.2.9", "0.2.12"],
+  "supported_versions": ["0.2.0", "0.2.3", "0.2.4", "0.2.9", "0.2.12"],
   "interface_families": [
     "wasi:io/error",
     "wasi:io/poll",
@@ -34,6 +34,7 @@
   ],
   "incoming_handler_exports": [
     "wasi:http/incoming-handler@0.2.0",
+    "wasi:http/incoming-handler@0.2.3",
     "wasi:http/incoming-handler@0.2.4",
     "wasi:http/incoming-handler@0.2.9",
     "wasi:http/incoming-handler@0.2.12"

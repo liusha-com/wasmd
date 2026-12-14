@@ -1,7 +1,8 @@
 name: mongodb-http
 services:
   api:
-    source: ./target/wasm32-wasip1/release/wasmd_mongodb_http.wasm
+    source: ./target/wasm32-wasip2/release/wasmd_mongodb_http.wasm
+    build: { lib: true, locked: true }
     lifecycle: persistent
     timeout_ms: 180000
     fuel: 20000000000

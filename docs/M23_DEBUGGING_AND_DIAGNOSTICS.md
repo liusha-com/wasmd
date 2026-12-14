@@ -614,8 +614,8 @@ let _ = result; // Preserve the original typed result/Trap.
 bash scripts/check-m23-4.sh
 ```
 
-Requires installed `wasm32-wasip1` and the existing pinned Core/Threads repositories; it does not
-install targets or fetch specifications. The script compiles `tests/fixtures/dwarf_trap.rs` using
+Install `wasm32-unknown-unknown` for this Core fixture and provide the pinned Core and Threads
+checkouts before running the script. It compiles `tests/fixtures/dwarf_trap.rs` using
 stable Rust with `debuginfo=2`, `opt-level=0` and `panic=abort`, sets `WASMD_DWARF_FIXTURE` for all
 test gates, and restores the previous environment value. Ordinary cargo runs without that variable
 do not compile/run the real-Rust fixture case; acceptance explicitly supplies it. Synthetic DWARF
@@ -799,7 +799,7 @@ error, but this is not general OOM or disk-failure recovery. Diagnostic cost rem
 
 ### M23.5 local acceptance
 
-`scripts/check-m23-5.sh` uses the existing pinned specifications and installed `wasm32-wasip1`
+`scripts/check-m23-5.sh` uses the existing pinned specifications and installed `wasm32-unknown-unknown`
 target. It compiles the real Rust fixture, supplies its environment path for the test gates,
 and restores that variable on exit. Without the variable, ordinary cargo runs do not exercise
 the real-Rust CLI/source-map case. The script runs workspace and interpreter-only tests, strict

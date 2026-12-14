@@ -1,30 +1,27 @@
 use super::routes::{self, Route, error};
 use futures_util::TryStreamExt;
-use mongodb::{
-    Client, IndexModel,
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, OnceCell},
+    env,
+};
+use wasmd_sdk::http::{Request, Response};
+use wasmd_sdk::mongodb::{
+    ClientPool, IndexModel,
     bson::{Bson, doc, oid::ObjectId},
     error::Result,
     options::{ClientOptions, FindOneAndUpdateOptions, FindOptions, ReturnDocument},
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::{cell::Cell, env};
-use tokio::sync::OnceCell;
-use wasmd_http::{Request, Response};
 
 const COLLECTION: &str = "wasmd_http_jobs";
-
-/// Kept by the worker for its entire lifetime. The driver owns the socket pool.
-struct Backend {
-    id: String,
-    client: Client,
-    database: String,
-}
 
 pub struct State {
     instance: String,
     requests: Cell<u64>,
-    backend: OnceCell<Backend>,
+    pool: ClientPool,
+    client_id: OnceCell<String>,
+    database: Option<String>,
 }
 
 impl Default for State {
@@ -32,7 +29,9 @@ impl Default for State {
         Self {
             instance: ObjectId::new().to_hex(),
             requests: Cell::new(0),
-            backend: OnceCell::new(),
+            pool: ClientPool::with_options_fn(Self::options),
+            client_id: OnceCell::new(),
+            database: env::var("MONGO_DATABASE").ok(),
         }
     }
 }
@@ -58,31 +57,30 @@ impl Job {
     }
 }
 
-impl Backend {
-    async fn connect() -> Result<Self> {
+impl State {
+    async fn options() -> Result<ClientOptions> {
         let uri = env::var("MONGO_URI").unwrap_or_else(|_| {
             "mongodb://localhost:27017/?directConnection=true&compressors=zlib".into()
         });
         let mut options = ClientOptions::parse(uri).await?;
-        let database = env::var("MONGO_DATABASE")
-            .ok()
-            .or_else(|| options.default_database.clone())
-            .unwrap_or_else(|| "wasmd_demo".into());
         // Concurrent handlers share the pool. Honor explicit URI settings.
         let pool_size = if cfg!(feature = "async-http") { 2 } else { 1 };
         if options.max_pool_size.is_none() && options.min_pool_size.unwrap_or(0) <= pool_size {
             options.max_pool_size = Some(pool_size);
         }
-        let client = Client::with_options(options)?;
-        Ok(Self {
-            id: ObjectId::new().to_hex(),
-            client,
-            database,
-        })
+        Ok(options)
     }
 
     async fn run(&self, operation: Route) -> Result<Response> {
-        let db = self.client.database(&self.database);
+        let client = self.pool.client().await?;
+        // Label the shared client only after initialization has succeeded.
+        let client_id = self.client_id.get_or_init(|| ObjectId::new().to_hex());
+        let db = match &self.database {
+            Some(name) => client.database(name),
+            None => client
+                .default_database()
+                .unwrap_or_else(|| client.database("wasmd_demo")),
+        };
         let jobs = db.collection::<Job>(COLLECTION);
         let ok = || Response::json(200, &json!({"ok": true}));
         let response = match operation {
@@ -164,22 +162,16 @@ impl Backend {
                 ok()
             }
         };
-        Ok(response)
+        Ok(response.header("x-mongodb-client", client_id))
     }
-}
 
-impl State {
     async fn dispatch(&self, request: Request) -> Result<Response> {
         let operation = match routes::parse(&request) {
             Ok(Route::Health) => return Ok(Response::json(200, &json!({"ok": true}))),
             Ok(operation) => operation,
             Err(response) => return Ok(response),
         };
-        let backend = self.backend.get_or_try_init(Backend::connect).await?;
-        Ok(backend
-            .run(operation)
-            .await?
-            .header("x-mongodb-client", &backend.id))
+        self.run(operation).await
     }
 }
 

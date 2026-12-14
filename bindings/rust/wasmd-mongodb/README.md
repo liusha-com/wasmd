@@ -1,36 +1,32 @@
 # MongoDB Rust driver for Wasmd
 
-This standalone path dependency re-exports the public API of the
+This package re-exports the public API of the
 [MongoDB Rust driver 2.8.2](https://docs.rs/mongodb/2.8.2/mongodb/).
-It targets `wasm32-wasip1` and requires the [Wasmd network imports](../../../docs/network.md).
+It targets `wasm32-wasip2` and requires the [Wasmd network imports](../../../docs/network.md).
 The WASI transport uses [wasmd-net](../wasmd-net/). BSON, the wire protocol,
 server selection, authentication, compression and the pool run inside Wasm.
 
-## Prepare once per checkout
-
-From the Wasmd repository root, run
-
-```sh
-rustup target add wasm32-wasip1
-python3 bindings/rust/wasmd-mongodb/prepare.py
-```
-
-Python 3.11+ downloads the official Apache-2.0 source archive, checks its pinned
-SHA-256 digest and generates `.generated/mongodb` beneath this directory. To
-use an offline copy, pass the path to `mongodb-2.8.2.crate` as the sole argument.
-The generated dependency and its upstream license stay local. Rerun the script
-after any changes to the adapters. Keep this directory and its sibling
-`wasmd-net` together when relocating the package.
-
 ## Use in another Rust project
 
-For an application next to the Wasmd repository, add these dependencies to
-the application's `Cargo.toml`. Adjust the path relative to that manifest.
+Install the Rust target with `rustup target add wasm32-wasip2`. The Wasmd
+repository includes the [adapted driver](driver/) and its [Apache-2.0
+license](driver/LICENSE). Cargo builds these sources directly. Python and a
+separate MongoDB source download are unnecessary for application builds.
+
+For a Git dependency, select a Wasmd tag containing the bundled driver
+(starting with `v0.4.0`). The driver package version remains `2.8.2`.
 
 ```toml
 [dependencies]
-mongodb = { package = "wasmd-mongodb-driver", path = "../wasmd/bindings/rust/wasmd-mongodb" }
+mongodb = { package = "wasmd-mongodb-driver", git = "https://github.com/liusha-com/wasmd.git", tag = "v0.4.0" }
 tokio = { version = "1", features = ["rt", "time", "macros"] }
+```
+
+For a local checkout next to the application, replace just the `mongodb`
+line. Keep this directory and `wasmd-net` together if you copy the sources.
+
+```toml
+mongodb = { package = "wasmd-mongodb-driver", path = "../wasmd/bindings/rust/wasmd-mongodb" }
 ```
 
 ```rust
@@ -46,7 +42,7 @@ async fn main() -> mongodb::error::Result<()> {
 }
 ```
 
-Compile with `cargo build --release --target wasm32-wasip1`. For a persistent
+Compile with `cargo build --release --target wasm32-wasip2`. For a persistent
 HTTP service, retain the current-thread Tokio runtime and a single `Client`
 for the lifetime of each instance. Clone the client handle for requests.
 Call `shutdown` only when the application has finished using the pool.
@@ -69,28 +65,20 @@ loop exits and before it joins the monitors. A guest can therefore call
 `Client::shutdown().await` immediately after creating the client, including
 when Wasmd denies the initial monitor connections.
 
-To upgrade a vendored driver, copy the revised `prepare.py` from your reviewed
-Wasmd revision. If your vendoring script pins the generator checksum, update
-that pin after reviewing and merging any local adaptations. Run the generator
-again, rebuild the guest with its lockfile, and replace the deployed Wasm
-artifact. The official `mongodb-2.8.2.crate` archive and its SHA-256 pin stay
-the same. Applications can keep an outer shutdown deadline for other pending
-resources such as cursors and sessions.
-
-For a checkout using the shared binding, run the following from the Wasmd
-repository root, substituting the application's Cargo manifest and build
-flags. Rebuild each binary or library that links the driver, including any
-separately deployed worker. Update any pinned guest digest in `wasmd.yaml`.
+To upgrade, update the Git tag or local checkout, refresh the application's
+lockfile and rebuild each guest that links the driver, including separately
+deployed workers. Update any pinned guest digest in `wasmd.yaml`. Applications
+can keep an outer shutdown deadline for other pending resources such as
+cursors and sessions. From the application directory, run
 
 ```sh
-python3 bindings/rust/wasmd-mongodb/prepare.py
-cargo build --locked --release --target wasm32-wasip1 --manifest-path ../app/Cargo.toml
+cargo build --locked --release --target wasm32-wasip2
 ```
 
 Replacing the Wasmd executable alone leaves the old driver inside existing
 Wasm files.
 
-The following regression builds a locked `wasm32-wasip1` guest and runs it
+The following regression builds a locked `wasm32-wasip2` guest and runs it
 with a temporary Wasmd configuration and no network grants. It creates four
 clients in succession, immediately shuts each one down, and checks that both
 seed monitors reported denied connections and that shutdown completed within
@@ -147,11 +135,30 @@ uses a separate seed grant. See the [runnable example and limitations](../../../
 With a release build of Wasmd on your PATH, run in this directory
 
 ```sh
-cargo test --target wasm32-wasip1 --release --lib --no-run
-wasmd run target/wasm32-wasip1/release/deps/wasmd_mongodb_driver-*.wasm -- --test-threads=1
+cargo test --target wasm32-wasip2 --release --lib --no-run
+wasmd run target/wasm32-wasip2/release/deps/wasmd_mongodb_driver-*.wasm -- --test-threads=1
 ```
 
 If the directory contains multiple test binaries, pass the exact executable
 path printed by Cargo. The timer tests use a paused Tokio clock to simulate
 an hour of inactivity, stalled transfers, and independent read/write progress.
 These tests need no network access.
+
+## Verify or regenerate the bundled sources
+
+Maintainers can reproduce `driver/` with Python 3.11+ from this directory.
+The generator verifies the SHA-256 of the official `mongodb-2.8.2.crate`
+archive before applying the WASI adaptations and copying the files in
+[`adapter/`](adapter/). The port also adjusts BSON document serialization,
+the topology diff lifetime, optional encryption code and zlib matching.
+
+```sh
+python3 prepare.py --check /path/to/mongodb-2.8.2.crate
+python3 prepare.py /path/to/mongodb-2.8.2.crate
+```
+
+The first command compares the complete driver tree without writing it.
+The second regenerates the sources after adapter or generator changes.
+Omitting the archive path reuses an existing archive in `.generated/` or
+fetches it from crates.io. Review the resulting diff and keep `driver/`
+in sync with the generator, including the original license.

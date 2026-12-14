@@ -14,7 +14,8 @@ use std::{
 const HELP: &str = "\
 Usage: wasmd compose [-f FILE] [COMMAND] [OPTIONS]
 
-  up [-d, --detach]                  Start and stream logs, or use -d to start or update in the background
+  build [SERVICE...]                 Build configured Rust services for wasm32-wasip2
+  up [-d, --detach] [--build]        Start and stream logs, or use -d to start or update in the background
   down [--remove]                    Stop and remove services. --remove also deletes unused project volumes
   ps [-a, --all] [-q, --quiet] [--json]  List project instances. --all includes stopped instances, --quiet prints IDs
   logs [-f, --follow] [--tail N] [SERVICE...]  Show or follow service logs
@@ -34,7 +35,7 @@ pub(crate) fn compose(args: &[OsString], json: bool) -> Result<String, CliError>
     if matches!(action, Some("--help" | "-h" | "help")) {
         return Ok(HELP.to_owned());
     }
-    if matches!(action, None | Some("-d" | "--detach")) {
+    if matches!(action, None | Some("-d" | "--detach" | "--build")) {
         return super::up(args, json);
     }
     let mut options = args[..offset].to_vec();
@@ -44,6 +45,7 @@ pub(crate) fn compose(args: &[OsString], json: bool) -> Result<String, CliError>
     }
     options.extend_from_slice(rest);
     match action {
+        Some("build") => super::build(&options),
         Some("up") => super::up(&options, json),
         Some("down") => super::down(&options),
         Some("ps") => {

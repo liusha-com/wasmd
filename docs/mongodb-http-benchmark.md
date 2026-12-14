@@ -16,11 +16,10 @@ Use a release build, Python 3.11+, OpenSSL and Docker with Linux containers.
 From the repository root, run
 
 ```sh
-rustup target add wasm32-wasip1
-python3 bindings/rust/wasmd-mongodb/prepare.py
+rustup target add wasm32-wasip2
 cargo build --release --locked -p wasmd-cli
-cargo build --release --locked --target wasm32-wasip1 --manifest-path examples/mongodb-http/Cargo.toml
-guest=examples/mongodb-http/target/wasm32-wasip1/release/wasmd_mongodb_http.wasm
+cargo build --release --locked --target wasm32-wasip2 --manifest-path examples/mongodb-http/Cargo.toml
+guest=examples/mongodb-http/target/wasm32-wasip2/release/wasmd_mongodb_http.wasm
 
 python3 scripts/bench-mongodb-http.py target/release/wasmd "$guest" \
   --workers 1 --concurrency 4 --requests 20 --output target/mongodb-http.json
@@ -51,14 +50,15 @@ still fails the run. Each phase must have at least one successful response.
 We ran the release binaries on Windows with a temporary local Docker
 `mongo:8.0` server, TLS, SCRAM-SHA-256 and zlib. Both runs used four clients,
 a queue capacity of four and two documents. Only the host had build overrides.
-The guest used `opt-level="s"` and `strip=true`. After preparing the
-driver and target above, these PowerShell commands reproduce the setup.
+The original WASI Preview 1 guest used `opt-level="s"` and `strip=true`. To measure the
+current WASI Preview 2 component with the same settings, install the target
+above and run these PowerShell commands.
 
 ```powershell
 cargo build --release --locked -p wasmd-cli `
   --config profile.release.lto=false --config profile.release.codegen-units=16 --config profile.release.opt-level=2
-cargo build --release --locked --target wasm32-wasip1 --manifest-path examples/mongodb-http/Cargo.toml
-$guest = "examples/mongodb-http/target/wasm32-wasip1/release/wasmd_mongodb_http.wasm"
+cargo build --release --locked --target wasm32-wasip2 --manifest-path examples/mongodb-http/Cargo.toml
+$guest = "examples/mongodb-http/target/wasm32-wasip2/release/wasmd_mongodb_http.wasm"
 python scripts/bench-mongodb-http.py target/release/wasmd.exe $guest `
   --workers 2 --requests 100 --concurrency 4 --output target/mongodb-http2-final.json
 python scripts/bench-mongodb-http.py target/release/wasmd.exe $guest `

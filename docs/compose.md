@@ -29,6 +29,8 @@ wasmd volume inspect echo-demo_history
 
 | Command | Effect |
 | --- | --- |
+| `wasmd build [SERVICE...]` | [Build local Rust services](build.md) without starting them. |
+| `wasmd compose up -d --build` | Build the configured services before applying the deployment. |
 | `wasmd compose up -d` | Start a background project or apply changes to one that is already running. |
 | `wasmd compose -f FILE up` | Select a different manifest. Its canonical path identifies the running project. |
 | `wasmd compose config` | Check references, dependencies, mounts and networks before startup. Render settings with guest environment values redacted. Use `--services` to list service names. |
@@ -179,6 +181,12 @@ across boot recovery. To deliberately rerun one, remove its exited record with
 
 ## Applying changes
 
+For a trusted source checkout, `wasmd compose up -d --build` first compiles
+services with a [build section](build.md). A normal `up -d` and boot recovery
+only read the existing artifacts. For services that declare `build`, Wasmd
+checks the output bytes even when the filename stays the same. Replacing
+an artifact can therefore trigger an update without a YAML change.
+
 After editing `wasmd.yaml`, run `wasmd compose up -d` again from the same
 directory, or select the same manifest with `-f`. The command re-reads the
 invoking shell's variables, `.env` and each `env_file`. It starts new or
@@ -316,9 +324,10 @@ runtime safety checks and explicit pool or snapshot budgets still apply.
 
 ### Persistent HTTP workers
 
-Use a Core module that exports `wasmd_http_handle` or `wasmd_http_poll` and
-set `ports` or `expose` to select HTTP execution. The [Rust HTTP bindings](../bindings/rust/wasmd-http/)
-generate these entry points for a `wasm32-wasip1` library.
+Set `ports` or `expose` to select HTTP execution. The [Rust HTTP bindings](../bindings/rust/wasmd-http/)
+export `wasmd-http-handle` or `wasmd-http-poll` from a `wasm32-wasip2`
+component. Existing Core modules keep their `wasmd_http_handle` and
+`wasmd_http_poll` exports.
 
 ```yaml
 services:
@@ -329,7 +338,7 @@ services:
 ```
 
 The `lifecycle` field maps to `--lifecycle` and accepts `fresh`, `pool`,
-`snapshot` or `persistent`. A module exporting `wasmd_http_poll` uses
+`snapshot` or `persistent`. An SDK component exporting `wasmd-http-poll` or a Core module exporting `wasmd_http_poll` uses
 `persistent` automatically and rejects the other policies. It can interleave
 up to 64 active requests in one instance, then leaves additional work in
 the shared queue. A suspended request can time out independently. For
@@ -337,7 +346,7 @@ graceful shutdown, stop the service first with `wasmd stop -t 10 PROJECT/api`
 using your project name. Direct `compose down` can interrupt active requests.
 See [async worker lifetimes](M20_INSTANCE_LIFECYCLE.md#asynchronous-core-http-workers).
 
-With `wasmd_http_handle` and `persistent`, a worker handles requests serially
+With the serial handler and `persistent`, a worker handles requests serially
 in one instance. Each worker has its own memory and client pool.
 Any worker can receive any request. Keep user-specific state local to the
 request. Traps, exhausted fuel, execution timeouts and invalid responses
@@ -391,12 +400,13 @@ for every advertised node and port. Discovery alone grants no connection.
 
 `network_mode: none` and services attached only to `internal: true`
 networks reject outbound grants. Components can use `allow_tcp` for address
-lookup and TCP. Host TLS and independent DNS grants require a Core guest.
+lookup and TCP. Host TLS and independent DNS grants require the Wasmd SDK
+network interface or its legacy Core equivalent.
 See [guest networking](network.md) for the full permission model.
 
 ## Running a WASI HTTP service
 
-`wasmd run` automatically serves a standalone WASI HTTP component on
+`wasmd run` automatically serves a standalone WASI HTTP or SDK HTTP component on
 `0.0.0.0:8080`. Use `-p` for an explicit port mapping or to serve a legacy
 Core Preview 1 HTTP module. Use `--invoke NAME` to invoke an export as a command.
 

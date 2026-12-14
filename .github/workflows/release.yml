@@ -45,13 +45,25 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           arguments: --locked --all-features
-      - name: Exercise a WASI command
+      - name: Exercise a Rust WASI Preview 2 component
         run: |
-          rustup target add wasm32-wasip1
-          rustc --target wasm32-wasip1 -O -C strip=symbols examples/hello.rs -o target/hello.wasm
-          cargo run --locked -p wasmd-cli -- run target/hello.wasm
+          rustup target add wasm32-wasip2
+          rustc --target wasm32-wasip2 -O -C strip=symbols examples/hello.rs -o target/hello.wasm
+          cargo run --locked -p wasmd-cli -- run target/hello.wasm | grep -Fx 'Hello, world from Rust on Wasmd!'
+      - name: Verify SDK component metadata and concurrent HTTP requests
+        run: |
+          cargo run --manifest-path bindings/rust/component-types/Cargo.toml --locked -- --check
+          cargo build --manifest-path bindings/rust/wasmd-http/Cargo.toml --locked --release --target wasm32-wasip2 --example async_counter
+          python3 scripts/test-async-counter.py target/debug/wasmd bindings/rust/wasmd-http/target/wasm32-wasip2/release/examples/async_counter.wasm
       - name: Check MongoDB shutdown in a single-threaded WASI guest
         run: python3 examples/mongodb-official/test-shutdown.py target/debug/wasmd
+      - name: Verify the Rust SDK and its WASI client pool
+        working-directory: bindings/rust/wasmd-sdk
+        run: |
+          cargo fmt -- --check
+          cargo test --locked --all-features
+          cargo test --locked --target wasm32-wasip2 --release --all-features --test client_pool --no-run
+          ../../../target/debug/wasmd run --timeout-ms 60000 target/wasm32-wasip2/release/deps/client_pool-*.wasm -- --test-threads=1
 
   artifacts:
     permissions:

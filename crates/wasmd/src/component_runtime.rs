@@ -175,6 +175,7 @@ pub struct ComponentLinker {
     resource_types: HashMap<String, u64>,
     functions: HashMap<String, Arc<HostComponentCallback>>,
     instance_functions: HashMap<String, HashMap<String, Arc<HostComponentCallback>>>,
+    lowered_instance_functions: HashMap<String, HashMap<String, FunctionHandle>>,
     contextual_instance_functions:
         HashMap<String, HashMap<String, Arc<ContextualHostComponentCallback>>>,
     resolved_functions: HashMap<String, ComponentFunc>,
@@ -249,6 +250,25 @@ impl ComponentLinker {
         + 'static,
     ) {
         self.functions.insert(name.into(), Arc::new(callback));
+    }
+
+    /// Supplies a Core implementation of a `wasmd:guest/` SDK import.
+    ///
+    /// The caller's linear memory is available only when a guest Core module
+    /// calls the lowered import. A direct component call returns an error.
+    /// Imports in other namespaces never resolve through this API.
+    pub fn define_lowered_instance_func(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        function: FunctionHandle,
+    ) {
+        if namespace.starts_with("wasmd:guest/") {
+            self.lowered_instance_functions
+                .entry(namespace.to_owned())
+                .or_default()
+                .insert(name.to_owned(), function);
+        }
     }
 
     /// Defines one function export on a named imported component instance.
@@ -460,6 +480,7 @@ pub struct ComponentFunc {
     resources: ComponentResourceTable,
     streams: ComponentStreamTable,
     native_async: Option<Arc<NativeAsyncLift>>,
+    native_lowered: Option<FunctionHandle>,
 }
 
 impl fmt::Debug for ComponentFunc {
@@ -489,6 +510,7 @@ impl ComponentFunc {
             resources,
             streams,
             native_async: None,
+            native_lowered: None,
         }
     }
 
@@ -4265,12 +4287,48 @@ impl ComponentInstance {
     }
 }
 
+fn check_lowered_import(
+    name: &str,
+    ty: &ComponentFunctionType,
+    core: &FunctionType,
+) -> Result<(), ComponentExecutionError> {
+    let word = |ty: ComponentValueType| {
+        matches!(
+            ty,
+            ComponentValueType::Primitive(
+                ComponentPrimitiveType::U32 | ComponentPrimitiveType::S32
+            )
+        )
+    };
+    if ty.async_
+        || ty.params.len() > wasmd_canonical_abi::MAX_FLAT_PARAMS
+        || ty.params.iter().any(|(_, ty)| !word(*ty))
+        || ty.result.is_some_and(|ty| !word(ty))
+        || core.parameters.len() != ty.params.len()
+        || core.results.len() != usize::from(ty.result.is_some())
+        || core
+            .parameters
+            .iter()
+            .chain(&core.results)
+            .any(|ty| *ty != ValueType::Number(NumberType::I32))
+    {
+        return Err(ComponentExecutionError::new(
+            ComponentExecutionErrorKind::Link,
+            format!(
+                "lowered SDK import `{name}` requires matching synchronous s32/u32 and Core i32 signatures"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_host_instance(
     outer_context: &Arc<TypeContext>,
     type_index: u32,
     callbacks: Option<&HashMap<String, Arc<HostComponentCallback>>>,
     contextual_callbacks: Option<&HashMap<String, Arc<ContextualHostComponentCallback>>>,
+    lowered: Option<&HashMap<String, FunctionHandle>>,
     outers: &[OuterEnvironment],
     universe: ResourceUniverse,
     futures: ComponentFutureTable,
@@ -4319,7 +4377,16 @@ fn build_host_instance(
     }
     for (name, function_type) in function_exports {
         let ty = context.function_type(function_type)?.clone();
-        let callback = if let Some(callback) = contextual_callbacks
+        let native = lowered.and_then(|functions| functions.get(&name));
+        let callback: Arc<HostComponentCallback> = if let Some(function) = native {
+            check_lowered_import(&name, &ty, function.function_type())?;
+            Arc::new(|_, _| {
+                Err(ComponentExecutionError::new(
+                    ComponentExecutionErrorKind::Unsupported,
+                    "lowered SDK import requires a Core caller",
+                ))
+            })
+        } else if let Some(callback) = contextual_callbacks
             .and_then(|callbacks| callbacks.get(&name))
             .cloned()
         {
@@ -4344,16 +4411,15 @@ fn build_host_instance(
                     )
                 })?
         };
-        exports.insert(
-            name,
-            ComponentExtern::Func(ComponentFunc::host(
-                ty,
-                callback,
-                resources.clone(),
-                context.clone(),
-                streams.clone(),
-            )),
+        let mut function = ComponentFunc::host(
+            ty,
+            callback,
+            resources.clone(),
+            context.clone(),
+            streams.clone(),
         );
+        function.native_lowered = native.cloned();
+        exports.insert(name, ComponentExtern::Func(function));
     }
     Ok(ComponentInstance(Arc::new(ComponentInstanceInner {
         context,
@@ -4625,7 +4691,8 @@ impl InstantiationState {
                     let callbacks = linker.instance_functions.get(&import.name.name);
                     let contextual_callbacks =
                         linker.contextual_instance_functions.get(&import.name.name);
-                    if callbacks.is_none() && contextual_callbacks.is_none() {
+                    let lowered = linker.lowered_instance_functions.get(&import.name.name);
+                    if callbacks.is_none() && contextual_callbacks.is_none() && lowered.is_none() {
                         return Err(missing_component_import(&import.name.name, "instance"));
                     }
                     self.component_instances.push(
@@ -4634,6 +4701,7 @@ impl InstantiationState {
                             type_index,
                             callbacks,
                             contextual_callbacks,
+                            lowered,
                             &self.outers,
                             self.resources.universe.clone(),
                             self.futures.clone(),
@@ -5087,6 +5155,7 @@ impl InstantiationState {
                     resources: self.resources.clone(),
                     streams: self.streams.clone(),
                     native_async,
+                    native_lowered: None,
                 });
             }
             ComponentCanonicalDefinition::Lower {
@@ -5120,6 +5189,17 @@ impl InstantiationState {
                 core_ty.async_ = async_lowering;
                 let plan = context.plan(&core_ty, CanonicalCallDirection::Lower, &adapter)?;
                 let core_type = plan_core_type(&plan);
+                if let Some(native) = &function.native_lowered {
+                    if async_lowering || native.function_type() != &core_type {
+                        return Err(ComponentExecutionError::new(
+                            ComponentExecutionErrorKind::Link,
+                            "incompatible canonical lowering of SDK import",
+                        ));
+                    }
+                    // Preserve the actual Core caller and async continuation.
+                    self.core_functions.push(native.clone());
+                    return Ok(());
+                }
                 if let Some(native) = function.native_async.as_ref().filter(|_| !async_lowering) {
                     let native = native.clone();
                     let caller = self.task.clone();
@@ -10737,6 +10817,97 @@ mod tests {
             bounded.insert_owned(1, 8).unwrap_err().kind(),
             ComponentExecutionErrorKind::Resource
         );
+    }
+
+    #[test]
+    fn sdk_lowering_preserves_the_calling_module_memory() {
+        let engine = Engine::default();
+        let bytes = wasmd_text::encode(
+            r#"(component
+                (import "wasmd:guest/test@1.0.0" (instance $sdk
+                    (export "read" (func (param "ptr" u32) (result s32)))))
+                (alias export $sdk "read" (func $read))
+                (core func $read-core (canon lower (func $read)))
+                (core module $m
+                    (import "" "read" (func $read (param i32) (result i32)))
+                    (memory 1)
+                    (data (i32.const 8) "*")
+                    (func (export "run") (result i32)
+                        i32.const 8 call $read))
+                (core instance $i
+                    (instantiate $m
+                        (with "" (instance (export "read" (func $read-core))))))
+                (func (export "run") (result u32)
+                    (canon lift (core func $i "run")))
+                (export "direct" (func $read)))"#,
+        )
+        .unwrap();
+        let component = engine.compile_component(bytes).unwrap();
+        let word = ValueType::Number(NumberType::I32);
+        let read = FunctionHandle::host_with_caller(
+            FunctionType {
+                parameters: vec![word],
+                results: vec![word],
+            },
+            |caller, values| {
+                let mut bytes = [0];
+                caller
+                    .memory(0)
+                    .unwrap()
+                    .read(expect_i32(values.first())? as usize, &mut bytes)?;
+                Ok(vec![Value::I32(bytes[0].into())])
+            },
+        );
+        let mut core = Linker::new();
+        core.define("sdk", "read", Extern::Function(read));
+        let mut linker = ComponentLinker::new();
+        linker.define_lowered_instance_func(
+            "wasmd:guest/test@1.0.0",
+            "read",
+            core.get_func("sdk", "read").unwrap(),
+        );
+        let mut store = engine.new_store();
+        let instance = engine
+            .instantiate_component(&component, &linker, &mut store)
+            .unwrap();
+        assert_eq!(
+            instance.invoke(&mut store, "run", &[]).unwrap(),
+            Some(CanonicalValue::U32(42))
+        );
+        let error = instance
+            .invoke(&mut store, "direct", &[CanonicalValue::U32(8)])
+            .unwrap_err();
+        assert_eq!(error.kind(), ComponentExecutionErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn sdk_lowering_rejects_unrelated_interfaces_and_incompatible_types() {
+        let engine = Engine::default();
+        for (namespace, signature) in [
+            ("other:guest/test@1.0.0", "(param \"ptr\" u32)"),
+            ("wasmd:guest/test@1.0.0", "(param \"ptr\" bool)"),
+            ("wasmd:guest/test@1.0.0", "(param \"ptr\" u32) (result u32)"),
+            ("wasmd:guest/test@1.0.0", "async (param \"ptr\" u32)"),
+        ] {
+            let bytes = wasmd_text::encode(&format!(
+                r#"(component (import "{namespace}" (instance (export "read" (func {signature})))))"#
+            ))
+            .unwrap();
+            let component = engine.compile_component(bytes).unwrap();
+            let mut linker = ComponentLinker::new();
+            let read = FunctionHandle::host(
+                FunctionType {
+                    parameters: vec![ValueType::Number(NumberType::I32)],
+                    results: vec![],
+                },
+                |_| Ok(vec![]),
+            );
+            linker.define_lowered_instance_func(namespace, "read", read);
+            let error = engine
+                .instantiate_component(&component, &linker, &mut engine.new_store())
+                .unwrap_err();
+            assert_eq!(error.kind(), ComponentExecutionErrorKind::Link);
+        }
     }
 
     #[test]

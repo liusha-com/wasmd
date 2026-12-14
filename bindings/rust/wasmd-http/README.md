@@ -1,7 +1,8 @@
 # Rust HTTP handlers for Wasmd
 
-Use this crate in a `wasm32-wasip1` library. The host provides HTTP parsing,
-the listener and request limits. Choose one macro per module.
+Use this crate in a `wasm32-wasip2` library. The host provides HTTP parsing,
+the listener and request limits. Choose one macro per component. Both macros
+include the WIT metadata Rust needs when linking the component.
 
 | Macro | Handler arguments | Concurrency in one instance |
 | --- | --- | --- |
@@ -56,12 +57,12 @@ wasmd_http::export!(App, handle);
 ```
 
 From the project directory, build the guest and serve it with a Wasmd CLI
-that includes the `wasmd_http_v1` imports.
+that provides the `wasmd:guest/http-v1@1.0.0` interface.
 
 ```sh
-rustup target add wasm32-wasip1
-cargo build --release --target wasm32-wasip1
-wasmd run target/wasm32-wasip1/release/counter.wasm \
+rustup target add wasm32-wasip2
+cargo build --release --target wasm32-wasip2
+wasmd run target/wasm32-wasip2/release/counter.wasm \
   -p 127.0.0.1:8080:8080 --lifecycle persistent --workers 1
 ```
 
@@ -77,9 +78,9 @@ entry. The slow route suspends for a second and lets other requests proceed.
 From the repository root, run
 
 ```sh
-cargo build --release --target wasm32-wasip1 --example async_counter \
+cargo build --release --target wasm32-wasip2 --example async_counter \
   --manifest-path bindings/rust/wasmd-http/Cargo.toml
-wasmd run bindings/rust/wasmd-http/target/wasm32-wasip1/release/examples/async_counter.wasm \
+wasmd run bindings/rust/wasmd-http/target/wasm32-wasip2/release/examples/async_counter.wasm \
   -p 127.0.0.1:8080:8080 --lifecycle persistent --workers 1
 ```
 
@@ -94,7 +95,10 @@ curl -fsS "$base/fast" -w ' fast\n'
 wait "$slow"
 ```
 
-Expect `2 fast` before `1 slow`. The async export selects persistent mode
+Expect `2 fast` before `1 slow`. To check concurrency without relying on a
+one-second delay, `/wait` holds its response until another request increments
+the counter or 30 seconds pass. `/count` reads the counter without changing it.
+The async export selects persistent mode
 automatically. For native tests, `AsyncWorker::start` returns
 `Poll::Ready(response)` or `Poll::Pending`. Use `resume(id)` to poll a pending
 handler again or `cancel(id)` to drop its future.
@@ -106,10 +110,9 @@ time to initialize. Release `RefCell` borrows before awaiting. A blocking
 call or CPU-intensive loop keeps other requests on that instance waiting
 until the handler yields.
 
-A nonblocking WASI stream with polling rights automatically registers a
-wakeup on `WouldBlock`. The socket keeps one waiter per direction. For
-explicit one-shot registration and suspension, a handler can call
-`wasmd_http::wait_io(fd, false).await?` for a read or pass `true` for a
+A nonblocking Wasmd stream can report `WouldBlock`. For explicit one-shot
+registration and suspension, call
+`wasmd_http::wait_io(stream.descriptor() as u32, false).await?` for a read or pass `true` for a
 write. Retry the socket operation on resumption. Readiness is a hint and
 the host can also wake a request on a timer. Call this helper directly in
 the handler future, since the host associates readiness with the request
@@ -130,25 +133,26 @@ durable data. Never store request secrets across calls. See the
 
 ## ABI
 
-The `export_async!` macro exports `wasmd_http_poll(id, op) -> i32` and
+See the [WIT definitions](../component-types/guest.wit) for the complete
+interface. The `export_async!` macro exports `wasmd-http-poll(id, op) -> s32` and
 accepts a `Default` state. The host supplies a distinct ID for every active
 request. Operation 0 starts a handler, 1 resumes it and 2 cancels it. A
 positive result asks for another poll after that many milliseconds. Zero
 signals a completed response or cancellation. Negative values indicate a
-protocol error. The optional `wasmd_http_v2.wait_io(fd, write)` import
+protocol error. The optional `wait-io(fd, write)` function on `wasmd:guest/http-v2@1.0.0`
 registers a one-shot socket wakeup. Both macros use the same request and
 response imports below.
 
-The `export!` macro exports `wasmd_http_handle() -> ()`. It requires an app
+The `export!` macro exports `wasmd-http-handle()`. It requires an app
 state implementing `Default` and an async function taking `&mut App` and an
 owned `Request`. Input and output use separate UTF-8 JSON metadata and raw
-body bytes in the guest's exported memory. All import arguments and return
-values are i32 in module `wasmd_http_v1`.
+body bytes in the guest's linear memory. The `wasmd:guest/http-v1@1.0.0`
+interface takes `u32` pointers and sizes, and returns `s32` values.
 
 | Import | Result |
 | --- | --- |
-| `request_head(ptr, capacity)` | Required metadata size in bytes. Copies when the buffer fits. |
-| `request_body(ptr, capacity)` | Same operation for the binary body. |
+| `request-head(ptr, capacity)` | Required metadata size in bytes. Copies when the buffer fits. |
+| `request-body(ptr, capacity)` | Same operation for the binary body. |
 | `respond(head_ptr, head_len, body_ptr, body_len)` | Copies both buffers. Returns zero on success. |
 
 Pass zero capacity to get the size before allocating the buffer. When capacity

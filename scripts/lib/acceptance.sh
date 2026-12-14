@@ -110,7 +110,7 @@ HASHES
 
 dwarf_fixture() {
     export WASMD_DWARF_FIXTURE=$out/dwarf-trap.wasm
-    gate rust-dwarf rustc --edition 2021 --target wasm32-wasip1 --crate-type cdylib -C debuginfo=2 \
+    gate rust-dwarf rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -C debuginfo=2 \
         -C opt-level=0 -C panic=abort crates/wasmd/tests/fixtures/dwarf_trap.rs -o "$WASMD_DWARF_FIXTURE"
 }
 

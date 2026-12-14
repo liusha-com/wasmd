@@ -174,7 +174,7 @@ continues to select a normal root component function explicitly. See
 ## M16.5 standard HTTP
 
 The WASI 0.2 linker registers the stable `wasi:http/types` inventory under the
-0.2.0, 0.2.4, 0.2.9 and 0.2.12 interface names: fields, incoming/outgoing requests and responses,
+0.2.0, 0.2.3, 0.2.4, 0.2.9 and 0.2.12 interface names for fields, incoming/outgoing requests and responses,
 incoming/outgoing bodies, request options, response out-parameters, future responses and
 trailers, and HTTP error-code projection. Poll subscriptions for synchronously completed
 HTTP work are deterministic-ready and reuse the standard `wasi:io/poll` resource.
@@ -186,7 +186,7 @@ header syntax is validated before transport; request/response headers and bodies
 and the request option or context deadline is enforced by the blocking transport.
 
 `wasmd serve` detects components and invokes the exported
-`wasi:http/incoming-handler@0.2.0`, `@0.2.4`, `@0.2.9` or `@0.2.12` resource function. The host injects owned
+`wasi:http/incoming-handler@0.2.0`, `@0.2.3`, `@0.2.4`, `@0.2.9` or `@0.2.12` resource function. The host injects owned
 incoming-request and response-outparam resources, then converts the component's standard
 outgoing-response resource back to HTTP without a private envelope or exchange directory.
 Each request receives a fresh Store, component instance, fuel budget and epoch deadline.
@@ -292,7 +292,7 @@ authority.
 ## M16.7 conformance and production closure
 
 `spec/wasi-02-inventory.json` is the machine-readable release contract. It locks the
-0.2.0, 0.2.4, 0.2.9 and 0.2.12 compatibility names, every implemented imported-instance
+0.2.0, 0.2.3, 0.2.4, 0.2.9 and 0.2.12 compatibility names, every implemented imported-instance
 family, recognized incoming-handler exports, deny-by-default capabilities and service limit
 categories. Public Rust constants mirror the file, and a test fails if either side drifts.
 

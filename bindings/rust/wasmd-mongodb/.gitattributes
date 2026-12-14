@@ -1,0 +1,3 @@
+driver/** text eol=lf
+# The upstream Apache license ends with an extra newline.
+driver/LICENSE whitespace=-blank-at-eof

@@ -15,13 +15,13 @@ selection, pooling, sessions, compression and automatic retries.
 
 ## Build and run
 
-From the repository root, build Wasmd and the WASI Preview 1 guest separately.
+From the repository root, build Wasmd and the WASI Preview 2 component separately.
 
 ```sh
 cargo build --locked --release -p wasmd-cli
-rustup target add wasm32-wasip1
-cargo build --locked --release --target wasm32-wasip1 --manifest-path examples/mongodb/Cargo.toml
-guest=examples/mongodb/target/wasm32-wasip1/release/wasmd-mongodb-example.wasm
+rustup target add wasm32-wasip2
+cargo build --locked --release --target wasm32-wasip2 --manifest-path examples/mongodb/Cargo.toml
+guest=examples/mongodb/target/wasm32-wasip2/release/wasmd-mongodb-example.wasm
 ```
 
 For a TLS server at `db.example.org:27017`, set `MONGO_USERNAME` and
@@ -58,7 +58,7 @@ target/release/wasmd run --async --allow-tcp 127.0.0.1:27017 \
 To run another command, follow the example in [src/main.rs](src/main.rs)
 and call `client.command(&database, doc! { "ping": 1 }).await?` inside
 `Network::run`. The driver adds `$db`. The executor polls one top-level
-future, waiting through WASI `poll_oneoff` on pending socket I/O. It expects
+future, waiting through `wasmd_net::wait` on pending socket I/O. It expects
 all pending work to register socket interests with this network instance.
 
 Run the native wire protocol and SCRAM test vectors without a server.

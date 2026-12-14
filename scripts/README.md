@@ -31,6 +31,21 @@ bash scripts/check-http-transport.sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
+To verify the Rust component bindings and asynchronous request scheduling,
+run the SDK smoke test from the repository root.
+
+```bash
+rustup target add wasm32-wasip2
+cargo build --locked -p wasmd-cli
+cargo run --manifest-path bindings/rust/component-types/Cargo.toml --locked -- --check
+cargo build --manifest-path bindings/rust/wasmd-http/Cargo.toml --locked --release --target wasm32-wasip2 --example async_counter
+python3 scripts/test-async-counter.py target/debug/wasmd bindings/rust/wasmd-http/target/wasm32-wasip2/release/examples/async_counter.wasm
+```
+
+The test starts a single persistent worker on a temporary loopback port.
+The first request waits until another handler increments the same counter.
+The test checks the returned sequence numbers and removes the service on exit.
+
 The installer and verifier tests simulate downloads and signature verification
 locally. Pass a native Linux executable and its matching archive to
 `test-installer.sh` to install and compare the packaged executable.
@@ -50,13 +65,13 @@ host libraries. When updating the Core revision, update both the workflow and
 [baseline](../spec/baseline.json).
 
 Before pushing a release tag, review new files as well as tracked changes.
-The tag must point to the reviewed commit. To check the local v0.3.1 tag
+The tag must point to the reviewed commit. To check the local v0.4.0 tag
 against that commit on a clean branch without changing Git state, run
 
 ```bash
 git status --short --untracked-files=all
-git log --oneline --left-right HEAD...refs/tags/v0.3.1
-git rev-parse HEAD 'refs/tags/v0.3.1^{commit}'
+git log --oneline --left-right HEAD...refs/tags/v0.4.0
+git rev-parse HEAD 'refs/tags/v0.4.0^{commit}'
 ```
 
 The first two commands should print nothing and the last should print the
@@ -87,9 +102,17 @@ bash scripts/check-m26.sh --output target/m26-local
 bash scripts/check-m27.sh --output target/m27-local
 ```
 
-Supply a previously measured baseline for the comparison. Individual suites
-have additional requirements, such as a locked specification checkout,
-`wasm32-wasip1`, Wasmtime, wasm-tools or a nightly Rust toolchain. See the
+Supply a previously measured baseline for the comparison. The SDK tests and
+MongoDB examples build WASI Preview 2 components with `wasm32-wasip2`.
+The Core diagnostics suite uses `wasm32-unknown-unknown` for its `no_std`
+DWARF fixture, which has no WASI imports. Install both targets to run both suites.
+
+```bash
+rustup target add wasm32-wasip2 wasm32-unknown-unknown
+```
+
+Individual suites have additional requirements, such as a locked specification
+checkout, Wasmtime, wasm-tools or a nightly Rust toolchain. See the
 [Core and threads](../spec/THREADS_BASELINE.md), [C ABI](../crates/wasmd-c-api/README.md)
 and [WASI interoperability](../examples/interop/m28-6/README.md) guides.
 Use `--help` on a milestone script to see its inputs. Historical acceptance

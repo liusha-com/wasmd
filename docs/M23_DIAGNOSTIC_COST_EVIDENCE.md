@@ -17,8 +17,9 @@ is `target/m23-6-performance/`. All Rust builds use the lockfile and serial `-j 
   averages, not p99 latency of individual requests. With thirty samples, p99 is the largest batch.
 - Timings include assertions/black-box consumption, dropping temporary results, and, for invocation,
   fuel reset and replacement of previous diagnostic state. WAT encoding, module preparation and
-  linking are excluded except in the named compile/cache phases. The source fixture is built once
-  with Rust `debuginfo=2`, `opt-level=0`, `panic=abort`, target `wasm32-wasip1`.
+  linking are excluded except in the named compile/cache phases. The original run built the
+  fixture once with Rust `debuginfo=2`, `opt-level=0`, `panic=abort` and the WASI Preview 1 target.
+  Current runs build this `no_std` Core fixture with `wasm32-unknown-unknown`.
 - CPU, Rust version, git HEAD and dirty status, source/config/script SHA-256 hashes, fixture hash,
   and exact release benchmark/CLI/test-binary sizes/hashes are recorded in `provenance.json`.
   Source hashes are rechecked after measurement. The dirty tree is expected: historical milestone

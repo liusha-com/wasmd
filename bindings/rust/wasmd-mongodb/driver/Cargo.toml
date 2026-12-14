@@ -1,0 +1,87 @@
+[package]
+authors = [
+    "Saghm Rossi <saghmrossi@gmail.com>",
+    "Patrick Freed <patrick.freed@mongodb.com>",
+    "Isabel Atkinson <isabel.atkinson@mongodb.com>",
+    "Abraham Egnor <abraham.egnor@mongodb.com>",
+    "Kaitlin Mahar <kaitlin.mahar@mongodb.com>",
+]
+description = "The official MongoDB driver for Rust"
+edition = "2021"
+keywords = ["mongo", "mongodb", "database", "bson", "nosql"]
+categories = ["asynchronous", "database", "web-programming"]
+repository = "https://github.com/mongodb/mongo-rust-driver"
+homepage = "https://www.mongodb.com/docs/drivers/rust/"
+license = "Apache-2.0"
+readme = "README.md"
+name = "mongodb"
+version = "2.8.2"
+
+exclude = [
+    "etc/**",
+    "rustfmt.toml",
+    ".evergreen/**",
+    ".gitignore",
+    "src/test/**",
+    "tests/**",
+]
+
+# NOTE: any new features added to this list should also be added to the features
+# list in the [package.metadata.docs.rs] section below.
+
+[features]
+default = ["tokio-runtime"]
+tokio-runtime = ["tokio/rt", "tokio/time", "serde_bytes"]
+zlib-compression = ["dep:flate2"]
+
+[dependencies]
+wasmd-net = { path = "../../wasmd-net" }
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"], optional = true }
+async-trait = "0.1.42"
+base64 = "0.13.0"
+bitflags = "1.1.0"
+bson = "2.8.0"
+chrono = { version = "0.4.7", default-features = false, features = ["clock", "std"] }
+derivative = "2.1.1"
+derive_more = "0.99.17"
+futures-io = "0.3.21"
+futures-core = "0.3.14"
+futures-util = { version = "0.3.14", features = ["io"] }
+futures-executor = "0.3.14"
+hex = "0.4.0"
+hmac = "0.12.1"
+lazy_static = "1.4.0"
+md-5 = "0.10.1"
+percent-encoding = "2.0.0"
+rand = { version = "0.8.3", features = ["small_rng"] }
+rustc_version_runtime = "0.2.1"
+serde_with = "1.3.1"
+sha-1 = "0.10.0"
+sha2 = "0.10.2"
+stringprep = "0.1.2"
+strsim = "0.10.0"
+take_mut = "0.2.2"
+thiserror = "1.0.24"
+typed-builder = "0.10.0"
+
+[dependencies.pbkdf2]
+version = "0.11.0"
+default-features = false
+[dependencies.serde]
+version = "1.0.125"
+features = ["derive"]
+[dependencies.serde_bytes]
+version = "0.11.5"
+optional = true
+[dependencies.tokio]
+version = "1.17.0"
+features = ["io-util", "sync", "macros"]
+[dependencies.tokio-util]
+version = "0.7.0"
+features = ["io", "compat"]
+[dependencies.uuid]
+version = "1.1.2"
+features = ["v4"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values(any()))', 'cfg(mongodb_internal_tracking_arc)'] }

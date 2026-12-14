@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use wasmd::{CanonicalValue, ComponentLinker, Engine};
 use wasmd_wasi_02::{
     WASI_02_INTERFACE_FAMILIES, WASI_02_SUPPORTED_VERSIONS, WASI_HTTP_INCOMING_HANDLER_EXPORTS,
-    Wasi02Ctx, add_to_linker,
+    Wasi02Ctx, add_to_linker, command_export_name,
 };
 
 #[test]
@@ -31,6 +31,48 @@ fn locked_wasi_inventory_matches_the_public_host_contract() {
     assert_eq!(inventory["default_capabilities"]["outgoing_http"], false);
     assert_eq!(inventory["default_capabilities"]["tcp"], false);
     assert_eq!(inventory["default_capabilities"]["udp"], false);
+}
+
+#[test]
+fn rust_188_command_links_environment_and_is_discovered() {
+    // The wasm32-wasip2 adapter in the pinned toolchain uses WASI 0.2.3.
+    let bytes = wasmd_text::encode(
+        r#"(component
+            (import "wasi:cli/environment@0.2.3" (instance $env
+                (export "get-arguments" (func (result (list string))))))
+            (core module $m (func (export "run") (result i32) i32.const 0))
+            (core instance $i (instantiate $m))
+            (alias core export $i "run" (core func $run))
+            (type $result (result))
+            (type $command (func (result $result)))
+            (func $entry (type $command) (canon lift (core func $run)))
+            (instance $cli (export "run" (func $entry)))
+            (export "wasi:cli/run@0.2.3" (instance $cli)))"#,
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let component = engine.compile_component(bytes).unwrap();
+    let command = command_export_name(&component).unwrap();
+    assert_eq!(command, "wasi:cli/run@0.2.3");
+    let mut linker = ComponentLinker::new();
+    let context = Arc::new(Wasi02Ctx::builder().build().unwrap());
+    add_to_linker(&mut linker, &context);
+    let mut store = engine.new_store();
+    let instance = engine
+        .instantiate_component(&component, &linker, &mut store)
+        .unwrap();
+    let result = instance
+        .get_instance(command)
+        .unwrap()
+        .invoke(&mut store, "run", &[])
+        .unwrap();
+    assert_eq!(
+        result,
+        Some(CanonicalValue::Result {
+            ok: true,
+            payload: None,
+        })
+    );
 }
 
 fn environment_component() -> Vec<u8> {
@@ -360,6 +402,8 @@ fn stdout_obeys_write_permits_and_capture_limits() {
         )
         .unwrap();
     assert_eq!(context.stdout_bytes().as_deref(), Some(b"wasm".as_slice()));
+    context.clear_output();
+    assert_eq!(context.stdout_bytes(), Some(Vec::new()));
 
     let Some(CanonicalValue::Own(unpermitted)) =
         instance.invoke(&mut store, "get-stdout", &[]).unwrap()

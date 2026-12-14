@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use serde_json::json;
-use wasmd_http::{Request, Response};
+use wasmd_sdk::http::{Request, Response};
 
 #[derive(Debug, PartialEq)]
 pub enum Route {

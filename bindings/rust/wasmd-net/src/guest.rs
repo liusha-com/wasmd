@@ -1,17 +1,20 @@
 use crate::{SrvRecord, decode_srv, decode_txt};
-use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::IpAddr;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
 use wasi::{
     Event, Eventtype, Subscription, SubscriptionClock, SubscriptionFdReadwrite, SubscriptionU,
     SubscriptionUU,
 };
 
-#[link(wasm_import_module = "wasmd_net_v1")]
+#[used]
+#[unsafe(link_section = "component-type:wasmd:network")]
+static NETWORK: [u8; include_bytes!("network.wit.bin").len()] = *include_bytes!("network.wit.bin");
+
+#[link(wasm_import_module = "wasmd:guest/net-v1@1.0.0")]
 unsafe extern "C" {
-    #[link_name = "mongodb_srv"]
+    #[link_name = "mongodb-srv"]
     fn query_srv(
         host: *const u8,
         len: usize,
@@ -19,7 +22,7 @@ unsafe extern "C" {
         capacity: usize,
         written: *mut usize,
     ) -> u32;
-    #[link_name = "dns_txt"]
+    #[link_name = "dns-txt"]
     fn query_txt(
         host: *const u8,
         len: usize,
@@ -27,6 +30,7 @@ unsafe extern "C" {
         capacity: usize,
         written: *mut usize,
     ) -> u32;
+    #[link_name = "dns-resolve"]
     fn dns_resolve(
         host: *const u8,
         len: usize,
@@ -35,8 +39,23 @@ unsafe extern "C" {
         capacity: usize,
         written: *mut usize,
     ) -> u32;
+    #[link_name = "tcp-connect"]
     fn tcp_connect(host: *const u8, len: usize, port: u32, timeout_ms: u32, fd: *mut u32) -> u32;
+    #[link_name = "tls-connect"]
     fn tls_connect(host: *const u8, len: usize, port: u32, timeout_ms: u32, fd: *mut u32) -> u32;
+    #[link_name = "fd-read"]
+    fn fd_read(fd: u32, iovs: *const wasi::Iovec, len: usize, count: *mut usize) -> u32;
+    #[link_name = "fd-write"]
+    fn fd_write(fd: u32, iovs: *const wasi::Ciovec, len: usize, count: *mut usize) -> u32;
+    #[link_name = "fd-close"]
+    fn fd_close(fd: u32) -> u32;
+    #[link_name = "poll-oneoff"]
+    fn poll_oneoff(
+        input: *const Subscription,
+        output: *mut Event,
+        len: usize,
+        count: *mut usize,
+    ) -> u32;
 }
 
 /// Resolve the IPv4 and IPv6 addresses of an allowed TCP or TLS endpoint.
@@ -118,10 +137,11 @@ fn query(
     }
 }
 
-/// A nonblocking WASI stream. Read/Write wait for readiness on would-block.
+/// A nonblocking Wasmd stream. Read/Write wait for readiness on would-block.
+/// Network handles belong to the Wasmd extension, outside libc's descriptor table.
 #[derive(Debug)]
 pub struct Stream {
-    file: File,
+    fd: u32,
     timeout: Duration,
 }
 
@@ -144,32 +164,57 @@ impl Stream {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        // SAFETY: the descriptor is valid and exclusively owned on success.
-        let file = unsafe { File::from_raw_fd(fd as RawFd) };
-        Ok(Self { file, timeout })
+        Ok(Self { fd, timeout })
+    }
+
+    /// Network descriptor for Wasmd readiness notifications only. Do not
+    /// wrap this handle in a file or pass it to libc or WASI file functions.
+    #[must_use]
+    pub fn descriptor(&self) -> RawFd {
+        self.fd as RawFd
     }
 
     /// Attempt one read without waiting for readiness.
     pub fn try_read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.file.read(buf)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let iov = wasi::Iovec {
+            buf: buf.as_mut_ptr(),
+            buf_len: buf.len(),
+        };
+        let mut count = 0;
+        // SAFETY: the descriptor, vector, writable buffer and result remain valid.
+        let status = unsafe { fd_read(self.fd, &iov, 1, &mut count) };
+        checked_count(status, count, buf.len())
     }
 
     /// Attempt one write without waiting for readiness.
     pub fn try_write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file.write(buf)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let iov = wasi::Ciovec {
+            buf: buf.as_ptr(),
+            buf_len: buf.len(),
+        };
+        let mut count = 0;
+        // SAFETY: the descriptor, vector, immutable buffer and result remain valid.
+        let status = unsafe { fd_write(self.fd, &iov, 1, &mut count) };
+        checked_count(status, count, buf.len())
     }
 
     fn transfer(
         &mut self,
         event: Eventtype,
-        mut op: impl FnMut(&mut File) -> io::Result<usize>,
+        mut op: impl FnMut(&mut Self) -> io::Result<usize>,
     ) -> io::Result<usize> {
         let start = Instant::now();
         loop {
-            match op(&mut self.file) {
+            match op(self) {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     let remaining = self.timeout.saturating_sub(start.elapsed());
-                    wait(&[(self.as_raw_fd(), event)], remaining)?;
+                    wait(&[(self.descriptor(), event)], remaining)?;
                 }
                 result => return result,
             }
@@ -177,21 +222,32 @@ impl Stream {
     }
 }
 
-impl AsRawFd for Stream {
-    fn as_raw_fd(&self) -> RawFd {
-        self.file.as_raw_fd()
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: connect transfers ownership of one handle, released once here.
+        let _ = unsafe { fd_close(self.fd) };
     }
+}
+
+fn checked_count(status: u32, count: usize, limit: usize) -> io::Result<usize> {
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    if count > limit {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(count)
 }
 
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.transfer(wasi::EVENTTYPE_FD_READ, |file| file.read(buf))
+        self.transfer(wasi::EVENTTYPE_FD_READ, |stream| stream.try_read(buf))
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.transfer(wasi::EVENTTYPE_FD_WRITE, |file| file.write(buf))
+        self.transfer(wasi::EVENTTYPE_FD_WRITE, |stream| stream.try_write(buf))
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -203,7 +259,7 @@ pub fn wait(requests: &[(RawFd, Eventtype)], timeout: Duration) -> io::Result<()
     if timeout.is_zero() {
         return Err(ErrorKind::TimedOut.into());
     }
-    // A single Preview 1 poll is capped by the default host policy. Preserve
+    // A single network poll is capped by the default host policy. Preserve
     // longer application deadlines by renewing the timer after each slice.
     let start = Instant::now();
     let mut remaining = timeout;
@@ -259,15 +315,17 @@ fn poll(requests: &[(RawFd, Eventtype)], timeout: Duration) -> io::Result<()> {
         },
     });
     let mut events = vec![std::mem::MaybeUninit::<Event>::uninit(); subscriptions.len()];
-    // SAFETY: poll_oneoff initializes at most one event per subscription.
-    let count = unsafe {
-        wasi::poll_oneoff(
+    let mut count = 0;
+    // SAFETY: inputs and outputs are disjoint and have one slot per subscription.
+    let status = unsafe {
+        poll_oneoff(
             subscriptions.as_ptr(),
             events.as_mut_ptr().cast(),
             subscriptions.len(),
+            &mut count,
         )
-    }
-    .map_err(|e| io::Error::from_raw_os_error(i32::from(e.raw())))?;
+    };
+    let count = checked_count(status, count, events.len())?;
     for event in events.into_iter().take(count) {
         // SAFETY: only the initialized prefix of poll_oneoff's output is read.
         let event = unsafe { event.assume_init() };

@@ -2,7 +2,7 @@
 name = "wasmd-mongodb-http"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 publish = false
 
 [workspace]
@@ -16,12 +16,10 @@ async-http = []
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-wasmd-http = { path = "../../bindings/rust/wasmd-http" }
+wasmd-sdk = { path = "../../bindings/rust/wasmd-sdk", version = "=0.4.0", features = ["http", "mongodb"] }
 
-[target.'cfg(target_os = "wasi")'.dependencies]
-mongodb = { package = "wasmd-mongodb-driver", path = "../../bindings/rust/wasmd-mongodb" }
+[target.wasm32-wasip2.dependencies]
 futures-util = "0.3"
-tokio = { version = "1", features = ["sync"] }
 
 [profile.release]
 strip = true

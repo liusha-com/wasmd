@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 publish = false
-description = "HTTP handlers for stateful wasmd Core workers"
+description = "HTTP handlers for stateful Wasmd components"
 
 [workspace]
 

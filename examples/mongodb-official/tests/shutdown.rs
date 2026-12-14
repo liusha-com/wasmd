@@ -1,4 +1,4 @@
-#![cfg(target_os = "wasi")]
+#![cfg(all(target_os = "wasi", target_env = "p2"))]
 
 use mongodb::{
     Client,
@@ -17,7 +17,7 @@ struct DeniedHeartbeats(Mutex<HashSet<ServerAddress>>);
 
 impl SdamEventHandler for DeniedHeartbeats {
     fn handle_server_heartbeat_failed_event(&self, event: ServerHeartbeatFailedEvent) {
-        // WASI Preview 1 ENOTCAPABLE. Count only connections denied by the host.
+        // Wasmd socket permission denial (ENOTCAPABLE). Count only connections denied by the host.
         if matches!(&*event.failure.kind, ErrorKind::Io(error) if error.raw_os_error() == Some(76))
         {
             self.0.lock().unwrap().insert(event.server_address);

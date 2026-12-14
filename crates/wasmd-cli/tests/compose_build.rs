@@ -1,0 +1,270 @@
+//! Exercise local Cargo builds without downloading crates or installing a Wasm target.
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    path::Path,
+    process::{Command, Output},
+    time::Duration,
+};
+
+// The only executable on the test's PATH. Each build context has its own
+// artifact stream, argument log and optional failure marker.
+const CARGO: &str = r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> cargo.calls
+if [ -f fail ]; then
+    echo "fixture compiler error" >&2
+    exit 101
+fi
+while IFS= read -r line; do printf '%s\n' "$line"; done < cargo.jsonl
+"#;
+const COMMON: &str =
+    "build --release --target wasm32-wasip2 --message-format=json-render-diagnostics";
+const UP: &[&str] = &["compose", "up", "-d", "--build"];
+const WEB: &str = "services:
+  web:
+    source: dist/web.wasm
+    build: {context: ., lib: true, features: [http, tls], locked: true}
+    ports: ['127.0.0.1:0:8080']
+";
+
+fn guest(body: &str) -> Vec<u8> {
+    wasmd_text::encode(&format!(
+        r#"(component
+            (import "wasmd:guest/http-v1@1.0.0" (instance $sdk
+              (export "respond" (func (param "head" u32) (param "len" u32)
+                (param "body" u32) (param "size" u32) (result s32)))))
+            (alias export $sdk "respond" (func $response))
+            (core func $respond (canon lower (func $response)))
+            (core module $guest
+              (import "" "respond" (func $reply (param i32 i32 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "{{\22status\22:200}}")
+              (data (i32.const 32) "{body}")
+              (func (export "handle")
+                i32.const 0 i32.const 14 i32.const 32 i32.const {} call $reply drop))
+            (core instance $i (instantiate $guest
+              (with "" (instance (export "respond" (func $respond))))))
+            (func (export "wasmd-http-handle") (canon lift (core func $i "handle"))))"#,
+        body.len()
+    ))
+    .unwrap()
+}
+
+fn context(dir: &Path, body: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("Cargo.toml"), "").unwrap();
+    fs::write(dir.join("custom.wasm"), guest(body)).unwrap();
+    let artifact = json!({
+        "reason": "compiler-artifact", "manifest_path": dir.join("Cargo.toml"),
+        "target": {"kind": ["cdylib", "rlib"], "name": "lib"},
+        "profile": {"test": false}, "filenames": [dir.join("custom.wasm"), dir.join("custom.d")]
+    });
+    let mut test = artifact.clone();
+    test["profile"]["test"] = json!(true);
+    test["filenames"] = json!([dir.join("tests.wasm")]);
+    let mut stream = format!("{test}\n{artifact}\n");
+    if dir.ends_with("worker") {
+        // Cargo builds both targets when the binary uses its own package's library.
+        let mut binary = artifact;
+        binary["target"] = json!({"kind":["bin"],"name":"job"});
+        binary["filenames"] = json!([dir.join("job.wasm")]);
+        fs::write(dir.join("job.wasm"), guest("worker command")).unwrap();
+        stream.push_str(&binary.to_string());
+        stream.push('\n');
+    }
+    fs::write(dir.join("cargo.jsonl"), stream).unwrap();
+}
+
+struct Project(tempfile::TempDir);
+
+impl Project {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let cargo = dir.path().join("cargo");
+        fs::write(&cargo, CARGO).unwrap();
+        fs::set_permissions(cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        context(dir.path(), "one");
+        Self(dir)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let root = self.0.path();
+        Command::new(env!("CARGO_BIN_EXE_wasmd"))
+            .current_dir(root)
+            .env("WASMD_CONFIG", root.join("home"))
+            .env("PATH", root)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(&[args, &["--json"]].concat());
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn assert_live(&self, body: &str) -> String {
+        let report = self.json(&["compose", "ps"]);
+        let rows = report["instances"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        let address = rows[0]["ports"]
+            .as_str()
+            .unwrap()
+            .strip_suffix("->8080/tcp")
+            .unwrap();
+        let response = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().unwrap(), body);
+        rows[0]["id"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.run(&["compose", "down"]);
+    }
+}
+
+#[test]
+fn build_selects_services_and_stages_all_outputs_before_publishing() {
+    let project = Project::new();
+    let root = project.0.path();
+    context(&root.join("worker"), "two");
+    let manifest = format!(
+        "{WEB}    env_file: production.env
+  worker:
+    source: dist/job.wasm
+    build: {{context: worker, bin: job, default_features: false}}
+  prebuilt:
+    source: existing.wasm
+"
+    );
+    fs::write(root.join("release.yaml"), manifest).unwrap();
+    let report = project.json(&["build", "-f", "release.yaml", "web"]);
+    let web = root.join("dist/web.wasm");
+    let worker = root.join("dist/job.wasm");
+    assert_eq!(report["command"], "build");
+    assert_eq!(
+        report["artifacts"],
+        json!([{
+            "service": "web", "path": web.canonicalize().unwrap(),
+            "sha256": hex::encode(Sha256::digest(guest("one")))
+        }])
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("cargo.calls")).unwrap(),
+        format!("{COMMON} --locked --lib --features http,tls\n")
+    );
+    assert!(!worker.exists());
+    assert!(!root.join("worker/cargo.calls").exists());
+
+    let build = &["compose", "-f", "release.yaml", "build"];
+    let report = project.json(build);
+    assert_eq!(report["artifacts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::read_to_string(root.join("worker/cargo.calls")).unwrap(),
+        format!("{COMMON} --bin job --no-default-features\n")
+    );
+    fs::write(root.join("custom.wasm"), guest("new")).unwrap();
+    fs::write(root.join("worker/fail"), "").unwrap();
+    let failed = project.run(build);
+    assert!(!failed.status.success(), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("fixture compiler error"));
+    assert_eq!(fs::read(web).unwrap(), guest("one"));
+    assert_eq!(fs::read(worker).unwrap(), guest("worker command"));
+}
+
+#[test]
+fn up_build_recreates_only_for_changed_bytes_and_keeps_the_last_successful_build() {
+    let project = Project::new();
+    let root = project.0.path();
+    fs::write(root.join("wasmd.yaml"), WEB).unwrap();
+    let report = project.json(UP);
+    assert_eq!(report["command"], "up");
+    assert_eq!(report["artifacts"][0]["service"], "web");
+    let first = project.assert_live("one");
+    project.json(UP);
+    assert_eq!(project.assert_live("one"), first);
+
+    fs::write(root.join("custom.wasm"), guest("two")).unwrap();
+    project.json(UP);
+    let second = project.assert_live("two");
+    assert_ne!(first, second);
+    fs::write(root.join("fail"), "").unwrap();
+    let failed = project.run(UP);
+    assert!(!failed.status.success(), "{failed:?}");
+    assert_eq!(project.assert_live("two"), second);
+    assert_eq!(fs::read(root.join("dist/web.wasm")).unwrap(), guest("two"));
+
+    let calls = fs::read_to_string(root.join("cargo.calls")).unwrap();
+    assert_eq!(calls.lines().count(), 4);
+    project.json(&["compose", "up", "-d"]);
+    assert_eq!(fs::read_to_string(root.join("cargo.calls")).unwrap(), calls);
+    assert_eq!(project.assert_live("two"), second);
+}
+
+#[test]
+fn prebuilt_service_never_invokes_cargo_even_with_build_flag() {
+    let project = Project::new();
+    let root = project.0.path();
+    fs::write(
+        root.join("wasmd.yaml"),
+        "services:
+  web:
+    source: custom.wasm
+    ports: ['127.0.0.1:0:8080']
+",
+    )
+    .unwrap();
+    fs::write(root.join("fail"), "").unwrap();
+    project.json(UP);
+    project.assert_live("one");
+    assert!(!root.join("cargo.calls").exists());
+}
+
+#[test]
+fn build_without_yaml_uses_the_cargo_artifact_name_and_existing_lockfile() {
+    let project = Project::new();
+    let root = project.0.path();
+    fs::write(root.join("Cargo.lock"), "").unwrap();
+    let report = project.json(&["build"]);
+    assert_eq!(report["artifacts"][0]["service"], "custom");
+    assert_eq!(
+        fs::read(root.join("dist/custom.wasm")).unwrap(),
+        guest("one")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("cargo.calls")).unwrap(),
+        format!("{COMMON} --locked\n")
+    );
+}
+
+#[test]
+fn a_core_linker_override_cannot_replace_a_built_component() {
+    let project = Project::new();
+    let root = project.0.path();
+    fs::write(root.join("wasmd.yaml"), WEB).unwrap();
+    project.json(&["build"]);
+    fs::write(
+        root.join("custom.wasm"),
+        wasmd_text::encode("(module)").unwrap(),
+    )
+    .unwrap();
+    let failed = project.run(&["build"]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("wasm32-wasip2 component"));
+    assert_eq!(fs::read(root.join("dist/web.wasm")).unwrap(), guest("one"));
+}

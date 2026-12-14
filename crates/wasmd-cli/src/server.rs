@@ -128,6 +128,39 @@ impl ServeOptions {
             .map_err(|error| CliError::input(format!("cannot build WASI context: {error}")))
     }
 
+    fn component_context(&self, sdk_network: bool) -> Result<Arc<Wasi02Ctx>, CliError> {
+        let mut builder = Wasi02Ctx::builder()
+            .argument(self.module.to_string_lossy())
+            .stdin_bytes(Vec::new())
+            .capture_stdout()
+            .capture_stderr()
+            .max_stream_bytes(self.max_body_bytes)
+            .max_http_header_bytes(self.max_header_bytes)
+            .wall_clock()
+            .monotonic_clock()
+            .http_timeout(Duration::from_millis(self.timeout_ms));
+        for argument in &self.arguments {
+            builder = builder.argument(argument);
+        }
+        for (guest, host) in &self.mounts {
+            builder = builder.preopened_dir(host, guest);
+        }
+        for (key, value) in &self.environment {
+            builder = builder.environment(key, value);
+        }
+        for authority in &self.allowed_http_authorities {
+            builder = builder.allow_http_to(authority);
+        }
+        builder = self.network.component(builder, sdk_network)?;
+        builder = crate::deployment::network::apply_routes(builder)?;
+        if crate::deployment::is_child() {
+            builder = builder.inherit_output();
+        }
+        Ok(Arc::new(builder.build().map_err(|error| {
+            CliError::input(format!("cannot build WASI context: {error}"))
+        })?))
+    }
+
     fn new_store(&self, engine: &Engine) -> RequestStore {
         self.allocator.as_ref().map_or_else(
             || RequestStore::Fresh(engine.new_store()),
@@ -138,8 +171,8 @@ impl ServeOptions {
 
 enum ServiceArtifact {
     Core(wasmd::Module),
-    Reactor(wasmd::Module),
-    AsyncReactor(wasmd::Module),
+    Reactor(reactor::Artifact),
+    AsyncReactor(reactor::Artifact),
     Component(Box<wasmd::Component>),
 }
 
@@ -187,6 +220,25 @@ pub(crate) fn service_engine(runtime: wasmd::RuntimeConfig) -> Engine {
     )
 }
 
+impl ServiceArtifact {
+    fn from_component(component: wasmd::Component) -> Result<Self, CliError> {
+        if let Some(handler) = crate::sdk::handler(&component) {
+            let guest = reactor::Artifact::Component(Box::new(component));
+            return Ok(if handler == crate::sdk::POLL {
+                Self::AsyncReactor(guest)
+            } else {
+                Self::Reactor(guest)
+            });
+        }
+        if !crate::launch::has_http_handler(&component) {
+            return Err(CliError::usage(
+                "--publish requires a WASI HTTP handler or Wasmd SDK handler for component binaries",
+            ));
+        }
+        Ok(Self::Component(Box::new(component)))
+    }
+}
+
 fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact, CliError> {
     let bytes = crate::encode_path(module)?;
     let compile_error = |error: wasmd::Error| {
@@ -199,12 +251,7 @@ fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact,
     };
     if wasmd::is_component_binary(&bytes) {
         let component = engine.compile_component(&bytes).map_err(compile_error)?;
-        if !crate::launch::has_http_handler(&component) {
-            return Err(CliError::usage(
-                "--publish requires a WASI HTTP handler for component binaries",
-            ));
-        }
-        Ok(ServiceArtifact::Component(Box::new(component)))
+        ServiceArtifact::from_component(component)
     } else {
         let module = engine.compile(bytes).map_err(compile_error)?;
         let exports = &module.core().exports;
@@ -219,7 +266,9 @@ fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact,
             {
                 return Err(CliError::usage("_initialize must have signature () -> ()"));
             }
-            return Ok(ServiceArtifact::AsyncReactor(module));
+            return Ok(ServiceArtifact::AsyncReactor(reactor::Artifact::Core(
+                module,
+            )));
         }
         if module
             .core()
@@ -240,7 +289,7 @@ fn published_artifact(engine: &Engine, module: &Path) -> Result<ServiceArtifact,
                     )));
                 }
             }
-            return Ok(ServiceArtifact::Reactor(module));
+            return Ok(ServiceArtifact::Reactor(reactor::Artifact::Core(module)));
         }
         if !has_core_entrypoint(&module, "_start", false) {
             return Err(CliError::usage(
@@ -285,7 +334,7 @@ pub(crate) fn run_service(
     let mut options = parse_options(run)?;
     // Keep the exact component that selected HTTP mode, including its engine.
     let (engine, artifact) = if let Some((engine, component)) = detected {
-        (engine, ServiceArtifact::Component(Box::new(component)))
+        (engine, ServiceArtifact::from_component(component)?)
     } else {
         let engine = service_engine(runtime);
         let artifact = published_artifact(&engine, &options.module)?;
@@ -294,7 +343,7 @@ pub(crate) fn run_service(
     if matches!(artifact, ServiceArtifact::AsyncReactor(_)) {
         if lifecycle_set && options.lifecycle != Lifecycle::Persistent {
             return Err(CliError::usage(
-                "wasmd_http_poll requires --lifecycle persistent",
+                "wasmd-http-poll or wasmd_http_poll requires --lifecycle persistent",
             ));
         }
         options.lifecycle = Lifecycle::Persistent;
@@ -302,7 +351,7 @@ pub(crate) fn run_service(
         && !matches!(artifact, ServiceArtifact::Reactor(_))
     {
         return Err(CliError::usage(
-            "--lifecycle persistent requires a Core module exporting wasmd_http_handle",
+            "--lifecycle persistent requires an SDK export (wasmd-http-handle or wasmd-http-poll) or a Core export (wasmd_http_handle or wasmd_http_poll)",
         ));
     }
     // Reject unusable grants before publishing a listener or reporting readiness.
@@ -319,14 +368,22 @@ pub(crate) fn run_service(
         ServiceArtifact::Component(_) => {
             options
                 .network
-                .component(Wasi02Ctx::builder())?
+                .component(Wasi02Ctx::builder(), false)?
                 .build()
                 .map_err(|e| CliError::input(e.to_string()))?;
         }
     }
     let automatic_data = !options.mounts.iter().any(|(guest, _)| guest == "/data");
     if automatic_data {
-        let identity = fs::canonicalize(&options.module).unwrap_or_else(|_| options.module.clone());
+        // Compose snapshots build outputs by digest. Keep /data keyed by
+        // the original module path, so recompilation preserves its contents.
+        let path = if crate::deployment::is_child() {
+            std::env::var_os(crate::deployment::BUILD_SOURCE).map(std::path::PathBuf::from)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| options.module.clone());
+        let identity = fs::canonicalize(&path).unwrap_or(path);
         options
             .mounts
             .push(crate::volumes::default_mount(&identity.to_string_lossy())?);
@@ -557,38 +614,7 @@ fn handle_component_request(
         body,
     };
 
-    let mut builder = Wasi02Ctx::builder()
-        .argument(options.module.to_string_lossy())
-        .stdin_bytes(Vec::new())
-        .capture_stdout()
-        .capture_stderr()
-        .max_stream_bytes(options.max_body_bytes)
-        .max_http_header_bytes(options.max_header_bytes)
-        .wall_clock()
-        .monotonic_clock()
-        .http_timeout(Duration::from_millis(options.timeout_ms));
-    for argument in &options.arguments {
-        builder = builder.argument(argument);
-    }
-    for (guest, host) in &options.mounts {
-        builder = builder.preopened_dir(host, guest);
-    }
-    for (key, value) in &options.environment {
-        builder = builder.environment(key, value);
-    }
-    for authority in &options.allowed_http_authorities {
-        builder = builder.allow_http_to(authority);
-    }
-    builder = options.network.component(builder)?;
-    builder = crate::deployment::network::apply_routes(builder)?;
-    if crate::deployment::is_child() {
-        builder = builder.inherit_output();
-    }
-    let context = Arc::new(
-        builder
-            .build()
-            .map_err(|error| CliError::input(format!("cannot build WASI context: {error}")))?,
-    );
+    let context = options.component_context(false)?;
     let mut linker = ComponentLinker::new();
     let wasi_03 = wasmd_wasi_03::handler_export_name(component).is_some();
     if wasi_03 {

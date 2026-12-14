@@ -1,8 +1,7 @@
-# MongoDB Rust driver inside a WASI guest
+# MongoDB Rust driver inside a WASI Preview 2 component
 
-[prepare.py](prepare.py) invokes the [reusable WASI driver package](../../bindings/rust/wasmd-mongodb/).
-It verifies the SHA-256 digest of the [official mongodb 2.8.2 source](https://crates.io/crates/mongodb/2.8.2)
-and prepares the Apache-2.0 driver under `bindings/rust/wasmd-mongodb/.generated/mongodb`.
+The [WASI driver package](../../bindings/rust/wasmd-mongodb/) includes the
+adapted Apache-2.0 source of [MongoDB Rust driver 2.8.2](https://crates.io/crates/mongodb/2.8.2).
 The guest links that driver and [wasmd-net](../../bindings/rust/wasmd-net/).
 The host never receives a MongoDB command through a database-specific import.
 BSON, the wire protocol, authentication, driver pool and server selection run
@@ -10,17 +9,14 @@ in Wasm. The executable uses Tokio's single-thread runtime.
 
 ## Build
 
-Run these commands from the repository root with Rust 1.88, Python 3.11+
-and Cargo installed. The generated directory stays outside source control.
-You can pass a local copy of `mongodb-2.8.2.crate` to the script for offline use.
-The digest check still applies.
+Run these commands from the repository root with Rust 1.88 and Cargo installed.
+Only maintainers updating the upstream source need [prepare.py](prepare.py).
 
 ```sh
-rustup target add wasm32-wasip1
-python3 examples/mongodb-official/prepare.py
-cargo build --locked --release --target wasm32-wasip1 --manifest-path examples/mongodb-official/Cargo.toml
+rustup target add wasm32-wasip2
+cargo build --locked --release --target wasm32-wasip2 --manifest-path examples/mongodb-official/Cargo.toml
 cargo build --locked --release -p wasmd-cli
-guest=examples/mongodb-official/target/wasm32-wasip1/release/wasmd-mongodb-official.wasm
+guest=examples/mongodb-official/target/wasm32-wasip2/release/wasmd-mongodb-official.wasm
 target/release/wasmd validate "$guest"
 ```
 

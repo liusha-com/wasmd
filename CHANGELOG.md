@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- Added [`wasmd build` and `wasmd compose build`](docs/build.md) to build
+  selected services from `wasmd.yaml`. Use `wasmd compose up -d --build` to
+  build and start a deployment in one command.
+- Added the [Wasmd Rust SDK](bindings/rust/wasmd-sdk/) with `http`, `net`
+  and `mongodb` features for `wasm32-wasip2` guests. Its `ClientPool` creates
+  a MongoDB client on first use and shares its connections across requests
+  in the same Wasm instance.
+- Added WASI 0.2.3 support for Rust 1.88 commands and versioned Wasmd
+  component interfaces for persistent HTTP handlers, DNS, TCP and TLS.
+
+### Changed
+
+- Switched Rust builds and the guest SDK to `wasm32-wasip2`. Recompile
+  services for the new HTTP and networking interfaces. Existing Preview 1
+  binaries still run through the Core runtime.
+- Compose now checks the module digest for services with a `build` section.
+  Rebuilding identical bytes keeps the running instance. A failed build
+  leaves the previous deployment running.
+- The Wasmd port of MongoDB Rust Driver 2.8.2 now ships as source in the
+  repository. Cargo builds it directly, removing the Python preparation
+  step for applications. Rebuild deployed Wasm files to update the driver.
+
 ## 0.3.1
 
 - Fixed a WASI MongoDB 2.8.2 shutdown deadlock between topology processing

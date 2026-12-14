@@ -1,4 +1,5 @@
 //! Deploy local and GitHub Release Wasm artifacts from a project manifest.
+mod build;
 mod compose;
 mod manifest;
 pub(crate) mod network;
@@ -6,12 +7,14 @@ pub(crate) mod processes;
 mod source;
 mod storage;
 
+pub(crate) use build::command as build;
 pub(crate) use compose::compose;
 pub(crate) use processes::is_child;
 
 use crate::CliError;
 use std::{ffi::OsString, path::PathBuf};
 
+pub(crate) const BUILD_SOURCE: &str = "_WASMD_BUILD_SOURCE";
 pub(crate) const DIRECTORY: &str = "_WASMD_COMPOSE_DIRECTORY";
 pub(crate) const RESTORING: &str = "_WASMD_COMPOSE_RESTORE";
 
@@ -26,6 +29,7 @@ enum Mode {
 struct Options {
     file: PathBuf,
     detach: bool,
+    build: bool,
     remove: bool,
     ps: crate::instances::PsOptions,
 }
@@ -35,11 +39,13 @@ impl Options {
         let mut arguments = arguments.iter();
         let mut file = None;
         let mut detach = false;
+        let mut build = false;
         let mut remove = false;
         let mut ps = crate::instances::PsOptions::default();
         while let Some(arg) = arguments.next() {
             match arg.to_str() {
                 Some("-d" | "--detach") if matches!(mode, Mode::Up) && !detach => detach = true,
+                Some("--build") if matches!(mode, Mode::Up) && !build => build = true,
                 Some("--remove") if matches!(mode, Mode::Down) && !remove => remove = true,
 
                 Some("-f" | "--file") if file.is_none() => {
@@ -59,6 +65,7 @@ impl Options {
         Ok(Self {
             file: file.unwrap_or_else(|| PathBuf::from("wasmd.yaml")),
             detach,
+            build,
             remove,
             ps,
         })
@@ -76,6 +83,10 @@ fn up(arguments: &[OsString], json_output: bool) -> Result<String, CliError> {
     let path = options.manifest()?;
     let mut response =
         serde_json::json!({"command": "up", "file": path, "detached": options.detach});
+    if options.build {
+        let builds = manifest::builds(&path, true)?;
+        response["artifacts"] = serde_json::json!(build::compile(&path, builds, &[])?);
+    }
     if options.detach {
         response["result"] =
             serde_json::json!(processes::detach(&path, None).map_err(CliError::input)?);

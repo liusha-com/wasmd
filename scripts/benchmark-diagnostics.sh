@@ -7,7 +7,7 @@ bench_options 'runs output-directory' "$@"
 bench_range runs 1 20
 bench_evidence_dir
 export WASMD_DWARF_FIXTURE=$outputdirectory/dwarf-trap.wasm
-bench_logged rust-fixture rustc --edition 2021 --target wasm32-wasip1 --crate-type cdylib \
+bench_logged rust-fixture rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib \
     -C debuginfo=2 -C opt-level=0 -C panic=abort crates/wasmd/tests/fixtures/dwarf_trap.rs -o "$WASMD_DWARF_FIXTURE"
 bench_logged release-bench cargo build --release -p wasmd-bench --bin wasmd-diagnostics-bench --features cranelift --locked -j 1
 runner=$(bench_release_dir)/wasmd-diagnostics-bench

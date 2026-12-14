@@ -1,12 +1,23 @@
-//! HTTP request/response bindings for a Wasmd Core worker.
+//! HTTP request/response bindings for a Wasmd component.
 //!
 //! [`export!`] handles requests serially with exclusive access to state.
 //! [`export_async!`] lets one instance interleave requests with shared state.
 //! Both use one Tokio current-thread runtime per instance.
 
+// rustc's component linker must see only the entry point selected by the
+// caller's export macro. Keep the type sections for each handler separate.
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
+#[doc(hidden)]
+pub const SERIAL_TYPE: &[u8; include_bytes!("serial-handler.wit.bin").len()] =
+    include_bytes!("serial-handler.wit.bin");
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
+#[doc(hidden)]
+pub const ASYNC_TYPE: &[u8; include_bytes!("async-handler.wit.bin").len()] =
+    include_bytes!("async-handler.wit.bin");
+
 mod scheduler;
 pub use scheduler::AsyncWorker;
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
 pub use scheduler::wait_io;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -89,7 +100,7 @@ impl<S> Worker<S> {
         self.runtime.block_on(handle(&mut self.state, request))
     }
 
-    #[cfg(target_os = "wasi")]
+    #[cfg(all(target_os = "wasi", target_env = "p2"))]
     #[doc(hidden)]
     pub fn serve(&mut self, handle: impl AsyncFnOnce(&mut S, Request) -> Response) {
         let request = abi::request().expect("invalid wasmd HTTP request");
@@ -98,14 +109,19 @@ impl<S> Worker<S> {
     }
 }
 
-/// Export a `wasmd_http_handle` entry point from a `wasm32-wasip1` cdylib.
+/// Export a `wasmd-http-handle` entry point from a `wasm32-wasip2` cdylib.
 /// The state implements `Default`. The handler is an async function taking
 /// `(&mut State, Request)` and returning a `Response`.
 #[macro_export]
 macro_rules! export {
     ($state:ty, $handler:path $(,)?) => {
-        #[cfg(target_os = "wasi")]
-        #[unsafe(no_mangle)]
+        #[cfg(all(target_os = "wasi", target_env = "p2"))]
+        #[used]
+        #[unsafe(link_section = "component-type:wasmd:serial-handler")]
+        static WASMD_SERIAL_TYPE: [u8; $crate::SERIAL_TYPE.len()] = *$crate::SERIAL_TYPE;
+
+        #[cfg(all(target_os = "wasi", target_env = "p2"))]
+        #[unsafe(export_name = "wasmd-http-handle")]
         pub extern "C" fn wasmd_http_handle() {
             ::std::thread_local! {
                 static WORKER: ::std::cell::RefCell<$crate::Worker<$state>> =
@@ -118,15 +134,22 @@ macro_rules! export {
     };
 }
 
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", target_env = "p2"))]
 mod abi {
     use super::{Request, Response, io};
 
     type ReadPart = unsafe extern "C" fn(*mut u8, usize) -> i32;
 
-    #[link(wasm_import_module = "wasmd_http_v1")]
+    #[used]
+    #[unsafe(link_section = "component-type:wasmd:requests")]
+    static REQUESTS: [u8; include_bytes!("requests.wit.bin").len()] =
+        *include_bytes!("requests.wit.bin");
+
+    #[link(wasm_import_module = "wasmd:guest/http-v1@1.0.0")]
     unsafe extern "C" {
+        #[link_name = "request-head"]
         fn request_head(ptr: *mut u8, capacity: usize) -> i32;
+        #[link_name = "request-body"]
         fn request_body(ptr: *mut u8, capacity: usize) -> i32;
         #[link_name = "respond"]
         fn send(head: *const u8, head_len: usize, body: *const u8, body_len: usize) -> i32;

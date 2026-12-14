@@ -11,7 +11,7 @@ use wasmd::RuntimeConfig;
 const HELP: &str = "\
 Usage: wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
 
-Run a command to completion or serve a WASI HTTP handler automatically.
+Run a command to completion or serve a WASI HTTP or Wasmd SDK component automatically.
 
   -d, --detach                   Run an HTTP service in the background and print its ID
   -p, --publish [IP:]HOST:GUEST  Publish HTTP (default 0.0.0.0:8080) or select Core HTTP
@@ -20,10 +20,10 @@ Run a command to completion or serve a WASI HTTP handler automatically.
       --inherit-env [GUEST=]HOST Pass one host environment variable
       --allow-http AUTHORITY     Allow outgoing HTTP from a service (repeatable)
       --allow-tcp HOST:PORT      Allow DNS and outbound TCP to this endpoint (repeatable)
-      --allow-dns NAME           Allow address, TXT and MongoDB SRV lookups (Core)
-      --allow-tls HOST:PORT      Allow DNS and verified TLS for a Core guest (repeatable)
+      --allow-dns NAME           Allow address, TXT and MongoDB SRV lookups (SDK or Core)
+      --allow-tls HOST:PORT      Allow DNS and verified TLS (SDK or Core, repeatable)
       --tls-ca PATH              Use this PEM CA bundle instead of system roots
-      --async                    Enable async execution (automatic for wasmd_net_v1)
+      --async                    Enable async execution (automatic for Wasmd network imports)
       --invoke NAME              Run a specific export instead of auto-detection
       --arg TYPE:VALUE           Pass a typed argument to an export
       --cpus COUNT               Process CPU quota in cores, e.g. 1.5 (default: unlimited)
@@ -129,10 +129,11 @@ impl NetworkOptions {
     pub(crate) fn component(
         &self,
         mut builder: wasmd_wasi_02::Wasi02CtxBuilder,
+        sdk_network: bool,
     ) -> Result<wasmd_wasi_02::Wasi02CtxBuilder, CliError> {
-        if !self.tls.is_empty() || !self.dns.is_empty() {
+        if !sdk_network && (!self.tls.is_empty() || !self.dns.is_empty()) {
             return Err(CliError::usage(
-                "--allow-tls and --allow-dns require a Core wasmd_net_v1 guest",
+                "--allow-tls and --allow-dns require Wasmd SDK network imports or a Core wasmd_net_v1 guest",
             ));
         }
         for endpoint in &self.tcp {
@@ -393,7 +394,8 @@ fn detect_http(options: &Options) -> Option<(wasmd::Engine, wasmd::Component)> {
     }
     let engine = crate::server::service_engine(options.runtime(true));
     let component = engine.compile_component(&bytes).ok()?;
-    has_http_handler(&component).then_some((engine, component))
+    (has_http_handler(&component) || crate::sdk::handler(&component).is_some())
+        .then_some((engine, component))
 }
 
 pub(crate) fn has_http_handler(component: &wasmd::Component) -> bool {

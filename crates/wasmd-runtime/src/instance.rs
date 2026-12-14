@@ -1223,6 +1223,15 @@ impl Linker {
         self.definitions.insert((module.into(), name.into()), value);
     }
 
+    /// Returns a clone of the named function, if the definition is a function.
+    #[must_use]
+    pub fn get_func(&self, module: &str, name: &str) -> Option<FunctionHandle> {
+        match self.get(module, name)? {
+            Extern::Function(function) => Some(function.clone()),
+            _ => None,
+        }
+    }
+
     /// Defines a host function.
     pub fn define_host_function(
         &mut self,
