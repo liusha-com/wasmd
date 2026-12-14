@@ -54,7 +54,10 @@ window. Repeating `enable` updates the executable path and retains the list.
   HTTP services. A restore rereads the manifest, `.env` and `env_file` files,
   preserving dependency order among those services. Completed jobs, services
   stopped by the operator and new names added later stay out of the list.
-  Use `compose down` followed by `compose up -d` to apply a changed service list.
+  Run `compose up -d` to apply changes after restore. This also starts new
+  commands and retries failed services. A command worker with
+  [failure isolation](compose.md#service-failures) still requires explicit
+  startup after a reboot. Only HTTP services are restored automatically.
 - **Credentials**. Keep `WASMD_CONFIG` private and outside guest mounts.
   The default is `~/.wasmd`. The file `autostart/state.json` contains sensitive
   launch data. On Unix the directory is created with mode `0700` and the file

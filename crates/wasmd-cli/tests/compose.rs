@@ -41,6 +41,7 @@ services:
     source: https://github.com/acme/project/releases/download/v1/front.wasm
     ports: ['127.0.0.1:${WASMD_DEMO_PORT}:8080']
     lifecycle: persistent
+    on_failure: isolate
     cpus: 1.5
     mem_limit: '${WASMD_TEST_MEMORY:-512m}'
     workers: 2
@@ -80,6 +81,7 @@ networks:
     assert_eq!(services["api"]["volumes"][0], "shop_db:/data");
     assert_eq!(services["front"]["ports"][0], "127.0.0.1:8200:8080");
     assert_eq!(services["front"]["lifecycle"], "persistent");
+    assert_eq!(services["front"]["on_failure"], "isolate");
     assert_eq!(services["front"]["cpus"], "1.5");
     assert_eq!(services["front"]["mem_limit"], "512m");
     for field in ["cpus", "mem_limit", "workers", "queue_capacity"] {
@@ -146,6 +148,7 @@ fn invalid_dependencies_or_networks_fail_before_launch() {
         ),
         ("a: {source: a.wasm, tls_ca: root.pem}", "allow_tls"),
         ("a: {source: a.wasm, lifecycle: keep}", "--lifecycle"),
+        ("a: {source: a.wasm, on_failure: restart}", "on_failure"),
         ("a: {source: a.wasm, workers: 0}", "--workers"),
         ("a: {source: a.wasm, cpus: 0}", "cpus"),
         ("a: {source: a.wasm, cpus: 1.1234}", "cpus"),

@@ -34,17 +34,7 @@ fn success(output: &Output) {
 fn volumes_share_persistent_files_only_when_addressing_the_same_storage() {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
-    let wasm = wasmd_text::encode(r#"(module
-        (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
-        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
-        (data (i32.const 64) "logX")
-        (func (export "_start")
-          (if (call $open (i32.const 3) (i32.const 0) (i32.const 64) (i32.const 3)
-                (i32.const 1) (i64.const 64) (i64.const 0) (i32.const 1) (i32.const 0)) (then unreachable))
-          (i32.store (i32.const 8) (i32.const 67))
-          (i32.store (i32.const 12) (i32.const 1))
-          (if (call $write (i32.load (i32.const 0)) (i32.const 8) (i32.const 1) (i32.const 16)) (then unreachable))))"#).unwrap();
+    let wasm = wasmd_text::encode(include_str!("compose/append.wat")).unwrap();
     fs::write(dir.join("append.wasm"), wasm).unwrap();
     let volumes = dir.join("home/volumes");
     let first = volumes.join("team_data/_data/log");

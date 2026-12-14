@@ -59,6 +59,47 @@ Call `ClientOptions::parse` or use the typed builder directly for custom
 configuration. The host must authorize each TCP or TLS endpoint separately.
 Use `--inherit-env` to keep credential values out of the command line.
 
+## Client shutdown
+
+In the original 2.8.2 topology worker, a monitor could submit an update while
+the connection pools were shutting down. The worker stopped processing updates
+and waited for that monitor to finish, while the monitor waited for its update
+to be acknowledged. The Wasmd adapter drops the update receiver after the update
+loop exits and before it joins the monitors. A guest can therefore call
+`Client::shutdown().await` immediately after creating the client, including
+when Wasmd denies the initial monitor connections.
+
+To upgrade a vendored driver, copy the revised `prepare.py` from your reviewed
+Wasmd revision. If your vendoring script pins the generator checksum, update
+that pin after reviewing and merging any local adaptations. Run the generator
+again, rebuild the guest with its lockfile, and replace the deployed Wasm
+artifact. The official `mongodb-2.8.2.crate` archive and its SHA-256 pin stay
+the same. Applications can keep an outer shutdown deadline for other pending
+resources such as cursors and sessions.
+
+For a checkout using the shared binding, run the following from the Wasmd
+repository root, substituting the application's Cargo manifest and build
+flags. Rebuild each binary or library that links the driver, including any
+separately deployed worker. Update any pinned guest digest in `wasmd.yaml`.
+
+```sh
+python3 bindings/rust/wasmd-mongodb/prepare.py
+cargo build --locked --release --target wasm32-wasip1 --manifest-path ../app/Cargo.toml
+```
+
+Replacing the Wasmd executable alone leaves the old driver inside existing
+Wasm files.
+
+The following regression builds a locked `wasm32-wasip1` guest and runs it
+with a temporary Wasmd configuration and no network grants. It creates four
+clients in succession, immediately shuts each one down, and checks that both
+seed monitors reported denied connections and that shutdown completed within
+five seconds each time. From the Wasmd repository root, run
+
+```sh
+python3 examples/mongodb-official/test-shutdown.py /path/to/wasmd
+```
+
 ## Socket timeouts and idle workers
 
 Set `socketTimeoutMS` in the MongoDB URI to limit how long a pending read

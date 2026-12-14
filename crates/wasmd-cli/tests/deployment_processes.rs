@@ -1,4 +1,7 @@
 //! Deployment lifecycle coverage using real Wasm service processes and loopback sockets.
+#[path = "compose/failure_policy.rs"]
+mod failure_policy;
+
 use sha2::{Digest as _, Sha256};
 use std::{
     fs,
@@ -152,6 +155,7 @@ fn reachable(port: u16) -> bool {
     TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
+#[track_caller]
 fn wait_for(check: impl Fn() -> bool) {
     let start = Instant::now();
     while !check() {
@@ -385,6 +389,15 @@ fn a_dependent_waits_for_guest_initialization_and_foreground_logs_arrive_before_
 
 #[test]
 fn a_failed_dependency_is_recorded_and_its_dependents_never_start() {
+    assert_failed_dependency("");
+}
+
+#[test]
+fn isolation_does_not_hide_a_dependency_initialization_failure() {
+    assert_failed_dependency("    on_failure: isolate\n");
+}
+
+fn assert_failed_dependency(policy: &str) {
     let dir = tempfile::tempdir().unwrap();
     let web = port();
     let project = Project::new(dir.path(), "rollback", &[web]);
@@ -397,7 +410,7 @@ fn a_failed_dependency_is_recorded_and_its_dependents_never_start() {
     )
     .unwrap();
     fs::write(&project.manifest, format!(
-        "services:\n  api:\n    source: ./web.wasm\n    depends_on: [bad]\n  bad:\n    source: ./bad.wasm\n  standalone:\n    source: ./web.wasm\n    ports: ['127.0.0.1:{web}:8080']\n"
+        "services:\n  api:\n    source: ./web.wasm\n    depends_on: [bad]\n  bad:\n    source: ./bad.wasm\n{policy}  standalone:\n    source: ./web.wasm\n    ports: ['127.0.0.1:{web}:8080']\n"
     )).unwrap();
     let output = project.detach();
     assert!(!output.status.success());

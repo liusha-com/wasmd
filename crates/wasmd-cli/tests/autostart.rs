@@ -1,6 +1,12 @@
 //! Restore detached HTTP services using an isolated registry and no system startup hooks.
 use serde_json::{Value, json};
-use std::{fs, process::Command};
+use std::{
+    collections::BTreeMap,
+    fs,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 
 struct Fixture(tempfile::TempDir);
 
@@ -33,6 +39,39 @@ impl Fixture {
         let text = self.run(&["--json", "autostart", "status"]);
         assert!(!text.contains("private-env") && !text.contains("private-arg"));
         serde_json::from_str(&text).unwrap()
+    }
+
+    fn compose_services(&self) -> BTreeMap<String, Value> {
+        let report: Value =
+            serde_json::from_str(&self.run(&["compose", "ps", "--all", "--json"])).unwrap();
+        report["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["name"].as_str().unwrap().to_owned(), row.clone()))
+            .collect()
+    }
+
+    fn wait_for_jobs(&self, job: &str) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let services = self.compose_services();
+            if services
+                .get(job)
+                .is_some_and(|row| row["status"] == "exited")
+                && services.values().all(|row| {
+                    row["status"] == "exited"
+                        || (row["status"] == "running" && row["ports"].is_string())
+                })
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {job} to finish: {services:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
     }
 
     fn simulate_reboot(&self, shutdown: &[&str]) {
@@ -194,6 +233,69 @@ fn reapplying_compose_refreshes_the_boot_list_and_keeps_completed_jobs() {
         serde_json::from_str(&fixture.run(&["compose", "ps", "--all", "--json"])).unwrap();
     assert_eq!(rows["instances"].as_array().unwrap().len(), 1);
     assert_eq!(rows["instances"][0]["name"], "new");
+}
+
+#[test]
+fn explicit_up_after_restore_preserves_http_and_runs_only_new_jobs() {
+    let fixture = Fixture::new();
+    let root = fixture.0.path();
+    fs::write(
+        root.join("job.wasm"),
+        include_bytes!("../../../examples/hello.wasm"),
+    )
+    .unwrap();
+    let manifest = root.join("wasmd.yaml");
+    let initial = "services:\n  init: {source: job.wasm}\n  api: {source: web.wasm, expose: [8080], depends_on: [init]}\n";
+    fs::write(&manifest, initial).unwrap();
+    fixture.run(&["autostart", "enable", "--external"]);
+    fixture.run(&["compose", "up", "-d"]);
+    fixture.wait_for_jobs("init");
+
+    // A reboot preserves the last project snapshot on disk. Use down to reap the
+    // fixture's processes and put back the files that down intentionally clears.
+    let mut projects = fs::read_dir(root.join("home/deployments")).unwrap();
+    let project = projects.next().unwrap().unwrap().path();
+    assert!(projects.next().is_none());
+    let snapshot = project.join("services.json");
+    let saved = fs::read(&snapshot).unwrap();
+    // This guest writes the same greeting once on each invocation.
+    let executions = |name: &str| {
+        fs::read_to_string(project.join(format!("service-{name}.log")))
+            .unwrap()
+            .matches("Hello, world from Rust on Wasmd!")
+            .count()
+    };
+    assert_eq!(executions("init"), 1);
+    fixture.simulate_reboot(&["compose", "down"]);
+    fs::write(snapshot, saved).unwrap();
+    fixture.restore(1, 0);
+    let restored = fixture.compose_services().remove("api").unwrap();
+    assert_eq!(restored["status"], "running");
+    assert!(restored["pid"].is_u64() && restored["id"].is_string());
+    assert_eq!(executions("init"), 1);
+
+    fs::write(
+        &manifest,
+        format!(
+            "{initial}  migrate: {{source: job.wasm, network_mode: none, depends_on: [init]}}\n"
+        ),
+    )
+    .unwrap();
+    for expected in ["updated", "unchanged"] {
+        let result: Value =
+            serde_json::from_str(&fixture.run(&["compose", "up", "-d", "--json"])).unwrap();
+        assert_eq!(result["result"], expected);
+        fixture.wait_for_jobs("migrate");
+        let api = &fixture.compose_services()["api"];
+        assert_eq!(api["id"], restored["id"]);
+        assert_eq!(api["pid"], restored["pid"]);
+        assert_eq!(api["status"], "running");
+        assert_eq!(executions("init"), 1);
+        assert_eq!(executions("migrate"), 1);
+        let status = fixture.status();
+        assert_eq!(status["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(status["entries"][0]["services"], json!(["api"]));
+    }
 }
 
 #[test]

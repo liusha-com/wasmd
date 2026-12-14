@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.1
+
+- Fixed a WASI MongoDB 2.8.2 shutdown deadlock between topology processing
+  and heartbeat monitors. [Regenerate the driver and rebuild each guest](bindings/rust/wasmd-mongodb/README.md#client-shutdown)
+  to apply this fix.
+- Added [`on_failure: isolate`](docs/compose.md#service-failures) for independent
+  services. Failed instances retain exit details in `ps -a --json`. An explicit
+  `compose up -d` retries failed services while keeping healthy peers running.
+  The default remains `on_failure: stop`.
+- Preserve completed jobs across detached retries and boot recovery. A failed
+  update no longer overwrites exit details for services outside the update.
+- Fixed a Windows race where a concurrent status read could prevent Compose
+  from saving its state and stop healthy services.
+
+### Upgrading
+
+- Restart older Compose supervisors with the new binary before enabling
+  `on_failure`. Schedule this restart carefully because `compose down`
+  clears completed job records.
+
 ## 0.3.0
 
 ### Added

@@ -74,6 +74,9 @@ fn main() {
             }
         }
         Err(error) => {
+            if error.exit_code != 0 {
+                deployment::processes::report_failure(error.code);
+            }
             if error.kind == "process_exit" {
                 if let Some(stdout) = &error.stdout {
                     let _ = io::stdout().write_all(stdout.as_bytes());

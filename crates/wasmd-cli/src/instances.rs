@@ -20,7 +20,7 @@ Usage: wasmd ps [-a|--all] [-q|--quiet] [--json]
        wasmd compose [-f FILE] ps [-a|--all] [-q|--quiet] [--json]
 
 List running instances. Compose limits the list to the selected project.
-  -a, --all     Include exited and stopped instances
+  -a, --all     Include exited, failed and stopped instances
   -q, --quiet   Only display instance IDs";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,6 +32,10 @@ pub(crate) struct Instance {
     pub(crate) pid: Option<u32>,
     pub(crate) status: String,
     pub(crate) ports: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
 }
 
 impl Instance {
@@ -45,6 +49,8 @@ impl Instance {
             pid: None,
             status: "pending".into(),
             ports: None,
+            exit_code: None,
+            reason: None,
         }
     }
 }
@@ -102,6 +108,8 @@ pub(crate) fn register(
         pid: Some(std::process::id()),
         status: "running".into(),
         ports,
+        exit_code: None,
+        reason: None,
     };
     let file = tempfile::NamedTempFile::new_in(&root).map_err(error)?;
     let record = Record {
@@ -245,14 +253,19 @@ impl PsOptions {
             let instances = rows
                 .into_iter()
                 .map(|row| {
-                    serde_json::json!({
+                    let mut result = serde_json::json!({
                         "id": row.id,
                         "name": row.name,
                         "module": row.module,
                         "pid": row.pid,
                         "status": row.status,
                         "ports": row.ports,
-                    })
+                    });
+                    if row.status == "failed" {
+                        result["exit_code"] = row.exit_code.into();
+                        result["reason"] = row.reason.into();
+                    }
+                    result
                 })
                 .collect::<Vec<_>>();
             return serde_json::json!({"command":"ps","instances":instances}).to_string();

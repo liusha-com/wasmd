@@ -11,9 +11,9 @@ use std::{
     io::{self, Read as _, Seek as _, Write as _},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -26,6 +26,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(120);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_millis(25);
 const COOKIE_BYTES: usize = 32;
+const ERROR_BYTES: usize = 64;
 
 pub(crate) fn is_child() -> bool {
     env::var_os(CHILD_GUARD).is_some()
@@ -128,6 +129,25 @@ impl Endpoint {
     }
 }
 
+// One guard per guest process. The child reads shutdown requests and may
+// write a final CLI error code in the opposite direction before exiting.
+static SERVICE_GUARD: OnceLock<TcpStream> = OnceLock::new();
+static REPORTING_FAILURE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn report_failure(code: &'static str) {
+    if let Some(mut guard) = SERVICE_GUARD.get() {
+        REPORTING_FAILURE.store(true, Ordering::Release);
+        // Arbitrary messages and guest stderr may contain secrets. Only
+        // the fixed diagnostic code belongs in the public instance record.
+        let mut record = [0; ERROR_BYTES];
+        if let Some(bytes) = record.get_mut(..code.len()) {
+            bytes.copy_from_slice(code.as_bytes());
+            let _ = guard.write_all(&record);
+            let _ = guard.shutdown(std::net::Shutdown::Write);
+        }
+    }
+}
+
 /// Called by the run command once the guest is ready or the HTTP socket is bound.
 pub(crate) fn service_ready(shutdown: Shutdown) -> Result<(), String> {
     let Some(value) = env::var_os(CHILD_GUARD) else {
@@ -146,6 +166,7 @@ pub(crate) fn service_ready(shutdown: Shutdown) -> Result<(), String> {
         return Err("deployment supervisor rejected service startup".into());
     }
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    let mut stream = SERVICE_GUARD.get_or_init(|| stream);
     // The Wasm guest cannot outlive a supervisor that crashes or is forcibly killed.
     thread::Builder::new()
         .name("wasmd-service-guard".into())
@@ -159,6 +180,10 @@ pub(crate) fn service_ready(shutdown: Shutdown) -> Result<(), String> {
                             stop();
                         }
                     }
+                    // Socket teardown during process exit can wake this thread
+                    // on Windows. Let main finish logging and return the real
+                    // failure instead of racing it with a successful exit.
+                    _ if REPORTING_FAILURE.load(Ordering::Acquire) => return,
                     _ => std::process::exit(0),
                 }
             }
@@ -206,7 +231,9 @@ impl Service {
         }
     }
 
-    fn poll(&mut self, log_dir: Option<&Path>) -> Result<(), String> {
+    // Report each exit once. A log reader or startup failure is a supervisor
+    // error, not a guest exit that a service policy can isolate.
+    fn poll(&mut self) -> Result<Option<ExitStatus>, String> {
         let mut index = 0;
         while index < self.readers.len() {
             if self.readers[index].is_finished() {
@@ -220,25 +247,40 @@ impl Service {
             }
         }
         if self.finished {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
             self.finished = true;
-            self.guard.take();
-            if !status.success() {
-                let log = log_dir.map_or_else(String::new, |dir| {
-                    format!("; see {}", service_log(dir, &self.name).display())
-                });
-                return Err(format!("service {} exited with {status}{log}", self.name));
-            }
+            return Ok(Some(status));
         }
-        if !self.finished && self.guard.is_none() && self.started.elapsed() >= START_TIMEOUT {
+        if self.guard.is_none() && self.started.elapsed() >= START_TIMEOUT {
             return Err(format!(
                 "timed out waiting for service {} to start",
                 self.name
             ));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    fn failure_reason(guard: Option<TcpStream>, status: ExitStatus) -> String {
+        // try_wait has already reaped the child. An external kill, signal or
+        // failure before readiness can leave no diagnostic on the socket.
+        if let Some(mut guard) = guard {
+            let mut record = [0; ERROR_BYTES];
+            if guard.read_exact(&mut record).is_ok() {
+                let code = std::str::from_utf8(&record)
+                    .unwrap_or_default()
+                    .trim_end_matches('\0');
+                if code.starts_with("WASMD_")
+                    && code
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    return code.to_owned();
+                }
+            }
+        }
+        status.to_string()
     }
 }
 
@@ -459,12 +501,25 @@ pub(crate) fn detach(
 pub(super) struct ServiceSpec {
     pub instance: Instance,
     pub command: Command,
+    pub isolate_on_failure: bool,
     pub depends_on: Vec<String>,
     pub config_hash: [u8; 32],
     pub routes_hash: [u8; 32],
 }
 
 type Services = Vec<ServiceSpec>;
+
+impl ServiceSpec {
+    // Across supervisor lifetimes we retain the job identity, never a digest
+    // of secret environment values. Explicit rm/down clears the completion.
+    fn completed_in(&self, states: &Statuses) -> bool {
+        states.get(&self.instance.name).is_some_and(|prior| {
+            prior.status == "exited"
+                && prior.project == self.instance.project
+                && prior.module == self.instance.module
+        })
+    }
+}
 
 pub(super) fn up(manifest: &Path, redirect_stdout: bool) -> Result<(), String> {
     run(manifest, None, false, redirect_stdout)
@@ -730,13 +785,15 @@ pub(crate) fn instances(dir: &Path) -> Result<Statuses, String> {
 }
 
 fn read_states(dir: &Path) -> Result<Statuses, String> {
-    let file = match fs::File::open(dir.join("services.json")) {
-        Ok(file) => file,
+    // Close the snapshot before parsing it so concurrent ps calls hold the
+    // destination open for as little time as possible on Windows.
+    let bytes = match fs::read(dir.join("services.json")) {
+        Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Statuses::new()),
         Err(err) => return Err(err.to_string()),
     };
-    let snapshot: Snapshot =
-        serde_json::from_reader(file).map_err(|err| format!("invalid deployment status: {err}"))?;
+    let snapshot: Snapshot = serde_json::from_slice(&bytes)
+        .map_err(|err| format!("invalid deployment status: {err}"))?;
     let mut states = match snapshot {
         Snapshot::Instances(items) => items,
         Snapshot::Legacy(items) => {
@@ -770,9 +827,24 @@ fn mark_stopped(states: &mut Statuses) {
 fn save_states(dir: &Path, states: &Statuses) -> Result<(), String> {
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|err| err.to_string())?;
     serde_json::to_writer(file.as_file_mut(), states).map_err(|err| err.to_string())?;
-    file.persist(dir.join("services.json"))
-        .map_err(|err| format!("cannot save deployment status: {err}"))?;
-    Ok(())
+    let path = dir.join("services.json");
+    let start = Instant::now();
+    loop {
+        match file.persist(&path) {
+            Ok(_) => return Ok(()),
+            // Windows can deny replacement while a concurrent reader holds
+            // the old snapshot. Retry the same atomic write, never truncate it.
+            Err(err)
+                if cfg!(windows)
+                    && matches!(err.error.raw_os_error(), Some(5 | 32 | 33))
+                    && start.elapsed() < Duration::from_secs(2) =>
+            {
+                file = err.file;
+                thread::sleep(TICK);
+            }
+            Err(err) => return Err(format!("cannot save deployment status: {err}")),
+        }
+    }
 }
 
 fn find_target(states: &Statuses, id: &str, action: Action) -> Result<String, String> {
@@ -830,11 +902,24 @@ struct ServiceGroup {
 }
 
 impl ServiceGroup {
+    fn start(&mut self, specs: Services, restoring: bool) {
+        // A retry after the last live service failed must not replay a migration.
+        // During boot the plan contains only selected HTTP handlers. Keep other
+        // completed records for a later explicit up without launching them.
+        if !restoring {
+            let names: BTreeSet<_> = specs.iter().map(|s| &s.instance.name).collect();
+            self.states.retain(|name, _| names.contains(name));
+        }
+        self.prepared(specs);
+    }
+
     fn prepared(&mut self, specs: Services) {
         for spec in specs {
             let name = spec.instance.name.clone();
-            self.pending.push(name.clone());
-            self.states.insert(name.clone(), spec.instance.clone());
+            if !spec.completed_in(&self.states) {
+                self.pending.push(name.clone());
+                self.states.insert(name.clone(), spec.instance.clone());
+            }
             self.specs.insert(name, spec);
         }
         self.dirty = true;
@@ -861,6 +946,11 @@ impl ServiceGroup {
 
     fn manage(&mut self, id: &str, action: Action) -> Result<(), String> {
         let name = find_target(&self.states, id, action)?;
+        if matches!(action, Action::Stop(_))
+            && matches!(self.states[&name].status.as_str(), "exited" | "failed")
+        {
+            return Ok(());
+        }
         if self
             .pending
             .iter()
@@ -895,31 +985,65 @@ impl ServiceGroup {
         self.save()
     }
 
-    fn progress(&mut self, port: u16) -> Result<(), String> {
+    fn poll_services(&mut self) -> Result<(), String> {
+        let mut fatal = None;
         for service in &mut self.active {
-            let result = service.poll(Some(&self.dir));
-            let state = if result.is_err() {
-                "failed"
-            } else if service.finished {
-                "exited"
-            } else if service.guard.is_some() {
-                "running"
-            } else {
-                "starting"
-            };
+            let ready = service.guard.is_some();
             let stored = self
                 .states
                 .get_mut(&service.name)
                 .expect("prepared service");
-            if stored.status != state {
-                state.clone_into(&mut stored.status);
-                if service.finished {
+            match service.poll() {
+                Ok(Some(status)) => {
+                    let guard = service.guard.take();
+                    super::network::unregister(&self.dir, &service.name);
                     stored.pid = None;
+                    self.dirty = true;
+                    if status.success() {
+                        "exited".clone_into(&mut stored.status);
+                        continue;
+                    }
+                    "failed".clone_into(&mut stored.status);
+                    stored.exit_code = status.code();
+                    stored.reason = Some(Service::failure_reason(guard, status));
+                    let log = service_log(&self.dir, &service.name);
+                    let message = format!(
+                        "service {} exited with {status}; see {}",
+                        service.name,
+                        log.display()
+                    );
+                    if ready && self.specs[&service.name].isolate_on_failure {
+                        eprintln!("wasmd: {message}");
+                    } else {
+                        fatal.get_or_insert(message);
+                    }
                 }
-                self.dirty = true;
+                Ok(None) if ready && stored.status == "starting" => {
+                    "running".clone_into(&mut stored.status);
+                    self.dirty = true;
+                }
+                // An unrelated service may have failed during an update. Its
+                // default stop policy still applies after the rollback.
+                Ok(None)
+                    if stored.status == "failed"
+                        && !self.specs[&service.name].isolate_on_failure =>
+                {
+                    fatal.get_or_insert_with(|| stored.reason.clone().unwrap_or_default());
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    "failed".clone_into(&mut stored.status);
+                    stored.reason = Some(err.clone());
+                    self.dirty = true;
+                    return Err(err);
+                }
             }
-            result?;
         }
+        fatal.map_or(Ok(()), Err)
+    }
+
+    fn progress(&mut self, port: u16) -> Result<(), String> {
+        self.poll_services()?;
         let mut index = 0;
         while index < self.pending.len() {
             if self.specs[&self.pending[index]]
@@ -950,6 +1074,7 @@ impl ServiceGroup {
                 }
                 Err(err) => {
                     self.record(&name, "failed", None);
+                    self.states.get_mut(&name).unwrap().reason = Some(err.clone());
                     return Err(err);
                 }
             }
@@ -1017,6 +1142,16 @@ fn run(
     let signal = Arc::clone(&interrupted);
     ctrlc::set_handler(move || signal.store(true, Ordering::Release))
         .map_err(|e| format!("cannot handle deployment shutdown: {e}"))?;
+    let restoring = selected.is_some();
+    let mut states = if detached {
+        read_states(&dir)?
+    } else {
+        Statuses::new()
+    };
+    let retry = states.values().any(|row| row.status == "failed");
+    states.retain(|_, row| {
+        (restoring || retry) && matches!(row.status.as_str(), "failed" | "exited")
+    });
     let mut group = ServiceGroup {
         dir,
         manifest: manifest.to_owned(),
@@ -1024,7 +1159,7 @@ fn run(
         specs: BTreeMap::new(),
         active: Vec::new(),
         pending: Vec::new(),
-        states: Statuses::new(),
+        states,
         dirty: true,
         console: (!detached).then(|| Arc::new(Console::default())),
         redirect_stdout,
@@ -1037,6 +1172,17 @@ fn run(
     thread::spawn(move || {
         let specs = Plan::load(&path, selected.as_ref())
             .and_then(|plan| plan.commands(&path, &generation))
+            .map(|mut specs| {
+                if let Some(selected) = selected {
+                    for spec in &mut specs {
+                        // Filter only the boot launch graph. Fingerprint the full
+                        // manifest so an explicit up keeps unchanged HTTP PIDs.
+                        spec.depends_on.retain(|name| selected.contains(name));
+                        spec.command.env(super::RESTORING, "1");
+                    }
+                }
+                specs
+            })
             .map_err(|err| err.message);
         let _ = sender.send(specs);
     });
@@ -1047,6 +1193,7 @@ fn run(
         &interrupted,
         parent,
         &preparation,
+        restoring,
     );
     let cleanup = group.stop();
     drop(project);
@@ -1068,6 +1215,7 @@ fn drive(
     interrupted: &AtomicBool,
     mut parent: Option<mpsc::Receiver<bool>>,
     preparation: &mpsc::Receiver<Result<Services, String>>,
+    restoring: bool,
 ) -> Result<(Option<TcpStream>, bool), String> {
     let detached = parent.is_some();
     let mut prepared = false;
@@ -1097,7 +1245,7 @@ fn drive(
         if !prepared {
             match preparation.try_recv() {
                 Ok(result) => {
-                    group.prepared(result?);
+                    group.start(result?, restoring);
                     prepared = true;
                 }
                 Err(mpsc::TryRecvError::Empty) => {

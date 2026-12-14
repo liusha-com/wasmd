@@ -98,39 +98,64 @@ impl ServiceGroup {
         let name = &spec.instance.name;
         self.specs.get(name).is_some_and(|prior| {
             prior.config_hash == spec.config_hash
-                && (prior.routes_hash == spec.routes_hash || self.states[name].status == "exited")
+                && match self.states[name].status.as_str() {
+                    "exited" => true,
+                    "running" => {
+                        prior.routes_hash == spec.routes_hash
+                            && prior.isolate_on_failure == spec.isolate_on_failure
+                    }
+                    _ => false,
+                }
         })
     }
 
     fn apply(
         &mut self,
-        mut specs: Services,
+        specs: Services,
         listener: &TcpListener,
         endpoint: &Endpoint,
     ) -> Result<Outcome, String> {
         let mut changed: BTreeSet<_> = self.states.keys().cloned().collect();
-        specs.retain(|spec| {
+        let mut launch = Vec::new();
+        for spec in specs {
             let name = &spec.instance.name;
-            if self.unchanged(spec) {
+            if self.unchanged(&spec) {
                 changed.remove(name);
-                false
+            } else if !self.specs.contains_key(name) && spec.completed_in(&self.states) {
+                // The boot plan deliberately skipped this completed command.
+                changed.remove(name);
+                self.specs.insert(name.clone(), spec);
             } else {
                 changed.insert(name.clone());
-                true
+                launch.push(spec);
             }
-        });
+        }
         if changed.is_empty() {
             return Ok(Outcome::Unchanged);
         }
 
         let previous = self.states.clone();
         let old = self.withdraw(&changed);
-        self.prepared(specs);
+        self.prepared(launch);
         if let Err(err) = self.await_ready(listener, endpoint) {
+            // A peer can finish or fail while replacements start. Never roll
+            // its observed exit back to a stale "running" snapshot.
+            // Keep successful new jobs too: their side effects cannot roll back.
+            changed.retain(|name| {
+                previous.contains_key(name)
+                    || self
+                        .states
+                        .get(name)
+                        .is_none_or(|item| item.status != "exited")
+            });
             self.withdraw(&changed);
             // Restore only previously live services. Completed jobs may have
             // external side effects, and manually stopped jobs must stay stopped.
-            self.states = previous;
+            self.states.extend(
+                previous
+                    .into_iter()
+                    .filter(|(name, _)| changed.contains(name)),
+            );
             let mut restart = Vec::new();
             for mut spec in old {
                 let name = &spec.instance.name;

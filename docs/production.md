@@ -1,4 +1,4 @@
-# Running Wasmd 0.3.0 on a Linux host
+# Running Wasmd 0.3.1 on a Linux host
 
 Use one unprivileged account and a persistent `WASMD_CONFIG` directory per trust
 boundary. The directory contains deployment state, control tokens, logs, cached
@@ -19,7 +19,7 @@ policies for a single project.
    previously tested executable and application files for rollback.
 
    ```sh
-   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.3.0 "$TRUSTED_COMMIT"
+   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.3.1 "$TRUSTED_COMMIT"
    ```
 
 2. Put the manifest and reviewed Wasm artifacts in a directory writable only
@@ -95,10 +95,12 @@ ProtectHome=yes
 WantedBy=multi-user.target
 ```
 
-Run Compose in the foreground so the supervisor can observe its exit. A failed
-service stops the project. A successful one-shot command can exit while peers
-continue running. A successful bind or a running PID alone does not establish
-application readiness.
+Run Compose in the foreground so systemd can observe its exit. A failed
+service stops the project by default. For independent workers, consider
+[`on_failure: isolate`](compose.md#service-failures). Monitor
+`wasmd compose ps -a --json` for failed workers even while the web endpoint
+is healthy. A successful one-shot command can exit while peers continue
+running. Check application readiness separately.
 
 After installing the unit, have the host operator reload systemd and start the
 service. Keep traffic off the new instance until checks pass.

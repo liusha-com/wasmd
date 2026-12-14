@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.3.0**. If the latest release is older, or you use
+This guide covers **0.3.1**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -31,10 +31,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.3.0 after publication, pass its tag to the installer.
+To pin v0.3.1 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.3.0/install.sh | bash -s -- v0.3.0
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.3.1/install.sh | bash -s -- v0.3.1
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -224,6 +224,7 @@ wasmd volume inspect echo-demo_history
 - **Configuration** reads `.env` beside the manifest. Use `environment` or `env_file` to pass values to guests.
 - **Volumes** keep data across project restarts. Use `wasmd compose down --remove` for unused volumes the project created and owns. To preview cleanup across projects, run `wasmd volume prune --dry-run`.
 - **Networks** let WASI HTTP services reach peers by name or alias on shared networks.
+- **Failure isolation** keeps healthy services running when a worker with [`on_failure: isolate`](docs/compose.md#service-failures) fails. Check `wasmd compose ps -a` before retrying with `wasmd compose up -d`.
 - **Outbound access** uses per-service [`allow_tcp`, `allow_tls`, `allow_dns` and `tls_ca`](docs/compose.md#outbound-network-permissions) settings.
 
 ### Optional service limits

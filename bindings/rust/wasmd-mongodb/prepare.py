@@ -77,6 +77,11 @@ flate2 = { version = "1.0", default-features = false, features = ["rust_backend"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values(any()))', 'cfg(mongodb_internal_tracking_arc)'] }
 """
     files["Cargo.toml"] = manifest.encode()
+    # The topology has finished processing updates. Release their pending
+    # acknowledgments before waiting for the monitors that sent them.
+    closing = "            // indicate to the topology watchers that the topology is no longer alive"
+    replace("sdam/topology.rs", closing, "\n",
+            "            drop(self.update_receiver);\n" + closing)
     replace("runtime.rs", "mod resolver;", "pub(crate) mod stream;", "mod timing;\n")
     replace("runtime.rs", "    resolver::AsyncResolver,", "    stream::AsyncStream,")
     replace("runtime.rs", "net::SocketAddr, ", "time::Duration")

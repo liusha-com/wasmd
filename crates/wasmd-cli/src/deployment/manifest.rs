@@ -43,6 +43,8 @@ pub(super) struct Service {
     pub network_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     depends_on: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on_failure: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     volumes: Vec<String>,
     #[serde(
@@ -398,11 +400,6 @@ impl Plan {
                     "autostart service missing from the manifest",
                 ));
             }
-            // Keep ordering between restored handlers without replaying completed jobs
-            // or starting a dependency that the operator explicitly stopped.
-            for service in services.values_mut() {
-                service.depends_on.retain(|name| selected.contains(name));
-            }
         }
         let base = path.parent().expect("validated project directory");
         let cache = std::path::absolute(crate::config_dir()?)
@@ -462,11 +459,13 @@ impl Plan {
                     return Err(CliError::usage("invalid deployment service name"));
                 }
                 let Definition {
-                    service,
+                    mut service,
                     rules,
                     peers,
                     artifact,
                 } = definition;
+                // A supervisor policy change alone must never replay a completed command.
+                let isolate_on_failure = service.on_failure.take().as_deref() == Some("isolate");
                 // Compare the effective settings, including secret values, only in memory.
                 // Peer changes matter for live HTTP routing but must not replay completed jobs.
                 let config_hash = Sha256::digest(
@@ -488,6 +487,7 @@ impl Plan {
                         &service.source,
                     ),
                     command,
+                    isolate_on_failure,
                     depends_on: service.depends_on,
                     config_hash,
                     routes_hash,
@@ -522,6 +522,7 @@ impl Service {
             .chain(&mut self.allow_dns)
             .chain(&mut self.tls_ca)
             .chain(&mut self.lifecycle)
+            .chain(&mut self.on_failure)
             .chain(&mut self.cpus)
             .chain(&mut self.mem_limit)
             .chain(&mut self.workers)
@@ -530,21 +531,7 @@ impl Service {
         {
             *value = expand(value, vars)?;
         }
-        if let Some(value) = &self.lifecycle {
-            crate::server::Lifecycle::parse(value)?;
-        }
-        if let Some(value) = &self.cpus {
-            crate::limits::parse_cpus(value)?;
-        }
-        if let Some(value) = &self.mem_limit {
-            crate::limits::parse_memory(value)?;
-        }
-        if let Some(value) = &self.workers {
-            crate::server::parse_workers(value)?;
-        }
-        if let Some(value) = &self.queue_capacity {
-            crate::server::parse_queue_capacity(value)?;
-        }
+        self.validate_runtime_options()?;
         if let Some(path) = &self.tls_ca {
             if self.allow_tls.is_empty() {
                 return Err(CliError::usage("tls_ca requires allow_tls"));
@@ -607,6 +594,28 @@ impl Service {
         Ok(rules)
     }
 
+    fn validate_runtime_options(&self) -> Result<(), CliError> {
+        if let Some(value) = &self.lifecycle {
+            crate::server::Lifecycle::parse(value)?;
+        }
+        if !matches!(self.on_failure.as_deref(), None | Some("stop" | "isolate")) {
+            return Err(CliError::usage("on_failure must be stop or isolate"));
+        }
+        if let Some(value) = &self.cpus {
+            crate::limits::parse_cpus(value)?;
+        }
+        if let Some(value) = &self.mem_limit {
+            crate::limits::parse_memory(value)?;
+        }
+        if let Some(value) = &self.workers {
+            crate::server::parse_workers(value)?;
+        }
+        if let Some(value) = &self.queue_capacity {
+            crate::server::parse_queue_capacity(value)?;
+        }
+        Ok(())
+    }
+
     fn command(
         &self,
         base: &Path,
@@ -618,6 +627,7 @@ impl Service {
         let mut command = Command::new(exe);
         command
             .current_dir(base)
+            .env_remove(super::RESTORING)
             .env("WASMD_CONFIG", config)
             .env(
                 crate::volumes::RULES,

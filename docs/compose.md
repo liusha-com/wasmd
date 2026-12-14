@@ -33,7 +33,7 @@ wasmd volume inspect echo-demo_history
 | `wasmd compose -f FILE up` | Select a different manifest. Its canonical path identifies the running project. |
 | `wasmd compose config` | Check references, dependencies, mounts and networks before startup. Render settings with guest environment values redacted. Use `--services` to list service names. |
 | `wasmd compose ps` | List running services, their published ports and their internal guest ports. |
-| `wasmd compose ps --all` (`-a`) | List services in every state, including stopped and exited services, until the project is taken down. |
+| `wasmd compose ps --all` (`-a`) | Include failed, stopped and successfully exited services until the project is taken down. |
 | `wasmd compose ps --quiet` (`-q`) | Print only running instance IDs. Combine with `-a` to include all project instances. |
 | `wasmd compose logs -f [SERVICE...]` | Follow selected logs, or all services by default. Ctrl+C detaches the viewer. Use `--tail N` for the last N lines per service. |
 | `wasmd compose down` | Stop services in reverse launch order. Keep volume data and log files. |
@@ -54,7 +54,12 @@ standalone instances and Compose services until their project is taken down.
 Both commands show the same columns in the same order. Only the selected
 project appears in `wasmd compose ps`. Use `-q` for IDs only or `--json` for
 an object containing an `instances` array. Each entry has `id`, `name`,
-`module`, `pid`, `status` and `ports`. With `-q --json`, entries are ID strings.
+`module`, `pid`, `status` and `ports`. Failed services also have `exit_code`
+and `reason`. For example, a trapped command reports exit code `6` and
+`WASMD_CLI_TRAP`. A guest that explicitly exits with the same code reports
+`WASMD_CLI_PROCESS_EXIT`. The reason falls back to the OS exit description
+when the child cannot report a diagnostic. The code can be null if the OS
+did not provide one. With `-q --json`, entries are ID strings.
 
 To stop a single service, run `wasmd stop echo-demo/gateway`. Its record stays
 visible in `wasmd ps -a`, and its backend dependency keeps running.
@@ -126,8 +131,51 @@ Use either a mapping or a list of `KEY=VALUE` strings for `environment`. Pass
 guest arguments as a list under `args` or `command`. `fuel` and `timeout_ms` use
 the matching `wasmd run` limits. The short `depends_on` list waits for each
 dependency to finish instantiation or bind its HTTP socket before launching its
-dependents. A successful one-shot command leaves peers running. A failed service
-stops the project.
+dependents. A successful one-shot command leaves peers running.
+
+## Service failures
+
+By default a failed service stops the project (`on_failure: stop`). Set
+`on_failure: isolate` on a service whose runtime failure should leave its
+peers running. For example, an independent scheduled worker can fail while
+the web service continues serving requests.
+
+```yaml
+services:
+  web:
+    source: ./web.wasm
+    ports: ["127.0.0.1:8080:8080"]
+  worker:
+    source: ./worker.wasm
+    on_failure: isolate
+```
+
+Isolation starts when that service has finished instantiation or bound its
+listener. A runtime trap or nonzero exit marks the instance `failed`, clears
+its PID and endpoint, and retains its exit details and logs. Wasmd does not
+retry it automatically. Successful commands remain `exited`. Invalid manifests,
+missing sources, failed initialization, bind failures and unsatisfied startup
+dependencies still fail startup or trigger update rollback. Isolation does
+not make a failed service satisfy a pending `depends_on`.
+
+Inspect the failure, correct its cause, then explicitly retry the detached
+project with the same manifest.
+
+```sh
+wasmd compose ps -a --json
+wasmd compose logs --tail 100 worker
+wasmd compose up -d
+wasmd compose ps -a
+```
+
+The failed service gets a new instance ID. Unchanged healthy services keep
+their IDs and PIDs. Check for partial writes before retrying a failed job.
+When all services exit, the supervisor exits too. The records remain readable
+until `compose down`, which keeps logs and volumes. After a failure with no
+live supervisor, detached retry reuses a successful job record with the same
+project, service name and module filename. This also protects completed jobs
+across boot recovery. To deliberately rerun one, remove its exited record with
+`wasmd rm <id>` before applying the project.
 
 ## Applying changes
 
@@ -146,9 +194,12 @@ old settings. It keeps logs and volumes. It cannot undo writes made by a guest.
 Use `wasmd compose ps` to check the result. With `--json`, a successful
 `up -d` returns `started`, `updated` or `unchanged` in the `result` field.
 
-For a foreground project, stop it with Ctrl+C before restarting it. If the
-running supervisor predates support for updates, run `wasmd compose down`
-once before starting it with the new binary.
+For a foreground project, stop it with Ctrl+C before restarting it. When
+upgrading a supervisor that predates `on_failure`, plan a maintenance window
+and run `wasmd compose down` once before starting it with the new binary.
+This clears job records, so check that any one-shot tasks are safe to run
+again. The [MongoDB shutdown fix](../bindings/rust/wasmd-mongodb/README.md#client-shutdown)
+also requires rebuilding the guest.
 
 ## Volumes
 
