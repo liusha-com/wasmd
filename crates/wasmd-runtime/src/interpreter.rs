@@ -1843,19 +1843,20 @@ fn execute_memory(
     if opcode >= 0x36 {
         let value = frame.pop()?;
         let address = effective_address(pop_address(frame, index_type)?, argument.offset)?;
-        let bytes: Vec<u8> = match (opcode, value) {
-            (0x36, Value::I32(value)) => value.to_le_bytes().to_vec(),
-            (0x37, Value::I64(value)) => value.to_le_bytes().to_vec(),
-            (0x38, Value::F32(value)) => value.to_le_bytes().to_vec(),
-            (0x39, Value::F64(value)) => value.to_le_bytes().to_vec(),
-            (0x3a, Value::I32(value)) => vec![value.to_le_bytes()[0]],
-            (0x3b, Value::I32(value)) => value.to_le_bytes()[..2].to_vec(),
-            (0x3c, Value::I64(value)) => vec![value.to_le_bytes()[0]],
-            (0x3d, Value::I64(value)) => value.to_le_bytes()[..2].to_vec(),
-            (0x3e, Value::I64(value)) => value.to_le_bytes()[..4].to_vec(),
-            _ => return Err(type_trap()),
-        };
-        memory.write(address, &bytes)
+        match (opcode, value) {
+            (0x36, Value::I32(bits)) | (0x38, Value::F32(bits)) => {
+                memory.write(address, &bits.to_le_bytes())
+            }
+            (0x37, Value::I64(bits)) | (0x39, Value::F64(bits)) => {
+                memory.write(address, &bits.to_le_bytes())
+            }
+            (0x3a, Value::I32(bits)) => memory.write(address, &bits.to_le_bytes()[..1]),
+            (0x3b, Value::I32(bits)) => memory.write(address, &bits.to_le_bytes()[..2]),
+            (0x3c, Value::I64(bits)) => memory.write(address, &bits.to_le_bytes()[..1]),
+            (0x3d, Value::I64(bits)) => memory.write(address, &bits.to_le_bytes()[..2]),
+            (0x3e, Value::I64(bits)) => memory.write(address, &bits.to_le_bytes()[..4]),
+            _ => Err(type_trap()),
+        }
     } else {
         let address = effective_address(pop_address(frame, index_type)?, argument.offset)?;
         let (length, signed) = load_shape(opcode);

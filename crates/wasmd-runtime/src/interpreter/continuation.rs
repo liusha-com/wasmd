@@ -494,16 +494,14 @@ impl CoreContinuation {
                     }
                 }
             }
-            Activation::Wasm(mut frame) => {
-                let result = frame.step(store);
-                match result {
+            // Keep the activation local until execution leaves this frame.
+            // WasmFrame::step still checks interrupts and fuel for each instruction.
+            Activation::Wasm(mut frame) => loop {
+                match frame.step(store) {
+                    Ok(WasmStep::Continue) => {}
                     Ok(WasmStep::Pending) => {
                         self.frames.push(Activation::Wasm(frame));
-                        Ok(Step::Pending)
-                    }
-                    Ok(WasmStep::Continue) => {
-                        self.frames.push(Activation::Wasm(frame));
-                        Ok(Step::Continue)
+                        break Ok(Step::Pending);
                     }
                     Ok(WasmStep::Return(values)) => {
                         if let Err(trap) = check_values(
@@ -514,7 +512,7 @@ impl CoreContinuation {
                             self.frames.push(Activation::Wasm(frame));
                             return Err(trap);
                         }
-                        self.return_values(store, values)
+                        break self.return_values(store, values);
                     }
                     Ok(WasmStep::Call {
                         function,
@@ -539,15 +537,15 @@ impl CoreContinuation {
                             arguments,
                             caller,
                         });
-                        Ok(Step::Continue)
+                        break Ok(Step::Continue);
                     }
                     Err(trap) => {
                         // Keep the faulting frame's handlers available to exception unwind.
                         self.frames.push(Activation::Wasm(frame));
-                        Err(trap)
+                        break Err(trap);
                     }
                 }
-            }
+            },
         }
     }
 
@@ -648,7 +646,7 @@ impl WasmFrame {
         let pc = control.pc;
         self.last_pc = Some(u32::try_from(pc).map_err(|_| type_trap())?);
         store.consume_fuel()?;
-        let bytecode = self.bytecode.clone();
+        let bytecode = &self.bytecode;
         let cell = bytecode.code[pc];
         if cell.opcode() == Opcode::Control {
             let metadata = bytecode.control(cell);

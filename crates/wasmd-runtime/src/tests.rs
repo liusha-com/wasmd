@@ -613,6 +613,78 @@ fn preserves_float_bits_and_webassembly_minimum_semantics() {
 }
 
 #[test]
+fn scalar_stores_preserve_low_bytes_and_nan_payloads_and_trap_before_mutation() {
+    let bits32 = 0xffc2_2211;
+    let bits64 = 0xfff8_6655_ffc2_2211;
+    for (opcode, value, width) in [
+        (0x36, Value::I32(bits32), 4),
+        (0x37, Value::I64(bits64), 8),
+        (0x38, Value::F32(bits32), 4),
+        (0x39, Value::F64(bits64), 8),
+        (0x3a, Value::I32(bits32), 1),
+        (0x3b, Value::I32(bits32), 2),
+        (0x3c, Value::I64(bits64), 1),
+        (0x3d, Value::I64(bits64), 2),
+        (0x3e, Value::I64(bits64), 4),
+    ] {
+        let mut module = Module {
+            types: vec![function_type(&[I32, value.value_type()], &[])],
+            functions: vec![function(
+                0,
+                vec![
+                    Instruction::LocalGet(LocalIndex::new(0)),
+                    Instruction::LocalGet(LocalIndex::new(1)),
+                    Instruction::MemoryAccess {
+                        opcode,
+                        argument: MemoryArgument {
+                            align: 0,
+                            offset: 1,
+                            memory: MemoryIndex::new(0),
+                            memory_index_explicit: false,
+                        },
+                    },
+                ],
+            )],
+            memories: vec![MemoryType {
+                limits: Limits::new(1, Some(1)).unwrap(),
+                index_type: IndexType::I32,
+                shared: false,
+                page_size_log2: None,
+            }],
+            ..Module::default()
+        };
+        exported_function(&mut module, "write", 0);
+        module.exports.push(Export {
+            name: "memory".into(),
+            description: ExportDescription::Memory(MemoryIndex::new(0)),
+        });
+        let mut store = Store::default();
+        let instance = instantiate(module, &mut store);
+        let Some(Extern::Memory(memory)) = instance.export("memory") else {
+            panic!("missing memory");
+        };
+        let start = 65_535 - u32::try_from(width).unwrap();
+        let invoke = |store: &mut Store, address| {
+            instance.invoke(store, "write", &[Value::I32(address), value.clone()])
+        };
+        let mut bytes = [0; 9];
+        store.set_fuel(3);
+        assert_eq!(invoke(&mut store, start), Err(Trap::OutOfFuel));
+        store.set_fuel(4);
+        assert_eq!(invoke(&mut store, start + 1), Err(Trap::MemoryOutOfBounds));
+        memory.read(65_527, &mut bytes).unwrap();
+        assert_eq!(bytes, [0; 9]);
+        store.set_fuel(4);
+        assert_eq!(invoke(&mut store, start), Ok(vec![]));
+        assert_eq!(store.fuel(), Some(0));
+        memory.read(65_527, &mut bytes).unwrap();
+        let mut expected = [0; 9];
+        expected[9 - width..].copy_from_slice(&bits64.to_le_bytes()[..width]);
+        assert_eq!(bytes, expected, "store opcode {opcode:#x}");
+    }
+}
+
+#[test]
 fn initializes_and_accesses_memory_and_enforces_growth_limits() {
     let memory_type = MemoryType {
         limits: Limits::new(1, Some(2)).expect("valid limits"),

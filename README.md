@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.4.0**. If the latest release is older, or you use
+This guide covers **0.4.1**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -31,10 +31,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.4.0 after publication, pass its tag to the installer.
+To pin v0.4.1 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.4.0/install.sh | bash -s -- v0.4.0
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.4.1/install.sh | bash -s -- v0.4.1
 ```
 
 For manual downloads, pick the archive for your machine.

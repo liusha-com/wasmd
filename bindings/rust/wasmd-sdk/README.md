@@ -1,6 +1,6 @@
 # Wasmd Rust guest SDK
 
-`wasmd-sdk` 0.4.0 exposes the Rust APIs for Wasmd components through a
+`wasmd-sdk` 0.4.1 exposes the Rust APIs for Wasmd components through a
 single Cargo dependency. Use Rust 1.88 or newer. For a project beside a Wasmd
 checkout, add the following to the application's `Cargo.toml`.
 
@@ -12,11 +12,11 @@ crate-type = ["cdylib"]
 wasmd-sdk = { path = "../wasmd/bindings/rust/wasmd-sdk", features = ["mongodb"] }
 ```
 
-Once tag `v0.4.0` is published, the equivalent Git dependency is
+Once tag `v0.4.1` is published, the equivalent Git dependency is
 
 ```toml
 [dependencies]
-wasmd-sdk = { git = "https://github.com/liusha-com/wasmd.git", tag = "v0.4.0", features = ["mongodb"] }
+wasmd-sdk = { git = "https://github.com/liusha-com/wasmd.git", tag = "v0.4.1", features = ["mongodb"] }
 ```
 
 | Feature | Module | Target | Contents |

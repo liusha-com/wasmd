@@ -725,7 +725,13 @@ impl MemoryHandle {
             return Err(Trap::MemoryOutOfBounds);
         }
         if !input.is_empty() {
-            memory.writable_bytes()?[offset..end].copy_from_slice(input);
+            // A live instance usually owns its backing. Only shared images need
+            // the fallible copy-on-write path and a second uniqueness check.
+            let bytes = match Arc::get_mut(&mut memory.bytes) {
+                Some(bytes) => bytes,
+                None => memory.writable_bytes()?,
+            };
+            bytes[offset..end].copy_from_slice(input);
         }
         Ok(())
     }

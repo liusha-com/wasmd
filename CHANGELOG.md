@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.1
+
+### Performance
+
+- The interpreter keeps the current Wasm frame in place across consecutive
+  instructions and borrows its bytecode. It still checks fuel and interrupts
+  before each instruction.
+- Scalar stores now write little-endian bytes without allocating a temporary
+  buffer on the heap. Writes to uniquely owned linear memory go directly to
+  the backing storage. Shared memory snapshots retain copy-on-write behavior.
+
+### Tests
+
+- Added regression coverage for all nine scalar store instructions, including
+  narrow writes, NaN payloads, exact fuel costs and traps that must leave
+  memory unchanged.
+
 ## 0.4.0
 
 ### Added
