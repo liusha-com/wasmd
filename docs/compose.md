@@ -41,8 +41,15 @@ wasmd volume inspect echo-demo_history
 | `wasmd compose down` | Stop services in reverse launch order. Keep volume data and log files. |
 | `wasmd compose down --remove` | Stop services, then permanently delete eligible project volumes. Keep log files. |
 
-Both forms of `wasmd compose down` remove the project's service records. Use
-`wasmd compose logs` to read the retained output.
+`wasmd compose up -d` prints the resulting project's instance IDs, one per
+line in service name order. This includes unchanged services and completed
+jobs. Foreground `up` reports IDs on stderr alongside service logs.
+Both forms of `wasmd compose down` print the IDs of the records they remove.
+An empty project produces no IDs. Build progress, the log directory and volume
+cleanup messages go to stderr. With `--json`, detached `up` and `down` return
+the IDs in an `instances` array.
+
+After shutdown, use `wasmd compose logs` to read the retained output.
 
 To [start services at boot](autostart.md), run `wasmd autostart enable` before
 `wasmd compose up -d`. Wasmd remembers the HTTP services that reached readiness.
@@ -53,8 +60,11 @@ Run `wasmd ps` from any directory to list running instances across projects
 sharing the same `WASMD_CONFIG`. This includes standalone `wasmd run` commands
 and direct `.wasm` or `.wat` invocations. `wasmd ps -a` also lists exited
 standalone instances and Compose services until their project is taken down.
-Both commands show the same columns in the same order. Only the selected
-project appears in `wasmd compose ps`. Use `-q` for IDs only or `--json` for
+The global table shows Compose names as `project/service`. You can pass
+these directly to `wasmd stop` and `wasmd rm`. If two projects share the
+same name, use a unique ID. `wasmd compose ps` shows short service names
+only for the selected manifest, identified by its canonical path. Use
+`-q` for IDs only or `--json` for
 an object containing an `instances` array. Each entry has `id`, `name`,
 `module`, `pid`, `status` and `ports`. Failed services also have `exit_code`
 and `reason`. For example, a trapped command reports exit code `6` and
@@ -70,7 +80,8 @@ HTTP requests in progress have up to 10 seconds to finish. Use
 an immediate stop.
 `wasmd rm echo-demo/gateway` removes the stopped instance's record.
 `wasmd rm -f echo-demo/gateway` stops and removes the service in one command.
-Both commands preserve volumes, accept multiple targets and support `--json`.
+Both commands preserve volumes and accept multiple targets. They print one
+ID per line or return the IDs in an `instances` array with `--json`.
 Identify each target by full ID, unique ID prefix, unique name or `project/service`.
 
 To select a Compose file, place `-f FILE` before the Compose subcommand. After

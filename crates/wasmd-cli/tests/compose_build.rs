@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{
     fs,
+    io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::Duration,
 };
 
@@ -16,6 +17,15 @@ use std::{
 const CARGO: &str = r#"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> cargo.calls
+echo "Compiling fixture" >&2
+if [ -f wait-for-reader ]; then
+    attempts=0
+    while [ ! -f progress-seen ]; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -le 200 ] || exit 1
+        /bin/sleep 0.05
+    done
+fi
 if [ -f fail ]; then
     echo "fixture compiler error" >&2
     exit 101
@@ -92,20 +102,25 @@ impl Project {
         Self(dir)
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let root = self.0.path();
-        Command::new(env!("CARGO_BIN_EXE_wasmd"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wasmd"));
+        command
             .current_dir(root)
             .env("WASMD_CONFIG", root.join("home"))
             .env("PATH", root)
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn json(&self, args: &[&str]) -> Value {
         let output = self.run(&[args, &["--json"]].concat());
         assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
@@ -135,6 +150,57 @@ impl Project {
 impl Drop for Project {
     fn drop(&mut self) {
         let _ = self.run(&["compose", "down"]);
+    }
+}
+
+#[test]
+fn build_streams_progress_to_stderr_before_cargo_exits() {
+    let project = Project::new();
+    let root = project.0.path();
+    // Cargo cannot succeed unless the CLI forwards progress before it exits.
+    fs::write(root.join("wait-for-reader"), "").unwrap();
+    let mut child = project
+        .command(&["build"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut progress = String::new();
+    for line in BufReader::new(child.stderr.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if line == "Compiling fixture" {
+            fs::write(root.join("progress-seen"), "").unwrap();
+        }
+        progress.push_str(&line);
+        progress.push('\n');
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{progress}");
+    assert!(progress.contains("[1/3] Building Cargo project for wasm32-wasip2"));
+    assert!(progress.contains("[2/3] Validating and staging"));
+    assert!(progress.contains("[3/3] Publishing Wasm artifacts"));
+    assert!(progress.contains("[3/3] DONE"));
+    assert!(progress.contains("Build complete in "));
+    assert!(!progress.contains("compiler-artifact"));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1);
+    assert!(stdout.starts_with("Built custom -> "));
+}
+
+#[test]
+fn json_build_errors_include_cargo_diagnostics_without_progress_lines() {
+    let project = Project::new();
+    let root = project.0.path();
+    fs::write(root.join("wasmd.yaml"), WEB).unwrap();
+    fs::write(root.join("fail"), "").unwrap();
+    for args in [&["build"][..], &["compose", "build"], UP] {
+        let failed = project.run(&[args, &["--json"]].concat());
+        assert!(!failed.status.success());
+        assert!(failed.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("service web: cargo build failed"));
+        assert!(message.contains("fixture compiler error"));
     }
 }
 
@@ -182,7 +248,13 @@ fn build_selects_services_and_stages_all_outputs_before_publishing() {
     fs::write(root.join("worker/fail"), "").unwrap();
     let failed = project.run(build);
     assert!(!failed.status.success(), "{failed:?}");
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("fixture compiler error"));
+    let progress = String::from_utf8(failed.stderr).unwrap();
+    assert!(progress.contains("[1/5] Building web"));
+    assert!(progress.contains("[3/5] Building worker"));
+    assert_eq!(progress.matches("fixture compiler error").count(), 1);
+    assert!(progress.contains("[3/5] ERROR"));
+    assert!(!progress.contains("Publishing Wasm artifacts"));
+    assert!(!progress.contains("Build complete"));
     assert_eq!(fs::read(web).unwrap(), guest("one"));
     assert_eq!(fs::read(worker).unwrap(), guest("worker command"));
 }
@@ -206,6 +278,7 @@ fn up_build_recreates_only_for_changed_bytes_and_keeps_the_last_successful_build
     fs::write(root.join("fail"), "").unwrap();
     let failed = project.run(UP);
     assert!(!failed.status.success(), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("[1/3] ERROR"));
     assert_eq!(project.assert_live("two"), second);
     assert_eq!(fs::read(root.join("dist/web.wasm")).unwrap(), guest("two"));
 

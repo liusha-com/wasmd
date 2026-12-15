@@ -45,7 +45,7 @@ pub(crate) fn compose(args: &[OsString], json: bool) -> Result<String, CliError>
     }
     options.extend_from_slice(rest);
     match action {
-        Some("build") => super::build(&options),
+        Some("build") => super::build(&options, json),
         Some("up") => super::up(&options, json),
         Some("down") => super::down(&options),
         Some("ps") => {

@@ -456,13 +456,16 @@ fn announce(
     let instance = if detached {
         let (lease, id) = crate::instances::register(&options.module, ports, shutdown.clone())?;
         crate::launch::detached_ready(&id)?;
-        Some(lease)
+        Some((lease, id))
     } else {
         crate::instances::track(&options.module, ports, shutdown.clone())
     };
     crate::deployment::processes::service_ready(shutdown).map_err(CliError::input)?;
+    let label = instance
+        .as_ref()
+        .map_or_else(String::new, |(_, id)| format!(" (instance {id})"));
     eprintln!(
-        "Wasmd serving {} on http://{} with WASI data {}",
+        "Wasmd serving {} on http://{} with WASI data {}{label}",
         options.module.display(),
         public,
         options
@@ -473,7 +476,7 @@ fn announce(
             .1
             .display()
     );
-    Ok(instance)
+    Ok(instance.map(|(lease, _)| lease))
 }
 
 fn respond_request(

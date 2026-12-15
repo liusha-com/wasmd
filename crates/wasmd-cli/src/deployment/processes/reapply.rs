@@ -35,7 +35,7 @@ impl Credentials {
     }
 }
 
-pub(super) fn send(manifest: &Path, dir: &Path) -> Result<Option<Outcome>, String> {
+pub(super) fn send(manifest: &Path, dir: &Path) -> Result<Option<(Outcome, Vec<String>)>, String> {
     let _startup = startup_guard(dir)?;
     if try_lock(dir)?.is_some() {
         return Ok(None);
@@ -63,9 +63,10 @@ pub(super) fn send(manifest: &Path, dir: &Path) -> Result<Option<Outcome>, Strin
         stream.set_read_timeout(None)?;
         Ok(serde_json::from_reader(io::BufReader::new(stream))?)
     };
-    invoke()
-        .map_err(|err| format!("cannot update deployment: {err}"))?
-        .map(Some)
+    let outcome = invoke().map_err(|err| format!("cannot update deployment: {err}"))??;
+    // Read the supervisor's actual IDs before releasing startup.lock. Unchanged
+    // services keep their old IDs even when the submitted plan has new ones.
+    Ok(Some((outcome, super::instance_ids(dir)?)))
 }
 
 pub(super) fn serve(

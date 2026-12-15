@@ -140,7 +140,13 @@ fn instances(command: &mut Command) -> Vec<Value> {
     rows.clone()
 }
 
-fn assert_ps_formats(ps: impl Fn() -> Command, flags: &[&str], quiet: &str, rows: &[Value]) {
+fn assert_ps_formats(
+    ps: impl Fn() -> Command,
+    flags: &[&str],
+    quiet: &str,
+    rows: &[Value],
+    qualified_names: &[(Value, &str)],
+) {
     let table = stdout(ps().args(flags));
     let mut lines = table.lines();
     assert_eq!(
@@ -148,6 +154,10 @@ fn assert_ps_formats(ps: impl Fn() -> Command, flags: &[&str], quiet: &str, rows
         ["INSTANCE", "ID", "NAME", "MODULE", "PID", "STATUS", "PORTS"]
     );
     for row in rows {
+        let name = qualified_names
+            .iter()
+            .find_map(|(id, name)| (id == &row["id"]).then_some(*name))
+            .unwrap_or_else(|| row["name"].as_str().unwrap());
         let pid = row["pid"]
             .as_u64()
             .map_or_else(|| "-".into(), |n| n.to_string());
@@ -155,7 +165,7 @@ fn assert_ps_formats(ps: impl Fn() -> Command, flags: &[&str], quiet: &str, rows
             lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
             [
                 row["id"].as_str().unwrap(),
-                row["name"].as_str().unwrap(),
+                name,
                 row["module"].as_str().unwrap(),
                 pid.as_str(),
                 row["status"].as_str().unwrap(),
@@ -256,15 +266,23 @@ fn global_ps_distinguishes_concurrent_instances_and_respects_the_config_director
     assert_eq!(ids(&running).len(), 4);
     assert!(!ids(&running).contains(""));
     let mut service_pids = BTreeSet::new();
-    for project in [&alpha, &beta] {
+    let mut qualified_names = Vec::new();
+    for (project, name) in [(&alpha, "alpha/api"), (&beta, "beta/api")] {
         let scoped = project.instances(&[]);
         assert_eq!(scoped.len(), 1, "{scoped:?}");
         assert_eq!(scoped[0]["name"], "api");
         assert!(running.contains(&scoped[0]), "{scoped:?}");
         assert!(service_pids.insert(scoped[0]["pid"].as_u64().unwrap()));
-        assert_ps_formats(|| project.command("ps"), &[], "-q", &scoped);
+        qualified_names.push((scoped[0]["id"].clone(), name));
+        assert_ps_formats(|| project.command("ps"), &[], "-q", &scoped, &[]);
     }
-    assert_ps_formats(|| fixture.command(&["ps"]), &[], "-q", &running);
+    assert_ps_formats(
+        || fixture.command(&["ps"]),
+        &[],
+        "-q",
+        &running,
+        &qualified_names,
+    );
     let mut standalone = BTreeSet::new();
     let mut addresses = BTreeSet::new();
     for row in &running {
@@ -299,6 +317,70 @@ fn global_ps_distinguishes_concurrent_instances_and_respects_the_config_director
     drop(first);
     let remaining = fixture.wait_for(&[], |rows| rows.len() == 3);
     assert!(remaining.iter().all(|row| row["pid"] != killed));
+}
+
+#[test]
+fn default_manifests_isolate_services_managed_from_a_third_directory() {
+    let fixture = Fixture::new();
+    let root = fixture.0.path();
+    let compose = |name: &str, args: &[&str]| {
+        stdout(
+            fixture
+                .command(&["compose"])
+                .current_dir(root.join(name))
+                .args(args),
+        )
+    };
+    let start = |name: &str| {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::copy(root.join("web.wasm"), dir.join("web.wasm")).unwrap();
+        fs::write(
+            dir.join("wasmd.yaml"),
+            "services:\n  api: {source: ./web.wasm, ports: ['127.0.0.1:0:8080']}\n",
+        )
+        .unwrap();
+        let project = Project(&fixture, format!("{name}/wasmd.yaml"));
+        let output = compose(name, &["up", "-d"]);
+        let [row]: [Value; 1] = project.instances(&[]).try_into().unwrap();
+        assert_eq!(output, format!("{}\n", row["id"].as_str().unwrap()));
+        (project, row)
+    };
+
+    let (alpha, api) = start("alpha");
+    let (beta, other) = start("beta");
+    let first = api["id"].as_str().unwrap();
+    let second = other["id"].as_str().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(compose("alpha", &["ps", "-q"]), format!("{first}\n"));
+    assert_eq!(compose("beta", &["ps", "-q"]), format!("{second}\n"));
+    assert_eq!(
+        ids(&fixture.instances(&[])),
+        BTreeSet::from([first, second])
+    );
+
+    // The parent directory has no manifest. Global controls still target the selected project.
+    assert_eq!(
+        stdout(&mut fixture.command(&["stop", "alpha/api"])),
+        format!("{first}\n")
+    );
+    assert_port_released(address(&api));
+    assert!(compose("alpha", &["ps", "-q"]).is_empty());
+    assert_eq!(compose("alpha", &["ps", "-aq"]), format!("{first}\n"));
+    assert_eq!(alpha.instances(&["-a"])[0]["status"], "stopped");
+    assert_eq!(
+        stdout(&mut fixture.command(&["rm", first])),
+        format!("{first}\n")
+    );
+    assert!(compose("alpha", &["ps", "-aq"]).is_empty());
+    let remaining = beta.instances(&[]);
+    assert_eq!(remaining.as_slice(), std::slice::from_ref(&other));
+    assert_eq!(fixture.instances(&["-a"]), remaining);
+    TcpStream::connect_timeout(&address(&other), Duration::from_secs(2)).unwrap();
+
+    assert_eq!(compose("beta", &["down"]), format!("{second}\n"));
+    assert_port_released(address(&other));
+    assert!(fixture.instances(&["-a"]).is_empty());
 }
 
 #[test]
@@ -356,8 +438,14 @@ fn all_includes_completed_commands_and_services_until_project_teardown() {
         .find(|row| row["id"] != service["id"])
         .unwrap();
     assert_eq!(service["name"], "prepare");
-    assert_ps_formats(|| fixture.command(&["ps"]), &["-a"], "-aq", &exited);
-    assert_ps_formats(|| project.command("ps"), &["-a"], "-aq", &scoped);
+    assert_ps_formats(
+        || fixture.command(&["ps"]),
+        &["-a"],
+        "-aq",
+        &exited,
+        &[(service["id"].clone(), "batch/prepare")],
+    );
+    assert_ps_formats(|| project.command("ps"), &["-a"], "-aq", &scoped, &[]);
     assert_eq!(ids(&exited), ids(&fixture.instances(&["--all"])));
     stdout(&mut project.command("down"));
     assert!(project.instances(&["--all"]).is_empty());

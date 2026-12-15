@@ -67,6 +67,12 @@ fn request(source: &str, options: &[&str]) -> (u16, String) {
     let rows = report["instances"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{report}");
     assert_eq!(rows[0]["pid"], server.0.id());
+    let id = rows[0]["id"].as_str().unwrap();
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains(&format!("(instance {id})"))
+    );
     assert_eq!(rows[0]["module"], "service.wasm");
     assert_eq!(rows[0]["status"], "running");
     let address: SocketAddr = rows[0]["ports"]

@@ -305,7 +305,7 @@ fn invalid_remove_options_cannot_stop_a_service_or_delete_data() {
         file: "app.yaml",
     };
     project.configure("app", "  db: {}", "['db:/data']");
-    success(project.compose(&["up", "-d"]));
+    let started = success(project.compose(&["up", "-d"]));
     for args in [
         &["down", "--remove", "--remove"][..],
         &["down", "-d", "--remove"],
@@ -323,8 +323,9 @@ fn invalid_remove_options_cannot_stop_a_service_or_delete_data() {
     }
     let status = success(project.compose(&["ps"]));
     assert!(String::from_utf8_lossy(&status).contains("running"));
-    let message = success(project.compose(&["down", "--remove"]));
-    assert!(String::from_utf8_lossy(&message).contains("Removed volume app_db"));
+    let down = project.compose(&["down", "--remove"]);
+    assert!(String::from_utf8_lossy(&down.stderr).contains("Removed volume app_db"));
+    assert_eq!(success(down), started);
     assert_removed(&fixture.volume("app_db"));
 }
 

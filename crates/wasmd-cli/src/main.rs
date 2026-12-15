@@ -262,12 +262,12 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
         "test-wasi" => test_wasi_command(&arguments),
         "ps" => instances::command(&arguments, json_output),
         "stop" | "rm" => instances::manage(&command, &arguments, json_output),
-        "build" => deployment::build(&arguments),
+        "build" => deployment::build(&arguments, json_output),
         "compose" => deployment::compose(&arguments, json_output),
         "autostart" => autostart::command(&arguments, json_output),
         "__supervise" => deployment::supervise(&arguments),
         "volume" => volumes::command(&arguments),
-        "upgrade" => upgrade::command(&arguments),
+        "upgrade" => upgrade::command(&arguments, json_output),
         "help" | "--help" | "-h" => Ok(usage()),
         "version" | "--version" | "-V" => Ok(format!("wasmd {}", env!("CARGO_PKG_VERSION"))),
         _ if looks_like_module(&command) => {
@@ -401,25 +401,19 @@ fn write_human_output(output: &str) -> io::Result<()> {
             if value["detached"].as_bool() == Some(true) {
                 match value["result"].as_str() {
                     Some("unchanged") => {
-                        writeln!(io::stdout(), "Deployment from {file} is up to date")?;
+                        writeln!(io::stderr(), "Deployment from {file} is up to date")?;
                     }
-                    Some("updated") => writeln!(io::stdout(), "Updated deployment from {file}")?,
-                    _ => writeln!(
-                        io::stdout(),
-                        "Started deployment from {file} in the background"
-                    )?,
+                    Some("updated") => writeln!(io::stderr(), "Updated deployment from {file}")?,
+                    _ => {}
                 }
+                write_instance_ids(&value)?;
             } else {
                 writeln!(io::stdout(), "Deployment from {file} finished")?;
             }
         }
         Some(command @ ("down" | "volume prune" | "volume rm")) => {
             if command == "down" {
-                writeln!(
-                    io::stdout(),
-                    "Stopped deployment from {}",
-                    value["file"].as_str().unwrap_or("wasmd.yaml")
-                )?;
+                write_instance_ids(&value)?;
             } else if value["cancelled"] == true {
                 writeln!(io::stdout(), "Cancelled. No volumes removed.")?;
             } else if value["candidate_volumes"]
@@ -438,12 +432,26 @@ fn write_human_output(output: &str) -> io::Result<()> {
             ] {
                 if let Some(names) = value[field].as_array() {
                     for name in names.iter().filter_map(serde_json::Value::as_str) {
-                        writeln!(io::stdout(), "{action} {name}")?;
+                        if command == "down" {
+                            writeln!(io::stderr(), "{action} {name}")?;
+                        } else {
+                            writeln!(io::stdout(), "{action} {name}")?;
+                        }
                     }
                 }
             }
         }
         _ => writeln!(io::stdout(), "{output}")?,
+    }
+    Ok(())
+}
+
+fn write_instance_ids(value: &serde_json::Value) -> io::Result<()> {
+    if let Some(ids) = value["instances"].as_array() {
+        let mut out = io::stdout().lock();
+        for id in ids.iter().filter_map(serde_json::Value::as_str) {
+            writeln!(out, "{id}")?;
+        }
     }
     Ok(())
 }

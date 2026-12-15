@@ -2,7 +2,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     path::Path,
     process::Command,
     time::Duration,
@@ -16,6 +16,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::CliError;
+
+mod progress;
+use progress::Progress;
 
 const API: &str = "https://api.github.com/repos/liusha-com/wasmd/releases/latest";
 const DOWNLOADS: &str = "https://github.com/liusha-com/wasmd/releases/download";
@@ -38,11 +41,15 @@ fn error(message: impl std::fmt::Display) -> CliError {
     )
 }
 
-pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
+pub(crate) fn command(arguments: &[OsString], json_output: bool) -> Result<String, CliError> {
     if !arguments.is_empty() {
         return Err(CliError::usage("usage: wasmd upgrade [--json]"));
     }
     let target = release_target(std::env::consts::OS, std::env::consts::ARCH)?;
+    let mut stderr = io::stderr();
+    let terminal = stderr.is_terminal();
+    let mut progress = Progress::new(&mut stderr, terminal, json_output);
+    progress.step("Checking for the latest stable Wasmd release...");
     let client = Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
@@ -51,7 +58,7 @@ pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
         .build()
         .map_err(error)?;
     let release: Release =
-        serde_json::from_slice(&download(&client, API, 1024 * 1024)?).map_err(error)?;
+        serde_json::from_slice(&download(&client, API, 1024 * 1024, None)?).map_err(error)?;
     let current = Version::parse(env!("CARGO_PKG_VERSION")).map_err(error)?;
     let latest = stable_version(&release)?;
     if latest.cmp_precedence(&current).is_le() {
@@ -67,8 +74,17 @@ pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
     let work = tempfile::Builder::new().prefix(".wasmd-upgrade-").tempdir_in(parent)
         .map_err(|e| error(format!("Cannot write to {}: {e}. Run from an account with write access to the installation directory.", parent.display())))?;
     let binary = work.path().join("wasmd");
-    prepare(&client, DOWNLOADS, &release.tag_name, target, &binary)?;
+    prepare(
+        &client,
+        DOWNLOADS,
+        &release.tag_name,
+        target,
+        &binary,
+        &mut progress,
+    )?;
+    progress.step(format_args!("Verifying Wasmd v{latest} executable..."));
     verify_binary(&binary, &latest)?;
+    progress.step(format_args!("Installing Wasmd v{latest}..."));
     self_replace::self_replace(&binary)
         .map_err(|e| error(format!("Cannot replace {}: {e}", destination.display())))?;
     Ok(
@@ -101,18 +117,28 @@ fn release_target(os: &str, arch: &str) -> Result<&'static str, CliError> {
     }
 }
 
-fn download(client: &Client, url: &str, limit: u64) -> Result<Vec<u8>, CliError> {
+fn download(
+    client: &Client,
+    url: &str,
+    limit: u64,
+    progress: Option<&mut Progress<'_>>,
+) -> Result<Vec<u8>, CliError> {
     let response = client
         .get(url)
         .send()
-        .map_err(error)?
-        .error_for_status()
-        .map_err(error)?;
+        .and_then(reqwest::blocking::Response::error_for_status)
+        // The final URL of a release asset can include temporary credentials.
+        .map_err(|err| error(err.without_url()))?;
+    let total = response.content_length();
+    let mut body = response.take(limit + 1);
     let mut bytes = Vec::new();
-    response
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(error)?;
+    if let Some(progress) = progress {
+        progress
+            .read_archive(&mut body, total, &mut bytes)
+            .map_err(error)?;
+    } else {
+        body.read_to_end(&mut bytes).map_err(error)?;
+    }
     if bytes.len() as u64 > limit {
         return Err(error("Release download exceeds its size limit."));
     }
@@ -146,16 +172,31 @@ fn prepare(
     tag: &str,
     target: &str,
     binary: &Path,
+    progress: &mut Progress<'_>,
 ) -> Result<(), CliError> {
     let name = format!("wasmd-{target}.tar.gz");
-    let manifest = download(client, &format!("{base}/{tag}/SHA256SUMS"), 1024 * 1024)?;
+    progress.step(format_args!("Fetching Wasmd {tag} checksums..."));
+    let manifest = download(
+        client,
+        &format!("{base}/{tag}/SHA256SUMS"),
+        1024 * 1024,
+        None,
+    )?;
     let expected = checksum(std::str::from_utf8(&manifest).map_err(error)?, &name)?;
-    let archive = download(client, &format!("{base}/{tag}/{name}"), MAX_ARCHIVE)?;
+    progress.step(format_args!("Downloading {name}..."));
+    let archive = download(
+        client,
+        &format!("{base}/{tag}/{name}"),
+        MAX_ARCHIVE,
+        Some(progress),
+    )?;
+    progress.step("Verifying archive SHA-256...");
     if hex::encode(Sha256::digest(&archive)) != expected {
         return Err(error(
             "Release SHA-256 mismatch; installed binary is unchanged.",
         ));
     }
+    progress.step("Extracting Wasmd...");
     extract(&archive, binary)
 }
 

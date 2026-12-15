@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.2
+
+### CLI
+
+- `wasmd upgrade` reports download progress, verification and installation.
+  `wasmd build`, `compose build` and `compose up --build` stream Cargo output
+  and show numbered steps and timings. Use `--json` to suppress progress.
+- Global `wasmd ps` shows Compose services as `project/service` for use with
+  `wasmd stop` and `wasmd rm`. A damaged port record no longer hides the
+  project from those commands.
+- `compose up -d` and `compose down` print one instance ID per line. Their
+  JSON responses include an `instances` array. Foreground HTTP and Compose
+  startup messages include IDs on stderr.
+
 ## 0.4.1
 
 ### Performance

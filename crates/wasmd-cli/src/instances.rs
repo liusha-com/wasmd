@@ -19,7 +19,9 @@ const HELP: &str = "\
 Usage: wasmd ps [-a|--all] [-q|--quiet] [--json]
        wasmd compose [-f FILE] ps [-a|--all] [-q|--quiet] [--json]
 
-List running instances. Compose limits the list to the selected project.
+List standalone runs and Compose services across projects. The global table
+shows project/service names usable with stop and rm. Compose lists only the
+selected manifest's services.
   -a, --all     Include exited, failed and stopped instances
   -q, --quiet   Only display instance IDs";
 
@@ -65,13 +67,17 @@ fn module_name(path: &Path) -> String {
 
 /// The OS releases the shared lock even on Ctrl+C, a trap or a forced kill.
 /// An unlocked record is history only. PIDs can be reused.
-pub(crate) fn track(path: &Path, ports: Option<String>, shutdown: Shutdown) -> Option<fs::File> {
+pub(crate) fn track(
+    path: &Path,
+    ports: Option<String>,
+    shutdown: Shutdown,
+) -> Option<(fs::File, String)> {
     if deployment::is_child() {
         return None;
     }
     // A read-only home must not prevent an otherwise valid local invocation.
     match register(path, ports, shutdown) {
-        Ok((lease, _)) => Some(lease),
+        Ok(instance) => Some(instance),
         Err(error) => {
             eprintln!("wasmd: instance will not appear in ps: {}", error.message);
             None
@@ -234,10 +240,10 @@ impl PsOptions {
             }
             None => list()?.into_iter().map(|(row, _)| row).collect(),
         };
-        Ok(self.render(rows, json))
+        Ok(self.render(rows, json, project.is_none()))
     }
 
-    fn render(&self, mut rows: Vec<Instance>, json: bool) -> String {
+    fn render(&self, mut rows: Vec<Instance>, json: bool, global: bool) -> String {
         rows.retain(|row| self.all || row.status == "running");
         rows.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         if self.quiet {
@@ -275,10 +281,14 @@ impl PsOptions {
             "INSTANCE ID", "NAME", "MODULE", "PID", "STATUS"
         )];
         for row in rows {
+            let name = match row.project {
+                Some(project) if global => format!("{project}/{}", row.name),
+                _ => row.name,
+            };
             lines.push(format!(
                 "{:<12}  {:<16} {:<20} {:<8} {:<10} {}",
                 row.id,
-                row.name,
+                name,
                 row.module,
                 row.pid.map_or_else(|| "-".into(), |id| id.to_string()),
                 row.status,

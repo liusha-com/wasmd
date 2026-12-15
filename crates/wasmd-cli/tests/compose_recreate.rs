@@ -165,11 +165,22 @@ fn detached_up_keeps_an_unchanged_peer_running() {
     let project = Project::start_with(|project| manifest(project, "first"));
     let before = project.running_ids();
     project.write(&manifest(&project, "second"));
-    project.up();
+    let updated = project.compose(&["up", "-d", "--json"]);
+    assert!(updated.status.success(), "{updated:?}");
+    assert!(updated.stderr.is_empty(), "{updated:?}");
+    let report: serde_json::Value = serde_json::from_slice(&updated.stdout).unwrap();
+    assert_eq!(report["result"], "updated");
     project.assert_revision("second");
     let after = project.running_ids();
     assert_ne!(before["web"], after["web"]);
     assert_eq!(before["peer"], after["peer"]);
+    let ids = serde_json::json!([after["peer"], after["web"]]);
+    assert_eq!(report["instances"], ids);
+    let down = project.compose(&["down", "--json"]);
+    assert!(down.status.success(), "{down:?}");
+    let stopped: serde_json::Value = serde_json::from_slice(&down.stdout).unwrap();
+    assert_eq!(stopped["instances"], ids);
+    assert!(project.running_ids().is_empty());
 }
 
 #[test]

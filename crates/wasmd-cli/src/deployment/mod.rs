@@ -85,11 +85,17 @@ fn up(arguments: &[OsString], json_output: bool) -> Result<String, CliError> {
         serde_json::json!({"command": "up", "file": path, "detached": options.detach});
     if options.build {
         let builds = manifest::builds(&path, true)?;
-        response["artifacts"] = serde_json::json!(build::compile(&path, builds, &[])?);
+        response["artifacts"] = serde_json::json!(build::compile(&path, builds, &[], json_output)?);
     }
     if options.detach {
-        response["result"] =
-            serde_json::json!(processes::detach(&path, None).map_err(CliError::input)?);
+        let (outcome, ids) = processes::detach(&path, None).map_err(CliError::input)?;
+        response["result"] = serde_json::json!(outcome);
+        response["instances"] = serde_json::json!(ids);
+        if !json_output {
+            if let Ok(dir) = processes::project_dir(&path) {
+                eprintln!("Deployment logs: {}", dir.display());
+            }
+        }
     } else {
         processes::up(&path, json_output).map_err(CliError::input)?;
     }
@@ -110,12 +116,12 @@ fn down(arguments: &[OsString]) -> Result<String, CliError> {
     let options = Options::parse(arguments, Mode::Down)?;
     // A broken boot record must not prevent an operator from stopping a project.
     let registry = crate::autostart::Registry::active();
-    let cleanup = processes::down(&options.file, options.remove).map_err(CliError::input)?;
+    let (ids, cleanup) = processes::down(&options.file, options.remove).map_err(CliError::input)?;
     if let Some(mut registry) = registry? {
         let dir = processes::project_dir(&options.file).map_err(CliError::input)?;
         registry.forget_project(&dir, None)?;
     }
-    let mut result = serde_json::json!({"command": "down", "file": options.file});
+    let mut result = serde_json::json!({"command": "down", "file": options.file, "instances": ids});
     if options.remove {
         result["removed_volumes"] = serde_json::json!(cleanup.removed);
         result["in_use_volumes"] = serde_json::json!(cleanup.in_use);

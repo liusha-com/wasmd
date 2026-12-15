@@ -117,6 +117,7 @@ fn archive_rejects_missing_duplicate_and_link_binaries_without_unpacking_paths()
 #[test]
 fn prepares_both_linux_archives_from_the_release_checksum_manifest() {
     let archive = archive(&[("wasmd", tar::EntryType::Regular)]);
+    let size = archive.len();
     let hash = hex::encode(Sha256::digest(&archive));
     let manifest = format!(
         "{hash}  wasmd-x86_64-unknown-linux-musl.tar.gz\n{hash}  wasmd-aarch64-unknown-linux-musl.tar.gz\n"
@@ -145,11 +146,25 @@ fn prepares_both_linux_archives_from_the_release_checksum_manifest() {
     });
     let client = Client::builder().no_proxy().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    for arch in ["x86_64", "aarch64"] {
+    for (arch, json) in [("x86_64", false), ("aarch64", true)] {
         let binary = dir.path().join(arch);
         let target = release_target("linux", arch).unwrap();
-        prepare(&client, &base, "v0.2.0", target, &binary).unwrap();
+        let mut log = Vec::new();
+        let mut progress = Progress::new(&mut log, false, json);
+        prepare(&client, &base, "v0.2.0", target, &binary, &mut progress).unwrap();
         assert_eq!(fs::read(binary).unwrap(), b"test");
+        if json {
+            assert!(log.is_empty());
+        } else {
+            let log = String::from_utf8(log).unwrap();
+            assert!(log.contains("Fetching Wasmd v0.2.0 checksums"));
+            assert!(log.contains(&format!("Downloading wasmd-{target}.tar.gz")));
+            assert!(log.contains(&format!("100%  {size}/{size} bytes")));
+            assert!(log.contains("Verifying archive SHA-256"));
+            assert!(log.contains("Extracting Wasmd"));
+            assert!(!log.contains(&base));
+            assert!(!log.contains('\r'));
+        }
     }
     worker.join().unwrap();
 }
@@ -174,8 +189,63 @@ fn corrupted_download_does_not_create_a_candidate() {
     });
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("candidate");
-    assert!(prepare(&Client::new(), &base, "v0.2.0", "test", &binary).is_err());
+    let mut log = Vec::new();
+    let mut progress = Progress::new(&mut log, true, false);
+    let client = Client::builder().no_proxy().build().unwrap();
+    let err = prepare(&client, &base, "v0.2.0", "test", &binary, &mut progress).unwrap_err();
+    assert!(err.message.contains("SHA-256 mismatch"));
+    let log = String::from_utf8(log).unwrap();
+    assert!(log.contains("\r[====================] 100%  7/7 bytes\n"));
+    assert!(log.contains("Verifying archive SHA-256"));
+    assert!(!log.contains("Extracting"));
     assert!(!binary.exists());
+    worker.join().unwrap();
+}
+
+#[test]
+fn download_reports_partial_and_final_bytes_with_or_without_a_length() {
+    for (terminal, total) in [(true, Some(8)), (false, None)] {
+        let mut body = b"ab".as_slice().chain(b"cdefgh".as_slice());
+        let mut bytes = Vec::new();
+        let mut log = Vec::new();
+        Progress::new(&mut log, terminal, false)
+            .read_archive(&mut body, total, &mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"abcdefgh");
+        let log = String::from_utf8(log).unwrap();
+        if terminal {
+            assert!(log.contains("25%  2/8 bytes\r"));
+            assert!(log.ends_with("100%  8/8 bytes\n"));
+        } else {
+            assert_eq!(log, "2 bytes\n8 bytes\n");
+        }
+    }
+}
+
+#[test]
+fn download_errors_hide_signed_urls_and_enforce_the_size_limit() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/archive?signature=secret", server.server_addr());
+    let worker = std::thread::spawn(move || {
+        for status in [403, 200] {
+            let request = server
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            request
+                .respond(tiny_http::Response::from_string("too long").with_status_code(status))
+                .unwrap();
+        }
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let mut log = Vec::new();
+    let mut progress = Progress::new(&mut log, false, false);
+    let err = download(&client, &url, 4, Some(&mut progress)).unwrap_err();
+    assert!(err.message.contains("403"));
+    assert!(!err.message.contains("secret"));
+    let err = download(&client, &url, 4, Some(&mut progress)).unwrap_err();
+    assert!(err.message.contains("size limit"));
+    assert!(!String::from_utf8(log).unwrap().contains("secret"));
     worker.join().unwrap();
 }
 

@@ -209,8 +209,15 @@ fn compose_foreground_and_detached_logs_use_the_same_project() {
     .unwrap();
     let message = "task | Hello, world from Rust on Wasmd!";
     for args in [&[][..], &["up"][..]] {
-        let text = success(&compose(dir, args).output().unwrap());
+        let output = compose(dir, args).output().unwrap();
+        let text = success(&output);
         assert!(text.contains(message), "{text}");
+        let id = success(&compose(dir, &["ps", "-aq"]).output().unwrap());
+        assert_eq!(id.trim().len(), 12);
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("task | instance {}", id.trim()))
+        );
     }
     let lines = success(
         &compose(dir, &["logs", "--tail", "1", "task"])

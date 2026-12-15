@@ -87,6 +87,9 @@ with `-v NAME:/path` or supply a host directory as the source. `wasmd run --help
 lists common options. `wasmd run --help-all` includes advanced runtime and HTTP options.
 
 `compose up` and `compose down` manage a project described by `wasmd.yaml`.
+`compose up -d` prints all resulting instance IDs in service name order.
+`compose down` prints the IDs it removes. Both use one line per ID or
+an `instances` array with `--json`.
 `compose ps` lists running services. Use `-a` or `--all` to include stopped and exited services.
 Both `compose down` and `compose down --remove` clear the project's service records.
 `compose logs` still shows their output.
@@ -98,7 +101,9 @@ current `WASMD_CONFIG` directory. Standalone instances include `wasmd run` and
 direct execution of `.wasm` and `.wat` files. `-a` or `--all` adds exited
 standalone instances and all service states for projects still present.
 Both `ps` and `compose ps` show the instance ID, name, module, PID, status and
-ports. `-q` or `--quiet` prints only instance IDs. `--json` returns an object
+ports. The global table shows `project/service` for Compose services.
+The scoped table and both JSON formats keep the short service name.
+`-q` or `--quiet` prints only instance IDs. `--json` returns an object
 with `command` set to `ps` and an `instances` array. Each entry contains
 `id`, `name`, `module`, `pid`, `status` and `ports`, or just the ID string
 when `--quiet` is set.

@@ -405,7 +405,7 @@ pub(crate) enum Outcome {
 pub(crate) fn detach(
     manifest: &Path,
     selected: Option<&BTreeSet<String>>,
-) -> Result<Outcome, String> {
+) -> Result<(Outcome, Vec<String>), String> {
     let dir = project_dir(manifest)?;
     create_project(&dir)?;
     if selected.is_none() && try_lock(&dir)?.is_none() {
@@ -416,7 +416,6 @@ pub(crate) fn detach(
                     e.message
                 )
             })?;
-            eprintln!("Deployment logs: {}", dir.display());
             return Ok(result);
         }
     }
@@ -459,6 +458,9 @@ pub(crate) fn detach(
     let started = rx.recv_timeout(CONTROL_TIMEOUT);
     match started {
         Ok(true) if rx.recv() == Ok(true) => {
+            // READY follows the first saved snapshot. A one-shot project can
+            // exit and be replaced as soon as the launcher acknowledges it.
+            let ids = instance_ids(&dir)?;
             if selected.is_none() {
                 crate::autostart::remember_project(manifest, &dir).map_err(|e| e.message)?;
             }
@@ -468,10 +470,7 @@ pub(crate) fn detach(
                 .expect("piped supervisor stdin")
                 .write_all(b"ACK\n")
                 .map_err(|e| format!("cannot confirm deployment startup: {e}"))?;
-            if selected.is_none() {
-                eprintln!("Deployment logs: {}", dir.display());
-            }
-            Ok(Outcome::Started)
+            Ok((Outcome::Started, ids))
         }
         result => {
             // Closing the pipe cancels any startup still in progress.
@@ -778,10 +777,21 @@ pub(crate) fn instances(dir: &Path) -> Result<Statuses, String> {
     let mut rows = read_states(dir)?;
     for (name, item) in &mut rows {
         if item.status == "running" && super::manifest::valid_name(name) {
-            item.ports = super::network::binding(dir, name).map_err(|e| e.message)?;
+            // A damaged port record must not hide a service from ps, stop or rm.
+            item.ports = super::network::binding(dir, name).unwrap_or_else(|e| {
+                eprintln!(
+                    "wasmd: cannot read ports for {name} ({}): {}",
+                    item.id, e.message
+                );
+                None
+            });
         }
     }
     Ok(rows)
+}
+
+fn instance_ids(dir: &Path) -> Result<Vec<String>, String> {
+    Ok(read_states(dir)?.into_values().map(|row| row.id).collect())
 }
 
 fn read_states(dir: &Path) -> Result<Statuses, String> {
@@ -1264,6 +1274,10 @@ fn drive(
                     .lock()
                     .write_all(b"READY\n")
                     .map_err(|e| format!("deployment startup cancelled: {e}"))?;
+            } else if !group.redirect_stdout {
+                for (name, item) in &group.states {
+                    eprintln!("{name} | instance {}", item.id);
+                }
             }
             announced = Some(Instant::now());
         }
@@ -1304,10 +1318,13 @@ fn clear_services(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn down(manifest: &Path, remove: bool) -> Result<crate::volumes::Cleanup, String> {
+pub(super) fn down(
+    manifest: &Path,
+    remove: bool,
+) -> Result<(Vec<String>, crate::volumes::Cleanup), String> {
     let dir = project_dir(manifest)?;
     if !dir.exists() {
-        return Ok(crate::volumes::Cleanup::default());
+        return Ok(Default::default());
     }
     let _startup = startup_guard(&dir)?;
     let state = dir.join("control.json");
@@ -1336,10 +1353,17 @@ pub(super) fn down(manifest: &Path, remove: bool) -> Result<crate::volumes::Clea
         }
         thread::sleep(TICK);
     };
+    // The final snapshot covers exactly the records down will remove.
+    // A corrupt snapshot must not prevent cleanup.
+    let ids = instance_ids(&dir).unwrap_or_else(|error| {
+        eprintln!("wasmd: cannot report removed instance IDs: {error}");
+        Vec::new()
+    });
     clear_services(&dir)?;
-    if remove {
-        crate::volumes::remove_unused(&dir).map_err(|e| e.message)
+    let cleanup = if remove {
+        crate::volumes::remove_unused(&dir).map_err(|e| e.message)?
     } else {
-        Ok(crate::volumes::Cleanup::default())
-    }
+        crate::volumes::Cleanup::default()
+    };
+    Ok((ids, cleanup))
 }

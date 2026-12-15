@@ -9,7 +9,8 @@ use std::{
     fs::{self, File},
     io::Read as _,
     path::{Component, Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::Instant,
 };
 use tempfile::NamedTempFile;
 
@@ -93,7 +94,7 @@ impl Settings {
         }
     }
 
-    fn cargo(&self, base: &Path) -> Result<PathBuf, CliError> {
+    fn cargo(&self, base: &Path, json: bool) -> Result<PathBuf, CliError> {
         let context = base.join(self.context.as_deref().unwrap_or("."));
         let path = context.join("Cargo.toml");
         let manifest = path
@@ -124,15 +125,23 @@ impl Settings {
         if !self.features.is_empty() {
             cargo.arg("--features").arg(self.features.join(","));
         }
+        // json-render-diagnostics reserves stdout for artifact discovery.
+        // Let Cargo stream diagnostics and its native progress bar directly
+        // to the terminal, except when the caller needs a single JSON error.
+        if !json {
+            cargo.stderr(Stdio::inherit());
+        }
         let output = cargo.output().map_err(|err| {
             CliError::input(format!("cannot run cargo in {}: {err}", context.display()))
         })?;
         if !output.status.success() {
-            return Err(CliError::input(format!(
-                "cargo build failed ({})\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
+            let mut message = format!("cargo build failed ({})", output.status);
+            let diagnostics = String::from_utf8_lossy(&output.stderr);
+            if !diagnostics.trim().is_empty() {
+                message.push('\n');
+                message.push_str(diagnostics.trim());
+            }
+            return Err(CliError::input(message));
         }
         // Cargo is the authority on artifact names and locations, including
         // custom target directories and libraries whose name differs from the package.
@@ -254,10 +263,64 @@ impl Staged {
     }
 }
 
+struct Progress {
+    json: bool,
+    current: usize,
+    total: usize,
+    started: Instant,
+}
+
+impl Progress {
+    fn new(services: usize, json: bool) -> Self {
+        Self {
+            json,
+            current: 0,
+            // Compile and stage each service, then publish all artifacts together.
+            total: services * 2 + 1,
+            started: Instant::now(),
+        }
+    }
+
+    fn step<T>(
+        &mut self,
+        label: impl std::fmt::Display,
+        run: impl FnOnce() -> Result<T, CliError>,
+    ) -> Result<T, CliError> {
+        if self.json {
+            return run();
+        }
+        self.current += 1;
+        let step = format!("[{}/{}]", self.current, self.total);
+        eprintln!("{step} {label}");
+        let start = Instant::now();
+        let result = run();
+        let status = if result.is_ok() { "DONE" } else { "ERROR" };
+        eprintln!("{step} {status} {:.2}s", start.elapsed().as_secs_f64());
+        result
+    }
+
+    fn publish(mut self, staged: Vec<Staged>) -> Result<Vec<Artifact>, CliError> {
+        if staged.is_empty() {
+            return Ok(Vec::new());
+        }
+        let artifacts = self.step("Publishing Wasm artifacts", || {
+            staged.into_iter().map(Staged::publish).collect()
+        })?;
+        if !self.json {
+            eprintln!(
+                "[+] Build complete in {:.2}s",
+                self.started.elapsed().as_secs_f64()
+            );
+        }
+        Ok(artifacts)
+    }
+}
+
 pub(super) fn compile(
     path: &Path,
     services: BTreeMap<String, manifest::Service>,
     selected: &[String],
+    json: bool,
 ) -> Result<Vec<Artifact>, CliError> {
     let base = path.parent().expect("absolute manifest");
     for name in selected {
@@ -285,19 +348,27 @@ pub(super) fn compile(
     }
     // Capture each artifact immediately because a second Cargo invocation
     // with different features may overwrite the first output in target/.
-    let mut staged = Vec::new();
+    let mut progress = Progress::new(plans.len(), json);
+    let mut staged = Vec::with_capacity(plans.len());
     for (name, settings, output, pin) in plans {
-        eprintln!("Building {name} for wasm32-wasip2");
-        let input = settings.cargo(base).map_err(|mut error| {
-            error.message = format!("service {name}: {}", error.message);
-            error
-        })?;
-        staged.push(stage(base, &output, &input, name, pin.as_deref())?);
+        let input = progress
+            .step(
+                format_args!("Building {name} for wasm32-wasip2 (release)"),
+                || settings.cargo(base, json),
+            )
+            .map_err(|mut error| {
+                error.message = format!("service {name}: {}", error.message);
+                error
+            })?;
+        staged.push(progress.step(
+            format_args!("Validating and staging {}", output.display()),
+            || stage(base, &output, &input, name, pin.as_deref()),
+        )?);
     }
-    staged.into_iter().map(Staged::publish).collect()
+    progress.publish(staged)
 }
 
-pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
+pub(crate) fn command(arguments: &[OsString], json: bool) -> Result<String, CliError> {
     let mut flags = Vec::new();
     let mut selected = Vec::new();
     let mut args = arguments.iter();
@@ -318,7 +389,10 @@ pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
         && !options.file.try_exists().map_err(io_error)?
     {
         let base = fs::canonicalize(".").map_err(io_error)?;
-        let input = Settings::default().cargo(&base)?;
+        let mut progress = Progress::new(1, json);
+        let input = progress.step("Building Cargo project for wasm32-wasip2 (release)", || {
+            Settings::default().cargo(&base, json)
+        })?;
         let name = input
             .file_stem()
             .expect("Cargo artifact")
@@ -327,10 +401,14 @@ pub(crate) fn command(arguments: &[OsString]) -> Result<String, CliError> {
         let output = base
             .join("dist")
             .join(input.file_name().expect("Cargo artifact"));
-        vec![stage(&base, &output, &input, name, None)?.publish()?]
+        let staged = progress.step(
+            format_args!("Validating and staging {}", output.display()),
+            || stage(&base, &output, &input, name, None),
+        )?;
+        progress.publish(vec![staged])?
     } else {
         let path = options.manifest()?;
-        let output = compile(&path, manifest::builds(&path, false)?, &selected)?;
+        let output = compile(&path, manifest::builds(&path, false)?, &selected, json)?;
         if output.is_empty() {
             return Err(CliError::usage(
                 "manifest contains no services with a build section",

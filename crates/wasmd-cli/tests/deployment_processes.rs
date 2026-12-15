@@ -179,13 +179,17 @@ fn success(output: &Output) {
 fn detached_up_is_idempotent_and_each_manifest_stops_its_own_services() {
     let dir = tempfile::tempdir().unwrap();
     let first = Project::new(dir.path(), "first", &[0]);
-    success(&first.detach());
+    let started = first.detach();
+    success(&started);
     let first_rows = first.instances(&[]);
+    let id = first_rows[0]["id"].as_str().unwrap();
+    assert_eq!(started.stdout, format!("{id}\n").as_bytes());
     let first_port = published_port(&first_rows);
     assert!(reachable(first_port));
     let duplicate = first.detach();
     success(&duplicate);
-    assert!(String::from_utf8_lossy(&duplicate.stdout).contains("up to date"));
+    assert_eq!(duplicate.stdout, started.stdout);
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("up to date"));
     assert_eq!(first.instances(&[]), first_rows);
     let second = Project::new(dir.path(), "second", &[0]);
     success(&second.detach());
@@ -195,7 +199,9 @@ fn detached_up_is_idempotent_and_each_manifest_stops_its_own_services() {
     assert_ne!(first_rows[0]["id"], second_rows[0]["id"]);
     first.assert_quiet("-q", &first_rows);
     second.assert_quiet("-q", &second_rows);
-    success(&first.compose("down").output().unwrap());
+    let stopped = first.compose("down").output().unwrap();
+    success(&stopped);
+    assert_eq!(stopped.stdout, started.stdout);
     assert!(!reachable(first_port));
     assert!(reachable(second_port));
     first.assert_no_services();
@@ -211,6 +217,31 @@ fn detached_up_is_idempotent_and_each_manifest_stops_its_own_services() {
     fs::remove_file(&first.manifest).unwrap();
     success(&first.compose("down").output().unwrap());
     assert!(!reachable(first_port));
+}
+
+#[test]
+fn a_broken_port_record_does_not_hide_services_from_ps_stop_or_rm() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::new(dir.path(), "damaged", &[0, 0]);
+    success(&project.detach());
+    let before = project.instances(&[]);
+    fs::write(project.state_dir().join("endpoint-web0.json"), b"{").unwrap();
+    let rows = project.instances(&[]);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], before[0]["id"]);
+    assert!(rows[0]["ports"].is_null());
+    assert_eq!(rows[1], before[1]);
+    let id = rows[0]["id"].as_str().unwrap();
+    for command in ["stop", "rm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_wasmd"))
+            .env("WASMD_CONFIG", &project.config)
+            .args([command, id])
+            .output()
+            .unwrap();
+        success(&output);
+        assert_eq!(output.stdout, format!("{id}\n").as_bytes());
+    }
+    assert_eq!(project.instances(&["-a"]), before[1..]);
 }
 
 #[test]

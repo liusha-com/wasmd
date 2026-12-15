@@ -21,20 +21,22 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.4.1**. If the latest release is older, or you use
+This guide covers **0.4.2**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
+Wasmd shows download progress, verification and installation on stderr.
+Use `wasmd upgrade --json` to suppress progress and get a structured result.
 If you installed the GNU archive from v0.1.1, rerun the installer once to
 switch to the static build.
 
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.4.1 after publication, pass its tag to the installer.
+To pin v0.4.2 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.4.1/install.sh | bash -s -- v0.4.1
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.4.2/install.sh | bash -s -- v0.4.2
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -107,7 +109,8 @@ For services with a [build configuration](docs/build.md), run
 `wasmd build` in the directory containing `wasmd.yaml`. To select a
 different manifest and build only the `api` service, use
 `wasmd build -f path/to/wasmd.yaml api`. Run `wasmd compose up -d --build`
-to build and start services in the background.
+to build and start services in the background. Build steps, live Cargo
+diagnostics and timings go to stderr. Add `--json` to suppress progress.
 
 ### Connect to MongoDB from Rust in Wasm
 
@@ -168,8 +171,9 @@ See [network permissions](docs/network.md) for DNS discovery, embedding,
 async execution and connection limits.
 
 `wasmd ps` lists running standalone instances and Compose services across all
-projects using the same `WASMD_CONFIG`. `wasmd compose ps` limits the list to
-the selected project. Both show the instance ID, name, module, PID, status
+projects using the same `WASMD_CONFIG`. Its table shows Compose services as
+`project/service`. `wasmd compose ps` lists only services from the selected
+`wasmd.yaml` and shows their short names. Both show the instance ID, module, PID, status
 and ports. Use `-a` to include stopped and exited instances, `-q` for IDs only,
 or `--json` for an `instances` array.
 
@@ -177,7 +181,12 @@ Use `wasmd stop TARGET...` to stop selected instances. Their records stay
 visible in `wasmd ps -a`. Use `wasmd rm TARGET...` to remove stopped instances,
 or `wasmd rm -f TARGET...` to stop and remove them. Both commands preserve
 volumes and accept instance IDs, unique ID prefixes, unique names, or
-`project/service` names.
+`project/service` names. For example, `wasmd stop shop/api` stops just the
+`api` service in `shop`. Follow with `wasmd rm shop/api` to remove its record.
+
+`wasmd run -d`, `wasmd compose up -d`, `wasmd stop`, `wasmd rm` and
+`wasmd compose down` print one instance ID per line on stdout. Foreground
+HTTP servers show their ID on stderr and keep stdout available for guest output.
 
 ## Start services at boot
 

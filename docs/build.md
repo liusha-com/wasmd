@@ -76,8 +76,15 @@ wasmd compose up -d --build
 ```
 
 `wasmd build` and `wasmd compose build` build all configured services by
-default. The JSON result contains an `artifacts` list with the service
-name, output path and SHA-256 digest. Each selected build needs a distinct
+default. Each service has a compilation step and a validation and staging
+step. A final step publishes the artifacts. The CLI streams Cargo diagnostics
+to stderr as they arrive, alongside step numbers, status and elapsed time.
+`wasmd compose up -d --build` shows the same progress and prints the resulting
+instance IDs on stdout.
+
+Use `--json` to suppress progress. A build failure includes Cargo diagnostics
+in the JSON error on stderr. A successful JSON result contains an `artifacts`
+list with the service name, output path and SHA-256 digest. Each selected build needs a distinct
 local `.wasm` path within the project. Wasmd stages the results and checks
 all builds and digest pins before replacing the output files. It replaces
 each file atomically. A pin is never rewritten automatically.

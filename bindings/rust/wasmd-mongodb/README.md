@@ -18,7 +18,7 @@ For a Git dependency, select a Wasmd tag containing the bundled driver
 
 ```toml
 [dependencies]
-mongodb = { package = "wasmd-mongodb-driver", git = "https://github.com/liusha-com/wasmd.git", tag = "v0.4.1" }
+mongodb = { package = "wasmd-mongodb-driver", git = "https://github.com/liusha-com/wasmd.git", tag = "v0.4.2" }
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 ```
 
