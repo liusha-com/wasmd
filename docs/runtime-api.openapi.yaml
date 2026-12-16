@@ -1,0 +1,278 @@
+openapi: 3.0.3
+info:
+  title: Wasmd local node runtime API
+  version: v1
+  description: |
+    Use HTTP over the node's Unix socket by default. Unix socket requests require
+    a token only when configured. Every request over TCP requires an Authorization header containing
+    a Bearer token, including health and version checks.
+servers:
+  - url: /
+    description: Node origin supplied by the client transport.
+security:
+  - bearerAuth: []
+  - {}
+paths:
+  /v1/version:
+    get:
+      operationId: getVersion
+      summary: Get the runtime and API versions
+      responses:
+        '200':
+          description: Version information.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, api_version, runtime]
+                properties:
+                  version: {type: string, description: Wasmd release version.}
+                  api_version: {type: string, enum: [v1]}
+                  runtime: {type: string, enum: [wasmd]}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/health:
+    get:
+      operationId: getHealth
+      summary: Check whether the node API is available
+      responses:
+        '200':
+          description: The node API is available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [ok]}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/workloads:
+    get:
+      operationId: listWorkloads
+      summary: List workloads managed by this node
+      responses:
+        '200':
+          description: Current workload records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workloads]
+                properties:
+                  workloads:
+                    type: array
+                    items: {$ref: '#/components/schemas/Workload'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/workloads/{id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkloadId'
+    put:
+      operationId: putWorkload
+      summary: Register an immutable workload specification for one execution
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WorkloadSpec'}
+      responses:
+        '201':
+          description: The workload was created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Workload'}
+        '200':
+          description: This ID already has the same specification.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Workload'}
+        '409':
+          description: This ID already has a different specification.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: getWorkload
+      summary: Get one workload and its execution status
+      responses:
+        '200': {$ref: '#/components/responses/Workload'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteWorkload
+      summary: Stop the workload and remove its record, snapshot, logs and private HTTP data
+      responses:
+        '200':
+          description: The workload is absent. Repeated deletes return the same result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, deleted]
+                properties:
+                  id: {$ref: '#/components/schemas/WorkloadId'}
+                  deleted: {type: boolean, enum: [true]}
+        '409':
+          description: The workload's data volume is still in use. Retry deletion once released.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/workloads/{id}/start:
+    parameters:
+      - $ref: '#/components/parameters/WorkloadId'
+    post:
+      operationId: startWorkload
+      summary: Start the workload once
+      description: Repeated requests return the existing execution. A terminal workload stays terminal.
+      responses:
+        '200': {$ref: '#/components/responses/Workload'}
+        '422':
+          description: The initial attempt to start this workload failed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/workloads/{id}/stop:
+    parameters:
+      - $ref: '#/components/parameters/WorkloadId'
+    post:
+      operationId: stopWorkload
+      summary: Stop the workload and retain its record
+      responses:
+        '200': {$ref: '#/components/responses/Workload'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/workloads/{id}/logs:
+    parameters:
+      - $ref: '#/components/parameters/WorkloadId'
+    get:
+      operationId: getWorkloadLogs
+      summary: Read the last 65536 bytes of workload logs
+      responses:
+        '200':
+          description: Log tail decoded as UTF-8 with replacement for invalid sequences.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [logs, truncated]
+                properties:
+                  logs: {type: string}
+                  truncated: {type: boolean, description: True when earlier bytes were omitted.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Required for every request over TCP. The anonymous alternative applies only to Unix sockets.
+  parameters:
+    WorkloadId:
+      name: id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/WorkloadId'}
+  responses:
+    Unauthorized:
+      description: Missing or invalid Bearer token.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Error:
+      description: The request failed.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Workload:
+      description: The current workload record.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Workload'}
+  schemas:
+    WorkloadId:
+      type: string
+      description: Unique identifier for one execution.
+      minLength: 1
+      maxLength: 63
+      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+    StringMap:
+      type: object
+      additionalProperties: {type: string}
+    StringList:
+      type: array
+      items: {type: string}
+    PositiveInteger:
+      type: integer
+      minimum: 1
+    WorkloadSpec:
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
+        source:
+          type: string
+          description: Relative path to a local .wasm file.
+          pattern: '\.wasm$'
+          not: {pattern: '^([/\\]|[A-Za-z]:[/\\])'}
+        sha256: {type: string, pattern: '^(sha256:)?[a-fA-F0-9]{64}$'}
+        labels: {$ref: '#/components/schemas/StringMap'}
+        environment: {$ref: '#/components/schemas/StringMap'}
+        args: {$ref: '#/components/schemas/StringList'}
+        ports:
+          type: array
+          maxItems: 1
+          items: {type: string}
+        allow_http: {$ref: '#/components/schemas/StringList'}
+        allow_tcp: {$ref: '#/components/schemas/StringList'}
+        allow_tls: {$ref: '#/components/schemas/StringList'}
+        allow_dns: {$ref: '#/components/schemas/StringList'}
+        cpus: {type: string}
+        mem_limit: {type: string}
+        lifecycle: {type: string}
+        workers: {$ref: '#/components/schemas/PositiveInteger'}
+        queue_capacity: {$ref: '#/components/schemas/PositiveInteger'}
+        fuel: {$ref: '#/components/schemas/PositiveInteger'}
+        timeout_ms: {$ref: '#/components/schemas/PositiveInteger'}
+    Workload:
+      type: object
+      required: [id, status, source, sha256, labels, created_at_ms]
+      properties:
+        id: {$ref: '#/components/schemas/WorkloadId'}
+        status:
+          type: string
+          enum: [created, pending, starting, running, stopped, exited, failed]
+        source: {type: string}
+        sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+        labels: {$ref: '#/components/schemas/StringMap'}
+        created_at_ms: {type: integer, format: int64, description: Milliseconds since the Unix epoch in UTC.}
+        instance_id: {type: string, nullable: true}
+        ports: {type: string, nullable: true}
+        reason: {type: string, nullable: true}
+        pid: {type: integer, format: int64, nullable: true}
+        exit_code: {type: integer, format: int32, nullable: true}
+        endpoint: {$ref: '#/components/schemas/Endpoint'}
+    Endpoint:
+      type: object
+      nullable: true
+      required: [address, guest_port, published]
+      properties:
+        address: {type: string}
+        guest_port: {type: integer}
+        published: {type: string, nullable: true}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}

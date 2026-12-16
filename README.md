@@ -188,6 +188,20 @@ volumes and accept instance IDs, unique ID prefixes, unique names, or
 `wasmd compose down` print one instance ID per line on stdout. Foreground
 HTTP servers show their ID on stderr and keep stdout available for guest output.
 
+## Control workloads from a node agent
+
+`wasmd daemon` exposes a [local HTTP/JSON API](docs/runtime-api.md) for
+schedulers such as Wubernetes (w8s). A node agent can create an immutable
+execution attempt, start it, inspect status and logs, then stop and delete it.
+Retrying a start with the same ID preserves the running process or the
+completed result. Use the [OpenAPI contract](docs/runtime-api.openapi.yaml)
+to generate a client.
+
+On Linux, run `wasmd daemon -d --module-dir examples/compose` to serve the
+API in the background on a private Unix socket. On Windows, use a loopback
+listener with a Bearer token file. `wasmd daemon status --json` reports the
+listening address, PID and status. See the [examples for both platforms](docs/runtime-api.md).
+
 ## Start services at boot
 
 Run `wasmd autostart enable` **before** starting the services you want restored.
@@ -202,8 +216,13 @@ wasmd autostart status
 
 At boot, systemd on Linux or Task Scheduler on Windows runs
 `wasmd autostart restore`. You can run it manually to retry missing services.
-It skips live instances. Only detached HTTP services join the list.
+It skips live instances. Detached HTTP services and a daemon started with
+`wasmd daemon -d` after enabling autostart can join the list. The daemon
+registers once its listener is ready. The node agent decides which API
+workloads to start after a reboot.
 `wasmd stop`, `wasmd rm` and `wasmd compose down` remove their targets.
+`wasmd daemon stop` stops the daemon and removes its boot entry while
+keeping running guests alive.
 `wasmd autostart disable` clears the list and removes the boot hook while
 leaving current services running.
 

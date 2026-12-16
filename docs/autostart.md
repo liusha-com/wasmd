@@ -3,7 +3,7 @@
 Enable boot restoration once per account and configuration directory. Install
 the binary at a stable path and keep the application files available before
 login. The platform hook runs `wasmd autostart restore` once at boot. The
-detached Wasmd HTTP processes and Compose supervisors continue running after
+detached node API daemon, HTTP services and Compose supervisors keep running after
 the launcher exits. For automatic recovery after a crash during normal operation,
 see the [foreground systemd example](production.md#supervise-the-foreground-process).
 
@@ -57,18 +57,51 @@ window. Repeating `enable` updates the executable path and retains the list.
   Run `compose up -d` to apply changes after restore. This also starts new
   commands and retries failed services. A command worker with
   [failure isolation](compose.md#service-failures) still requires explicit
-  startup after a reboot. Only HTTP services are restored automatically.
+  startup after a reboot. Compose restores only registered HTTP services.
 - **Credentials**. Keep `WASMD_CONFIG` private and outside guest mounts.
   The default is `~/.wasmd`. The file `autostart/state.json` contains sensitive
   launch data. On Unix the directory is created with mode `0700` and the file
   with mode `0600`. On Windows restrict access through the directory ACL.
   Prefer a protected Compose `env_file` for database passwords.
 
+## Register the node API daemon
+
+On Linux, use the default private Unix socket. Run these commands from the
+repository root with a Wasmd binary installed at a stable path.
+
+```sh
+wasmd autostart enable
+wasmd daemon -d --module-dir examples/compose
+wasmd daemon status --json
+```
+
+On Windows, run the following in an elevated PowerShell terminal from the
+repository root. Task Scheduler uses the configuration directory selected
+when you run `enable`. This example assumes you have created the
+[private token file](runtime-api.md#try-it-on-windows).
+
+```powershell
+$env:WASMD_CONFIG = Join-Path $HOME '.wasmd-w8s-demo'
+$token = Join-Path $env:WASMD_CONFIG 'node.token'
+wasmd autostart enable
+wasmd daemon -d --module-dir examples\compose --listen 127.0.0.1:7808 --token-file $token
+wasmd daemon status --json
+```
+
+Only a successful detached daemon launch registers the listener. Foreground
+launches leave the boot list unchanged. The same registration rules apply
+with `enable --external`. Restore starts at most one daemon per configuration
+and rereads the token from its saved absolute path. The registry stores no
+token contents. Use a fixed TCP port if the agent needs a stable address.
+Port `0` can yield a different address on each launch. Restoring the listener
+leaves workload starts to the node agent.
+
 ## Check and change the list
 
 `wasmd autostart status` shows the saved configuration. Use `wasmd ps` for
-live instances. The hook name is `wasmd-<hash>`, with a `.service` suffix on
-Linux. Inspect it in Task Scheduler or with
+live guests and `wasmd daemon status` for the daemon's PID, status and
+actual listening address. The hook name is `wasmd-<hash>`, with a `.service`
+suffix on Linux. Inspect it in Task Scheduler or with
 `systemctl --user list-unit-files 'wasmd-*.service'` for a Linux user unit.
 
 `wasmd autostart restore` is safe to repeat. It skips running instances and
@@ -77,7 +110,9 @@ with code 8, listing failures. Check the manifest, module paths, logs, port
 availability and boot environment. Correct the issue and retry the command.
 
 `wasmd stop` and `wasmd rm` remove the selected services from future boots.
-`wasmd compose down` removes the whole project. To remove the platform hook
+`wasmd compose down` removes the whole project. `wasmd daemon stop` stops
+the daemon and removes its entry even if the process already exited.
+Other boot entries and running guests are preserved. To remove the platform hook
 and clear all entries while keeping current processes running, use
 `wasmd autostart disable`. With `--external` also remove the boot command
 from your external manager.

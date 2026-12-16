@@ -2,8 +2,9 @@
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs,
-    process::Command,
+    fs, io,
+    net::{SocketAddr, TcpListener},
+    process::{Command, Output},
     thread,
     time::{Duration, Instant},
 };
@@ -103,8 +104,38 @@ impl Fixture {
     }
 }
 
+fn bounded_output(command: &mut Command) -> io::Result<Output> {
+    // A detached child can outlive the CLI. Collect output without waiting for
+    // EOF on an inherited pipe if the launch regresses.
+    let stdout = tempfile::NamedTempFile::new()?;
+    let stderr = tempfile::NamedTempFile::new()?;
+    let mut child = command
+        .stdout(stdout.reopen()?)
+        .stderr(stderr.reopen()?)
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Output {
+                status,
+                stdout: fs::read(stdout.path())?,
+                stderr: fs::read(stderr.path())?,
+            });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{command:?}"),
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn success(command: &mut Command) -> String {
-    let output = command.output().unwrap();
+    let output = bounded_output(command).unwrap();
     assert!(
         output.status.success(),
         "{command:?}: {}",
@@ -115,6 +146,9 @@ fn success(command: &mut Command) -> String {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if self.0.path().join("home/daemon").is_dir() {
+            let _ = bounded_output(&mut self.command(&["daemon", "stop"]));
+        }
         if self.0.path().join("wasmd.yaml").exists() {
             let _ = self.command(&["compose", "down"]).output();
         }
@@ -365,4 +399,198 @@ fn a_missing_module_does_not_block_other_services_or_duplicate_them_on_retry() {
     assert!(ids.lines().any(|id| id == healthy));
     fixture.run(&["rm", "-f", &healthy]);
     assert_eq!(fixture.status()["entries"].as_array().unwrap().len(), 1);
+}
+
+fn daemon_command(fixture: &Fixture, listen: &str) -> Command {
+    fixture.command(&[
+        "daemon",
+        "-d",
+        "--module-dir",
+        ".",
+        "--listen",
+        listen,
+        "--token-file",
+        "token",
+        "--json",
+    ])
+}
+
+fn daemon_status(fixture: &Fixture) -> Value {
+    serde_json::from_str(&fixture.run(&["daemon", "status", "--json"])).unwrap()
+}
+
+fn write_token(fixture: &Fixture, token: &str) {
+    let path = fixture.0.path().join("token");
+    fs::write(&path, token).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn daemon_api(
+    status: &Value,
+    method: reqwest::Method,
+    path: &str,
+    token: &str,
+) -> reqwest::blocking::RequestBuilder {
+    let address: SocketAddr = status["address"].as_str().unwrap().parse().unwrap();
+    assert!(address.ip().is_loopback() && address.port() > 0);
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .request(method, format!("http://{address}/v1/{path}"))
+        .bearer_auth(token)
+}
+
+fn assert_healthy(status: &Value, token: &str) {
+    let response = daemon_api(status, reqwest::Method::GET, "health", token)
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<Value>().unwrap()["status"], "ok");
+}
+
+#[test]
+fn detached_daemon_restores_relative_paths_and_rotated_credentials() {
+    let fixture = Fixture::new();
+    fixture.run(&["autostart", "enable", "--external"]);
+    let token = fixture.0.path().join("token");
+    let old = "a".repeat(64);
+    let new = "b".repeat(64);
+    write_token(&fixture, &old);
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let rejected = bounded_output(&mut daemon_command(
+        &fixture,
+        &busy.local_addr().unwrap().to_string(),
+    ))
+    .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(fixture.status()["entries"], json!([]));
+    drop(busy);
+
+    let first: Value =
+        serde_json::from_str(&success(&mut daemon_command(&fixture, "127.0.0.1:0"))).unwrap();
+    assert_eq!(first["command"], "daemon");
+    assert_eq!(first["status"], "running");
+    assert!(first["pid"].as_u64().is_some_and(|pid| pid > 0));
+    assert_eq!(daemon_status(&fixture)["pid"], first["pid"]);
+    assert_healthy(&first, &old);
+    let status = fixture.status();
+    assert_eq!(status["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(status["entries"][0]["kind"], "daemon");
+    let summary = status.to_string().replace('\\', "/");
+    assert!(
+        !summary.contains(&old) && !summary.contains("\"token\"") && !summary.contains("/token\"")
+    );
+    assert!(
+        !fs::read_to_string(fixture.0.path().join("home/autostart/state.json"))
+            .unwrap()
+            .contains(&old)
+    );
+
+    fixture.simulate_reboot(&["daemon", "stop"]);
+    fs::remove_file(token).unwrap();
+    let failed = bounded_output(
+        fixture
+            .command(&["autostart", "restore", "--json"])
+            .current_dir(fixture.0.path().join("boot")),
+    )
+    .unwrap();
+    assert_eq!(failed.status.code(), Some(8));
+    write_token(&fixture, &new);
+    fixture.restore(1, 0);
+    let restored = daemon_status(&fixture);
+    assert_healthy(&restored, &new);
+    assert_eq!(
+        daemon_api(&restored, reqwest::Method::GET, "health", &old)
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    // Only the original module directory contains this file.
+    let staged = daemon_api(&restored, reqwest::Method::PUT, "workloads/path-test", &new)
+        .json(&json!({"source":"web.wasm"}))
+        .send()
+        .unwrap();
+    assert_eq!(staged.status(), 201);
+    fixture.restore(0, 1);
+    assert_eq!(daemon_status(&fixture)["pid"], restored["pid"]);
+}
+
+#[test]
+fn daemon_stop_forgets_only_the_daemon_and_disable_preserves_running_processes() {
+    let fixture = Fixture::new();
+    fixture.run(&["autostart", "enable", "--external"]);
+    let secret = "a".repeat(64);
+    write_token(&fixture, &secret);
+    let service = fixture.run(&["run", "-d", "-p", "127.0.0.1:0:80", "./web.wasm"]);
+    success(&mut daemon_command(&fixture, "127.0.0.1:0"));
+    assert_eq!(fixture.status()["entries"].as_array().unwrap().len(), 2);
+    fixture.run(&["daemon", "stop"]);
+    let status = fixture.status();
+    assert_eq!(status["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(status["entries"][0]["kind"], "run");
+    assert_eq!(fixture.run(&["ps", "-q"]), service);
+    success(&mut daemon_command(&fixture, "127.0.0.1:0"));
+    fixture.run(&["autostart", "disable"]);
+    assert_eq!(fixture.status()["entries"], json!([]));
+    assert_healthy(&daemon_status(&fixture), &secret);
+    assert_eq!(fixture.run(&["ps", "-q"]), service);
+}
+
+#[cfg(unix)]
+#[test]
+fn boot_restores_the_private_socket_and_leaves_api_guests_to_the_agent() {
+    let fixture = Fixture::new();
+    fixture.run(&["autostart", "enable", "--external"]);
+    fixture.run(&["daemon", "--detach", "--module-dir", "."]);
+    fixture.simulate_reboot(&["daemon", "stop"]);
+    let socket = fixture.0.path().join("home/daemon/wasmd.sock");
+    assert!(!socket.exists());
+    fixture.restore(1, 0);
+    let client = reqwest::blocking::Client::builder()
+        .unix_socket(socket.as_path())
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let url = "http://localhost/v1/workloads/agent-web";
+    let created = client
+        .put(url)
+        .json(&json!({"source":"web.wasm","ports":["127.0.0.1:0:8080"]}))
+        .send()
+        .unwrap();
+    assert_eq!(created.status(), 201);
+    let started: Value = client
+        .post(format!("{url}/start"))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let address = started["endpoint"]["address"].as_str().unwrap();
+    assert_eq!(fixture.status()["entries"].as_array().unwrap().len(), 1);
+    fixture.restore(0, 1);
+    fixture.run(&["daemon", "stop"]);
+    assert!(!socket.exists());
+    assert_eq!(daemon_status(&fixture)["status"], "stopped");
+    assert_eq!(fixture.status()["entries"], json!([]));
+    let response = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .post(format!("http://{address}/echo"))
+        .body("still running")
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.text().unwrap(), "still running");
 }

@@ -1,10 +1,10 @@
 //! Deploy local and GitHub Release Wasm artifacts from a project manifest.
 mod build;
 mod compose;
-mod manifest;
+pub(crate) mod manifest;
 pub(crate) mod network;
 pub(crate) mod processes;
-mod source;
+pub(crate) mod source;
 mod storage;
 
 pub(crate) use build::command as build;

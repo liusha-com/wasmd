@@ -37,7 +37,7 @@ impl Control {
         self.token.as_bytes() == token
     }
 
-    pub(super) fn standalone(id: String, shutdown: Shutdown) -> io::Result<Self> {
+    pub(crate) fn standalone(id: String, shutdown: Shutdown) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let control = Self::new(listener.local_addr()?.port())?;
         let token = control.token.clone();

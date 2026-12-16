@@ -330,9 +330,21 @@ pub(crate) fn detach(
             std::path::absolute(crate::config_dir()?).map_err(|e| startup_error(&e))?,
         );
     }
+    command.args(["--json", "__serve"]).args(arguments);
+    let (id, pid) = start_child(command, ready)?;
+    Ok(
+        serde_json::json!({"ok":true,"command":"run","detached":true,"id":id,"pid":pid})
+            .to_string(),
+    )
+}
+
+// Both the node API and standalone HTTP guests bind before registration.
+// Closing the acknowledgement pipe aborts a launch if registration fails.
+pub(crate) fn start_child(
+    mut command: Command,
+    ready: impl FnOnce(&str) -> Result<(), CliError>,
+) -> Result<(String, u32), CliError> {
     command
-        .args(["--json", "__serve"])
-        .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -362,10 +374,7 @@ pub(crate) fn detach(
         .expect("piped stdin")
         .write_all(&[1])
         .map_err(|e| startup_error(&e))?;
-    Ok(
-        serde_json::json!({"ok":true,"command":"run","detached":true,"id":id,"pid":child.id()})
-            .to_string(),
-    )
+    Ok((id.to_owned(), child.id()))
 }
 
 // Abort startup if the launcher disappeared before receiving the instance ID.

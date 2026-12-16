@@ -286,6 +286,19 @@ pub(super) fn binding(dir: &Path, name: &str) -> Result<Option<String>, CliError
     }))
 }
 
+pub(crate) fn workload_endpoint(
+    dir: &Path,
+    name: &str,
+) -> Result<Option<serde_json::Value>, CliError> {
+    Ok(read_endpoint(dir, name)?.map(|endpoint| {
+        serde_json::json!({
+            "address": endpoint.address,
+            "guest_port": endpoint.guest,
+            "published": endpoint.published,
+        })
+    }))
+}
+
 pub(crate) fn register(mut address: SocketAddr, public: SocketAddr) -> Result<(), CliError> {
     let Some((dir, info)) = discovery()? else {
         return Ok(());

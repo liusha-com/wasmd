@@ -41,6 +41,9 @@ wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
 wasmd ps [-a|--all] [-q|--quiet] [--json]
 wasmd stop [-t|--timeout SECONDS] TARGET... [--json]
 wasmd rm [-f|--force] TARGET... [--json]
+wasmd daemon [-d|--detach] --module-dir DIR [--socket PATH | --listen IP:PORT] [--token-file FILE]
+wasmd daemon status [--json]
+wasmd daemon stop [--json]
 wasmd compose [-f PATH] [up [-d]]
 wasmd compose [-f PATH] down [--remove]
 wasmd compose [-f PATH] ps [-a|--all] [-q|--quiet] [--json]
@@ -53,6 +56,14 @@ wasmd inspect <module> [--json]
 wasmd upgrade [--json]
 wasmd test-spec <core-test-root> [--report PATH] [--json]
 ```
+
+The node runtime API serves local agents on a private Unix socket or
+authenticated loopback TCP. The daemon runs in the foreground by default.
+With `-d`, it runs in the background and registers for boot recovery after
+binding if autostart is enabled. `wasmd daemon status` shows the actual
+listening address, PID and status. `wasmd daemon stop` removes its boot
+entry and stops the daemon while preserving running guests.
+See the [node runtime API guide](runtime-api.md) and [boot setup](autostart.md).
 
 The CLI forwards guest stdout/stderr directly by default and automatically recognizes WASI Preview 1 imports.
 `--json` retains a stable machine-readable envelope. Options include exported functions and arguments, fuel,

@@ -7,7 +7,7 @@ mod platform;
 #[path = "autostart/windows.rs"]
 mod platform;
 
-use crate::{CliError, config_dir, deployment::processes, instances, launch};
+use crate::{CliError, config_dir, daemon, deployment::processes, instances, launch};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -25,13 +25,14 @@ const EXIT_PARTIAL_RESTORE: i32 = 8;
 const HELP: &str = "\
 Usage: wasmd autostart COMMAND [--json]
 
-  enable             Install a boot hook and remember future detached HTTP services
+  enable             Install a boot hook and remember detached HTTP services and the API daemon
   enable --external  Only record services. Arrange to run 'wasmd autostart restore' at boot
   status             Show registration and the saved services
   restore            Start missing services without duplicating live ones
   disable            Remove the hook and clear the list, leaving current services running
 
-Enable before run -d or compose up -d. Stop, rm and compose down remove entries.
+Enable before run -d, compose up -d or daemon -d. Stop, rm and compose down
+remove service entries. Daemon stop removes only the daemon entry.
 Standalone arguments, including literal -e values, are saved in the private
 configuration directory. Compose rereads the manifest and its env files.";
 
@@ -57,6 +58,7 @@ mod platform {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Entry {
+    Daemon(daemon::Settings),
     Run {
         id: String,
         module: String,
@@ -72,6 +74,7 @@ enum Entry {
 impl Entry {
     fn summary(&self) -> serde_json::Value {
         match self {
+            Self::Daemon(settings) => settings.summary(),
             Self::Run { id, module, .. } => json!({"kind":"run","id":id,"module":module}),
             Self::Compose { manifest, services } => {
                 json!({"kind":"compose","file":manifest,"services":services})
@@ -81,6 +84,7 @@ impl Entry {
 
     fn label(&self) -> String {
         match self {
+            Self::Daemon(settings) => format!("daemon {}", settings.address()),
             Self::Run { id, module, .. } => format!("run {id} {module}"),
             Self::Compose { manifest, services } => format!(
                 "compose {} ({})",
@@ -179,6 +183,27 @@ impl Registry {
         tmp.as_file().sync_all().map_err(storage_error)?;
         tmp.persist(&self.file)
             .map_err(|e| storage_error(e.error))?;
+        Ok(())
+    }
+
+    pub(crate) fn remember_daemon(&mut self, settings: &daemon::Settings) -> Result<(), CliError> {
+        self.state
+            .entries
+            .retain(|entry| !matches!(entry, Entry::Daemon(_)));
+        self.state
+            .entries
+            .insert(0, Entry::Daemon(settings.clone()));
+        self.save()
+    }
+
+    pub(crate) fn forget_daemon(&mut self) -> Result<(), CliError> {
+        let before = self.state.entries.len();
+        self.state
+            .entries
+            .retain(|entry| !matches!(entry, Entry::Daemon(_)));
+        if self.state.entries.len() != before {
+            self.save()?;
+        }
         Ok(())
     }
 
@@ -292,6 +317,14 @@ pub(crate) fn remember_project(manifest: &Path, dir: &Path) -> Result<(), CliErr
 impl Registry {
     fn restore_one(&mut self, index: usize) -> Result<bool, CliError> {
         match self.state.entries[index].clone() {
+            Entry::Daemon(settings) => {
+                if daemon::running()? {
+                    return Ok(false);
+                }
+                // Restore already holds the registry lock. The child only
+                // binds the listener and acknowledges startup.
+                settings.detach(|| Ok(()))?;
+            }
             Entry::Run {
                 id,
                 directory,
@@ -375,7 +408,7 @@ fn enable(external: bool, json: bool) -> Result<String, CliError> {
     }
     let mut output = registry.state.status(true, json);
     if !json {
-        output.push_str("\nFuture detached HTTP services will be saved. Standalone arguments include literal -e values.");
+        output.push_str("\nFuture detached HTTP services and the API daemon will be saved. Standalone arguments include literal -e values.");
     }
     Ok(output)
 }

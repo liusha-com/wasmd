@@ -89,7 +89,7 @@ fn startup_guard(dir: &Path) -> Result<fs::File, String> {
         .ok_or_else(|| "deployment startup or shutdown in progress".into())
 }
 
-fn try_lock_file(path: &Path) -> Result<Option<fs::File>, String> {
+pub(crate) fn try_lock_file(path: &Path) -> Result<Option<fs::File>, String> {
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -310,7 +310,7 @@ fn log_file(path: &Path) -> Result<fs::File, String> {
         .map_err(|e| format!("cannot open {}: {e}", path.display()))
 }
 
-pub(super) fn service_log(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn service_log(dir: &Path, name: &str) -> PathBuf {
     // The prefix also permits service names such as "aux" on Windows.
     dir.join(format!("service-{name}.log"))
 }
@@ -349,7 +349,15 @@ fn detach_console(command: &mut Command) {
 pub(crate) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
     detach_console(command);
     #[cfg(windows)]
-    isolate_stdio().map_err(io::Error::other)?;
+    {
+        // A daemon may launch several supervisors concurrently. Replace the
+        // process-wide standard handles only once, before the first spawn.
+        static STDIO: OnceLock<Result<(), String>> = OnceLock::new();
+        STDIO
+            .get_or_init(isolate_stdio)
+            .clone()
+            .map_err(io::Error::other)?;
+    }
     command.spawn()
 }
 
@@ -419,6 +427,23 @@ pub(crate) fn detach(
             return Ok(result);
         }
     }
+    launch_supervisor(manifest, &dir, selected, selected.is_none())
+}
+
+// The node agent owns retries and boot policy. Never reapply a workload
+// or enroll it in the user's Compose autostart registry.
+pub(crate) fn start_workload(manifest: &Path) -> Result<(), String> {
+    let dir = project_dir(manifest)?;
+    create_project(&dir)?;
+    launch_supervisor(manifest, &dir, None, false).map(|_| ())
+}
+
+fn launch_supervisor(
+    manifest: &Path,
+    dir: &Path,
+    selected: Option<&BTreeSet<String>>,
+    remember: bool,
+) -> Result<(Outcome, Vec<String>), String> {
     let log_path = dir.join("supervisor.log");
     let log = log_file(&log_path)?;
     let offset = log.metadata().map_err(|e| e.to_string())?.len();
@@ -441,6 +466,26 @@ pub(crate) fn detach(
         .stderr(log);
     let mut child = spawn_detached(&mut command)
         .map_err(|e| format!("cannot start deployment supervisor: {e}"))?;
+    let result = confirm_start(&mut child, manifest, dir, remember, &log_path, offset);
+    // A long-lived Unix parent must reap detached supervisors, including
+    // those that exit after a cancelled startup.
+    #[cfg(unix)]
+    if selected.is_none() && !remember {
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+    result
+}
+
+fn confirm_start(
+    child: &mut Child,
+    manifest: &Path,
+    dir: &Path,
+    remember: bool,
+    log_path: &Path,
+    offset: u64,
+) -> Result<(Outcome, Vec<String>), String> {
     let output = child.stdout.take().expect("piped supervisor stdout");
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -460,9 +505,9 @@ pub(crate) fn detach(
         Ok(true) if rx.recv() == Ok(true) => {
             // READY follows the first saved snapshot. A one-shot project can
             // exit and be replaced as soon as the launcher acknowledges it.
-            let ids = instance_ids(&dir)?;
-            if selected.is_none() {
-                crate::autostart::remember_project(manifest, &dir).map_err(|e| e.message)?;
+            let ids = instance_ids(dir)?;
+            if remember {
+                crate::autostart::remember_project(manifest, dir).map_err(|e| e.message)?;
             }
             child
                 .stdin
@@ -483,7 +528,7 @@ pub(crate) fn detach(
             }
             let _ = child.wait();
             let mut detail = String::new();
-            if let Ok(mut reader) = fs::File::open(&log_path) {
+            if let Ok(mut reader) = fs::File::open(log_path) {
                 let _ = reader.seek(io::SeekFrom::Start(offset));
                 let _ = reader.take(4096).read_to_string(&mut detail);
             }
@@ -1318,7 +1363,7 @@ fn clear_services(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn down(
+pub(crate) fn down(
     manifest: &Path,
     remove: bool,
 ) -> Result<(Vec<String>, crate::volumes::Cleanup), String> {

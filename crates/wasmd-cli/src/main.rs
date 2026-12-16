@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod autostart;
+mod daemon;
 mod deployment;
 mod diagnostics;
 mod instances;
@@ -249,12 +250,19 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
         "validate" => validate_command(&arguments),
         "run" => launch::run(&arguments, false),
         // The launcher closes stdout after receiving the instance ID.
-        "__serve" => Ok(match launch::run(&arguments, true) {
-            Ok(_) => String::new(),
-            Err(error) => {
-                serde_json::json!({"error": error.message, "kind": error.kind}).to_string()
-            }
-        }),
+        "__serve" | "__daemon" => {
+            let result = if command == "__daemon" {
+                daemon::child(&arguments)
+            } else {
+                launch::run(&arguments, true)
+            };
+            Ok(match result {
+                Ok(_) => String::new(),
+                Err(error) => {
+                    serde_json::json!({"error": error.message, "kind": error.kind}).to_string()
+                }
+            })
+        }
         "inspect" => inspect_command(&arguments),
         "bind" => bind_command(&arguments),
         "test-spec" => test_spec_command(&arguments),
@@ -264,6 +272,7 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
         "stop" | "rm" => instances::manage(&command, &arguments, json_output),
         "build" => deployment::build(&arguments, json_output),
         "compose" => deployment::compose(&arguments, json_output),
+        "daemon" => daemon::command(&arguments, json_output),
         "autostart" => autostart::command(&arguments, json_output),
         "__supervise" => deployment::supervise(&arguments),
         "volume" => volumes::command(&arguments),
@@ -2072,6 +2081,8 @@ fn usage() -> String {
         "  wasmd ps [-a|--all] [-q|--quiet] [--json] (all projects and standalone runs)\n",
         "  wasmd stop [-t|--timeout SECONDS] TARGET [TARGET...]\n",
         "  wasmd rm [-f|--force] TARGET [TARGET...]\n",
+        "  wasmd daemon [-d|--detach] --module-dir DIR [--socket PATH | --listen IP:PORT] [--token-file FILE]\n",
+        "  wasmd daemon status | stop [--json]\n",
         "  wasmd autostart enable [--external] | status | restore | disable [--json]\n",
         "  wasmd build [-f FILE] [SERVICE...] [--json]\n",
         "  wasmd compose [-f FILE] [up [-d] [--build] | build [SERVICE...] | down [--remove] | ps [-a|--all] [-q|--quiet] [--json] | logs [-f] [SERVICE...] | config] (default: wasmd.yaml)\n",

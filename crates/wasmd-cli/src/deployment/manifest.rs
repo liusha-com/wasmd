@@ -378,7 +378,7 @@ impl Project {
     }
 }
 
-pub(super) fn config(path: &Path, names_only: bool, json: bool) -> Result<String, CliError> {
+pub(crate) fn config(path: &Path, names_only: bool, json: bool) -> Result<String, CliError> {
     let mut manifest = Project::load(path)?.manifest;
     if names_only {
         let names: Vec<_> = manifest.services.keys().cloned().collect();
