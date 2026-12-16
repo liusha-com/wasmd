@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Publish immutable local Wasm versions with `wasmd module publish`, list
+  them and inspect their SHA-256 digests. Use `NAME:VERSION` with `run`,
+  `validate`, `inspect` and Compose, including after deleting the source file.
+
 ## 0.4.2
 
 ### CLI

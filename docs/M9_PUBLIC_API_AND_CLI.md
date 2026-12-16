@@ -35,8 +35,11 @@ Public objects and ownership semantics:
 ## CLI
 
 ```text
-wasmd <module.wasm|module.wat> [OPTIONS] [-- PROGRAM_ARGS...]
-wasmd validate <module.wasm|module.wat> [--json]
+wasmd <module.wasm|module.wat|NAME:VERSION> [OPTIONS] [-- PROGRAM_ARGS...]
+wasmd validate <module.wasm|module.wat|NAME:VERSION> [--json]
+wasmd module publish NAME:VERSION FILE [--json]
+wasmd module list [NAME] [--json]
+wasmd module inspect NAME:VERSION [--json]
 wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
 wasmd ps [-a|--all] [-q|--quiet] [--json]
 wasmd stop [-t|--timeout SECONDS] TARGET... [--json]
@@ -56,6 +59,29 @@ wasmd inspect <module> [--json]
 wasmd upgrade [--json]
 wasmd test-spec <core-test-root> [--report PATH] [--json]
 ```
+
+### Local module versions
+
+`module publish` validates a binary core module or component of up to
+256 MiB. Names contain 1–63 lowercase ASCII letters, digits or hyphens,
+beginning and ending with a letter or digit. Versions are case-sensitive
+and match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`. Always provide a version.
+Tags such as `latest` are immutable too. Prefix local paths that look like
+references with `./`.
+
+Each reference maps to one SHA-256. Republish the same bytes to retry a
+command safely. Different references can share a single file. Concurrent
+publishers cannot bind a reference to different binaries. Back up the entire
+`registry` directory under `WASMD_CONFIG`, including `index.json` and the
+digest-named binaries. There is no automatic removal of old versions.
+
+`module publish --json` and `module inspect --json` return an object with
+`name`, `version`, `reference`, `size` in bytes, lowercase `sha256` and the
+absolute `path` of the snapshot. `module list --json` returns a `modules`
+array in an object. Use `module inspect` to verify the stored bytes and
+`wasmd inspect NAME:VERSION` to inspect the WebAssembly interface.
+
+### Running workloads
 
 The node runtime API serves local agents on a private Unix socket or
 authenticated loopback TCP. The daemon runs in the foreground by default.

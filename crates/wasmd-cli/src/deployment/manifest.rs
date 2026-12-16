@@ -515,7 +515,14 @@ impl Plan {
                     serde_json::to_vec(&peers).map_err(|e| CliError::input(e.to_string()))?,
                 )
                 .into();
-                let mut command = service.command(base, &config, &exe, &artifact, &rules)?;
+                // Run a published version by its original name. The child
+                // verifies the exact bytes it executes, including on rollback.
+                let module = if crate::modules::is_reference(&service.source) {
+                    Path::new(&service.source)
+                } else {
+                    &artifact
+                };
+                let mut command = service.command(base, &config, &exe, module, &rules)?;
                 if built {
                     command.env(super::BUILD_SOURCE, base.join(&service.source));
                 }

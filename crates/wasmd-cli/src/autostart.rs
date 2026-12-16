@@ -265,11 +265,7 @@ pub(crate) fn remember_run(module: &Path, args: &[OsString], id: &str) -> Result
     let directory = env::current_dir().map_err(storage_error)?;
     let entry = Entry::Run {
         id: id.to_owned(),
-        module: module
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
+        module: crate::instances::module_name(module),
         directory: directory.clone(),
         arguments: args.to_vec(),
     };

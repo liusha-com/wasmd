@@ -10,6 +10,7 @@ mod instances;
 mod launch;
 mod limits;
 mod metrics;
+mod modules;
 mod sdk;
 mod server;
 mod upgrade;
@@ -248,6 +249,7 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
     let arguments = arguments.collect::<Vec<_>>();
     match command.as_str() {
         "validate" => validate_command(&arguments),
+        "module" => modules::command(&arguments, json_output),
         "run" => launch::run(&arguments, false),
         // The launcher closes stdout after receiving the instance ID.
         "__serve" | "__daemon" => {
@@ -292,9 +294,10 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
 }
 
 fn looks_like_module(value: &str) -> bool {
-    Path::new(value).extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("wasm") || extension.eq_ignore_ascii_case("wat")
-    })
+    modules::is_reference(value)
+        || Path::new(value).extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("wasm") || extension.eq_ignore_ascii_case("wat")
+        })
 }
 
 fn environment_entry(option: &str, value: &str) -> Result<(String, String), CliError> {
@@ -1829,7 +1832,11 @@ fn compile_artifact_path(path: &Path) -> Result<CompiledArtifact, CliError> {
             .map_err(compile_error);
     }
     let bytes = encode_path(path)?;
-    if wasmd::is_component_binary(&bytes) {
+    compile_binary(&engine, &bytes)
+}
+
+fn compile_binary(engine: &Engine, bytes: &[u8]) -> Result<CompiledArtifact, CliError> {
+    if wasmd::is_component_binary(bytes) {
         engine
             .compile_component(bytes)
             .map(Box::new)
@@ -1844,6 +1851,9 @@ fn compile_artifact_path(path: &Path) -> Result<CompiledArtifact, CliError> {
 }
 
 fn is_wit_path(path: &Path) -> bool {
+    if path.to_str().is_some_and(modules::is_reference) {
+        return false;
+    }
     path.is_dir()
         || path
             .extension()
@@ -1851,6 +1861,9 @@ fn is_wit_path(path: &Path) -> bool {
 }
 
 fn encode_path(path: &Path) -> Result<Vec<u8>, CliError> {
+    if let Some(reference) = path.to_str().filter(|value| modules::is_reference(value)) {
+        return modules::read(reference);
+    }
     let bytes =
         fs::read(path).map_err(|error| CliError::input(format!("{}: {error}", path.display())))?;
     if path
@@ -2076,8 +2089,9 @@ fn export_kind(description: wasmd::ExportDescription) -> &'static str {
 fn usage() -> String {
     concat!(
         "Wasmd WebAssembly runtime\n\nUsage:\n",
-        "  wasmd <module.wasm|module.wat> [OPTIONS] [-- PROGRAM_ARGS...]\n",
+        "  wasmd <module.wasm|module.wat|NAME:VERSION> [OPTIONS] [-- PROGRAM_ARGS...]\n",
         "  wasmd run [OPTIONS] <module> [OPTIONS] [-- PROGRAM_ARGS...]\n",
+        "  wasmd module publish NAME:VERSION FILE | list [NAME] | inspect NAME:VERSION [--json]\n",
         "  wasmd ps [-a|--all] [-q|--quiet] [--json] (all projects and standalone runs)\n",
         "  wasmd stop [-t|--timeout SECONDS] TARGET [TARGET...]\n",
         "  wasmd rm [-f|--force] TARGET [TARGET...]\n",

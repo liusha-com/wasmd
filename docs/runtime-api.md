@@ -159,6 +159,11 @@ Errors use `{"error":{"code":"...","message":"..."}}`.
   segments, paths outside the directory and URLs are rejected. The limit is
   256 MiB. Optionally pin `sha256` to 64 hex digits with an optional `sha256:`
   prefix. Wasmd validates the header at creation and loads the guest on start.
+  The daemon accepts only staged paths. An orchestrator can resolve a
+  published `NAME:VERSION`, stage the binary as `<sha256>.wasm` and supply
+  the matching `sha256`. Wubernetes also includes the selected reference
+  in the `w8s.module` label. The daemon needs no access to the publisher's
+  local version store.
 - `labels` and `environment` map strings to strings. `args` is a string list.
   Values are literal. Compose interpolation and implicit host environment
   inheritance are disabled for API input. The status omits arguments and

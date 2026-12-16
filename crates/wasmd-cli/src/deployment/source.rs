@@ -1,4 +1,4 @@
-//! Local Wasm modules and anonymous downloads of tagged GitHub release assets.
+//! Local Wasm files, published module versions and tagged GitHub release assets.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -19,11 +19,20 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(super) fn validate(source: &str, sha256: Option<&str>) -> Result<(), CliError> {
     sha256.map(normalize_digest).transpose()?;
-    release_url(source)?;
+    classify(source)?;
     Ok(())
 }
 
-fn release_url(source: &str) -> Result<Option<Url>, CliError> {
+enum Source {
+    Local,
+    Published,
+    Release(Url),
+}
+
+fn classify(source: &str) -> Result<Source, CliError> {
+    if crate::modules::is_reference(source) {
+        return Ok(Source::Published);
+    }
     if source.contains("://") {
         let url = Url::parse(source).map_err(|_| CliError::input("invalid release asset URL"))?;
         if !is_release_url(&url) || url.query().is_some() {
@@ -31,7 +40,7 @@ fn release_url(source: &str) -> Result<Option<Url>, CliError> {
                 "expected https://github.com/OWNER/REPO/releases/download/TAG/ASSET.wasm",
             ));
         }
-        return Ok(Some(url));
+        return Ok(Source::Release(url));
     }
     let local_drive = matches!(Path::new(source).components().next(),
         Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)));
@@ -39,7 +48,7 @@ fn release_url(source: &str) -> Result<Option<Url>, CliError> {
         || source.contains('\0')
     {
         return Err(CliError::input(
-            "expected a local .wasm path or a GitHub release URL",
+            "expected a local .wasm path, NAME:VERSION or a GitHub release URL",
         ));
     }
     let path = Path::new(source);
@@ -48,10 +57,10 @@ fn release_url(source: &str) -> Result<Option<Url>, CliError> {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm"))
     {
         return Err(CliError::input(
-            "local deployment sources must be .wasm files",
+            "local deployment sources must be .wasm files or NAME:VERSION references",
         ));
     }
-    Ok(None)
+    Ok(Source::Local)
 }
 
 /// Resolves local paths against the directory containing wasmd.yaml.
@@ -62,10 +71,14 @@ pub(super) fn resolve(
     cache_dir: &Path,
 ) -> Result<PathBuf, CliError> {
     let expected = sha256.map(normalize_digest).transpose()?;
-    if let Some(url) = release_url(source)? {
-        return cached_release(&url, expected.as_deref(), cache_dir, || {
-            download(&release_client()?, &url)
-        });
+    match classify(source)? {
+        Source::Published => return crate::modules::resolve(source, expected.as_deref()),
+        Source::Release(url) => {
+            return cached_release(&url, expected.as_deref(), cache_dir, || {
+                download(&release_client()?, &url)
+            });
+        }
+        Source::Local => {}
     }
     let path = manifest_dir.join(source);
     let path = fs::canonicalize(&path)

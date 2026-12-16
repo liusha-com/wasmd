@@ -226,6 +226,7 @@ fn authenticates_and_rejects_invalid_workload_specs() {
     for spec in [
         json!(["backend.wasm"]),
         json!({"source":"../outside.wasm"}),
+        json!({"source":"backend:1.0.wasm"}),
         json!({"source":"backend.wasm","unknown":true}),
         json!({"source":"backend.wasm","build":{"command":"denied"}}),
         json!({"source":"backend.wasm","env_file":"token"}),

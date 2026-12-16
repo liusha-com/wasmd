@@ -68,6 +68,7 @@ impl Settings {
             return Err(CliError::usage("invalid Cargo binary or feature name"));
         }
         if source.contains("://")
+            || crate::modules::is_reference(source)
             || Path::new(source)
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))

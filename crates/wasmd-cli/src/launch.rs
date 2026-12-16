@@ -12,6 +12,7 @@ const HELP: &str = "\
 Usage: wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
 
 Run a command to completion or serve a WASI HTTP or Wasmd SDK component automatically.
+MODULE can be a local file or a NAME:VERSION published with 'wasmd module publish'.
 
   -d, --detach                   Run an HTTP service in the background and print its ID
   -p, --publish [IP:]HOST:GUEST  Publish HTTP (default 0.0.0.0:8080) or select Core HTTP

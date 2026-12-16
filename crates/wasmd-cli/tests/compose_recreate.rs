@@ -130,6 +130,61 @@ impl Drop for Project {
 }
 
 #[test]
+fn published_versions_upgrade_and_roll_back_without_the_source_file() {
+    let manifest = |p: &Project, version: &str| {
+        p.manifest("unchanged")
+            .replace("web.wasm", &format!("web:{version}"))
+    };
+    let project = Project::start_with(|p| {
+        let root = p.root.path();
+        for version in ["one", "two"] {
+            let guest = format!(
+                r#"(module
+                (import "wasmd_http_v1" "respond" (func $reply (param i32 i32 i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 0) "{{\22status\22:200}}")
+                (data (i32.const 32) "REVISION={version}\00")
+                (func (export "wasmd_http_handle")
+                    i32.const 0 i32.const 14 i32.const 32 i32.const 13 call $reply drop))"#
+            );
+            fs::write(root.join("web.wasm"), wasmd_text::encode(&guest).unwrap()).unwrap();
+            let published = Command::new(env!("CARGO_BIN_EXE_wasmd"))
+                .current_dir(root)
+                .env("WASMD_CONFIG", root.join("home"))
+                .args(["module", "publish", &format!("web:{version}"), "web.wasm"])
+                .output()
+                .unwrap();
+            assert!(published.status.success(), "{published:?}");
+        }
+        fs::remove_file(root.join("web.wasm")).unwrap();
+        manifest(p, "one")
+    });
+    project.assert_revision("one");
+    let initial = project.running_id();
+    project.up();
+    assert_eq!(project.running_id(), initial);
+
+    for invalid in [
+        "web:missing".into(),
+        format!("web:two\n    sha256: '{}'", "0".repeat(64)),
+    ] {
+        project.write(&manifest(&project, "two").replace("web:two", &invalid));
+        assert!(!project.compose(&["up", "-d"]).status.success());
+        assert_eq!(project.running_id(), initial);
+        project.assert_revision("one");
+    }
+    project.write(&manifest(&project, "two"));
+    project.up();
+    assert_ne!(project.running_id(), initial);
+    project.assert_revision("two");
+    project.write(&manifest(&project, "one"));
+    project.up();
+    project.assert_revision("one");
+    project.write(&manifest(&project, "one\n    build: {}"));
+    assert!(!project.compose(&["config"]).status.success());
+}
+
+#[test]
 fn detached_up_replaces_a_changed_service_on_the_same_port_and_keeps_volume_data() {
     let project = Project::start();
     let id = project.running_id();

@@ -124,9 +124,10 @@ Wasm file to the indicated path on the server. For an existing GitHub Release,
 the selected file in your application's release. Wasmd reads local source files
 directly on the deployment host.
 
-Each service requires `source`. A local source may be an absolute path or a path
-relative to the manifest. Public sources use tagged GitHub Release asset URLs.
-Use the optional `sha256` field to verify the exact bytes of either source.
+Each service requires `source`. Use an absolute path, a path relative to the
+manifest, a [published local version](#using-a-local-module-version), or a
+tagged GitHub Release asset URL. Use the optional `sha256` field to verify
+the exact bytes.
 Release downloads have a 256 MiB size limit and a 120-second request timeout.
 Wasmd verifies cached content on reuse, so a previously downloaded tag works
 offline. Use a new tag or digest to deploy updated content. The cache lives in
@@ -189,6 +190,30 @@ live supervisor, detached retry reuses a successful job record with the same
 project, service name and module filename. This also protects completed jobs
 across boot recovery. To deliberately rerun one, remove its exited record with
 `wasmd rm <id>` before applying the project.
+
+## Using a local module version
+
+Run `wasmd module publish echo:1.0.0 ./echo.wasm` once on the deployment
+host. Use the same `WASMD_CONFIG` for publishing and running the project.
+
+```yaml
+services:
+  backend:
+    source: "echo:1.0.0"
+    ports: ["127.0.0.1:8080:8080"]
+```
+
+Publish the next binary with `wasmd module publish echo:2.0.0 ./echo.wasm`,
+change `source` and run `wasmd compose up -d`. To roll back, restore
+`source: "echo:1.0.0"` and run the same command. Update any explicit
+`sha256` pin to match the selected version. Wasmd checks for missing or
+corrupt versions and mismatched pins before replacing existing services.
+Use an explicit named volume for data that must follow a service across
+versions. A module rollback does not revert data written by a guest.
+
+The original file can be moved or deleted after publishing. A `build`
+section requires a file path as its output. Publish that file separately
+before referencing it by version. See [local module versions](M9_PUBLIC_API_AND_CLI.md#local-module-versions).
 
 ## Applying changes
 

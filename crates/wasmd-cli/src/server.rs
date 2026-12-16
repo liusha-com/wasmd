@@ -383,7 +383,13 @@ pub(crate) fn run_service(
             None
         }
         .unwrap_or_else(|| options.module.clone());
-        let identity = fs::canonicalize(&path).unwrap_or(path);
+        // A published reference identifies its own default data volume, even
+        // if a file with the same spelling is present in the working directory.
+        let identity = if path.to_str().is_some_and(crate::modules::is_reference) {
+            path
+        } else {
+            fs::canonicalize(&path).unwrap_or(path)
+        };
         options
             .mounts
             .push(crate::volumes::default_mount(&identity.to_string_lossy())?);

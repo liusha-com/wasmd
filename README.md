@@ -97,6 +97,33 @@ See `wasmd run --help` for common options and `wasmd run --help-all` for
 advanced options. Use `wasmd validate FILE` to check a module and
 `wasmd inspect FILE` to see its imports and exports.
 
+### Publish local Wasm versions
+
+With a build from this checkout, give a binary an immutable name and version.
+Try the following from the repository root.
+
+```sh
+wasmd module publish hello:1.0.0 examples/hello.wasm
+wasmd module list hello
+wasmd module inspect hello:1.0.0 --json
+wasmd run hello:1.0.0
+```
+
+Wasmd validates and snapshots the binary under `WASMD_CONFIG/registry`
+(by default `~/.wasmd/registry`). Editing or deleting the original file
+leaves the published version available. Publish a different version for
+changed bytes. Running the old reference again uses its original SHA-256.
+The same reference works with `validate`, `inspect` and
+[Compose services](docs/compose.md#using-a-local-module-version).
+For standalone HTTP services the default data volume is specific to the
+reference. Mount a named volume explicitly to share data across versions.
+
+To copy an existing local version to a Wubernetes cluster, run
+`w8s module publish hello:1.0.0` in the same environment. The client reads
+the local version with `wasmd module inspect` and verifies the binary before
+upload. The cluster then keeps its own copy. See the
+[module command reference](docs/M9_PUBLIC_API_AND_CLI.md#local-module-versions).
+
 ### Build a Rust service
 
 Use the [Wasmd Rust SDK](bindings/rust/wasmd-sdk/) in a `wasm32-wasip2`

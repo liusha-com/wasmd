@@ -58,6 +58,24 @@ fn mentions(help: &str, option: &str) -> bool {
 }
 
 #[test]
+fn named_versions_execute_verified_bytes_with_or_without_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = wasmd_text::encode(r#"(module (func (export "value") (result i32) i32.const 42))"#)
+        .unwrap();
+    fs::write(dir.path().join("test.wasm"), bytes).unwrap();
+    for reference in ["math:1.0.0", "math:v.wat", "math:v.wit"] {
+        success(dir.path(), &["module", "publish", reference, "test.wasm"]);
+        for args in [
+            &["run", reference, "--invoke", "value"][..],
+            &[reference, "--invoke", "value"],
+        ] {
+            assert_eq!(success(dir.path(), args).trim(), "i32:42");
+        }
+    }
+    assert!(!cli(dir.path(), &["run", "math:unknown"]).status.success());
+}
+
+#[test]
 fn help_separates_the_command_index_common_run_options_and_full_reference() {
     let dir = tempfile::tempdir().unwrap();
     let top = success(dir.path(), &["--help"]);

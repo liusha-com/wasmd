@@ -205,6 +205,21 @@ fn assert_port_released(address: SocketAddr) {
 }
 
 #[test]
+fn detached_run_shows_the_original_module_version() {
+    let fixture = Fixture::new();
+    stdout(&mut fixture.command(&["module", "publish", "w:1.0.0", "web.wasm"]));
+    fs::remove_file(fixture.0.path().join("web.wasm")).unwrap();
+    let id = stdout(&mut fixture.command(&["run", "-d", "w:1.0.0", "-p", "127.0.0.1:0:8080"]));
+    let result = fixture.command(&["ps", "--json"]).output().unwrap();
+    fixture.manage(&["stop", id.trim()], &[id.trim()]);
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = &report["instances"][0];
+    assert_eq!(row["module"], "w:1.0.0");
+    assert_eq!(row["name"], "w");
+    assert_eq!(row["id"], id.trim());
+}
+
+#[test]
 fn detached_run_returns_a_live_stoppable_instance() {
     let fixture = Fixture::new();
     let port = "127.0.0.1:0:8080";

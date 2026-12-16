@@ -58,7 +58,11 @@ impl Instance {
 }
 
 // Instance records never include guest arguments, credentials, environment or absolute paths.
-fn module_name(path: &Path) -> String {
+pub(crate) fn module_name(path: &Path) -> String {
+    // A single-letter module name looks like a drive prefix on Windows.
+    if let Some(reference) = path.to_str().filter(|s| crate::modules::is_reference(s)) {
+        return reference.to_owned();
+    }
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -104,11 +108,14 @@ pub(crate) fn register(
     let module = module_name(path);
     let instance = Instance {
         id: hex::encode(bytes),
-        name: path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .replace(char::is_control, "?"),
+        name: if path.to_str().is_some_and(crate::modules::is_reference) {
+            module.split(':').next().unwrap_or_default().to_owned()
+        } else {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replace(char::is_control, "?")
+        },
         project: None,
         module,
         pid: Some(std::process::id()),
