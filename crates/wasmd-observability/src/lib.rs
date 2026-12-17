@@ -41,14 +41,13 @@ pub const LATENCY_BOUNDS_NS: [u64; 9] = [
     60_000_000_000,
 ];
 /// Fixed operation × artifact × outcome cardinality. No user labels are accepted.
-pub const SERIES_COUNT: usize = 11 * 3 * 2;
-const OPERATIONS: [Operation; 11] = [
+pub const SERIES_COUNT: usize = OPERATIONS.len() * ARTIFACTS.len() * OUTCOMES.len();
+const OPERATIONS: [Operation; 10] = [
     Operation::Compile,
     Operation::Instantiate,
     Operation::Call,
     Operation::HostCall,
     Operation::Trap,
-    Operation::Fuel,
     Operation::GcCollect,
     Operation::GcStep,
     Operation::GcRelease,
@@ -57,10 +56,9 @@ const OPERATIONS: [Operation; 11] = [
 ];
 const ARTIFACTS: [Artifact; 3] = [Artifact::Core, Artifact::Component, Artifact::Runtime];
 const OUTCOMES: [Outcome; 2] = [Outcome::Success, Outcome::Failure];
-const TRAPS: [ObservedTrap; 10] = [
+const TRAPS: [ObservedTrap; 9] = [
     ObservedTrap::Fault,
     ObservedTrap::ResourceLimit,
-    ObservedTrap::FuelExhausted,
     ObservedTrap::Cancelled,
     ObservedTrap::EpochDeadline,
     ObservedTrap::ProcessExit,
@@ -96,7 +94,7 @@ impl Histogram {
 pub struct Series {
     /// Delivered event count; not an exact runtime operation count.
     pub events: u64,
-    /// Latency-bearing operations only. Trap, Fuel and `PoolState` have no samples.
+    /// Latency-bearing operations only. Trap and `PoolState` have no samples.
     pub latency: Histogram,
     /// Event count overflowed (histogram overflow has its own flag).
     pub saturated: bool,
@@ -106,9 +104,7 @@ pub struct Series {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     series: [Series; SERIES_COUNT],
-    traps: [u64; 10],
-    /// Latest delivered Fuel observation; never a consumed-fuel delta. May be stale.
-    pub fuel_remaining: Option<u64>,
+    traps: [u64; TRAPS.len()],
     /// Latest delivered GC observation, not a sum or an exact current domain state.
     pub gc: Option<GcObservation>,
     /// Latest delivered pool observation. Cumulative counters are assigned, never added.
@@ -126,8 +122,7 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             series: [Series::default(); SERIES_COUNT],
-            traps: [0; 10],
-            fuel_remaining: None,
+            traps: [0; TRAPS.len()],
             gc: None,
             pool: None,
             delivery: ObserverStats {
@@ -152,7 +147,7 @@ impl Snapshot {
     ) -> Option<&Series> {
         index(operation, artifact, outcome).map(|i| &self.series[i])
     }
-    /// All 66 rows in stable operation/artifact/outcome order, including zero rows.
+    /// All rows in stable operation/artifact/outcome order, including zero rows.
     pub fn iter(&self) -> impl Iterator<Item = (Operation, Artifact, Outcome, &Series)> {
         self.series.iter().enumerate().map(|(i, row)| {
             (
@@ -250,9 +245,6 @@ impl Observer for Accumulator {
                 state.saturated |= saturated;
             }
         }
-        if let Some(fuel) = event.fuel_remaining {
-            state.fuel_remaining = Some(fuel);
-        }
         match event.resources {
             Some(ResourceObservation::Gc(gc)) => state.gc = Some(gc),
             Some(ResourceObservation::Pool(pool)) => state.pool = Some(pool),
@@ -268,16 +260,10 @@ fn index(operation: Operation, artifact: Artifact, outcome: Outcome) -> Option<u
     )
 }
 fn has_latency(operation: Operation) -> bool {
-    !matches!(
-        operation,
-        Operation::Trap | Operation::Fuel | Operation::PoolState
-    )
+    !matches!(operation, Operation::Trap | Operation::PoolState)
 }
 fn valid_payload(event: &RuntimeEvent) -> bool {
     if event.trap.is_some_and(|r| !TRAPS.contains(&r)) {
-        return false;
-    }
-    if event.fuel_remaining.is_some() && event.operation != Operation::Fuel {
         return false;
     }
     match event.resources {

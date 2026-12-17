@@ -189,7 +189,7 @@ type NativeCallback = dyn Fn(&mut Store, &[Value]) -> Result<Vec<Value>, Trap> +
 #[derive(Clone)]
 pub struct NativeFunction {
     callback: Arc<NativeCallback>,
-    pub(crate) metered: bool,
+    pub(crate) checkpointed: bool,
 }
 
 impl NativeFunction {
@@ -199,18 +199,18 @@ impl NativeFunction {
     ) -> Self {
         Self {
             callback: Arc::new(move |_store, arguments| callback(arguments)),
-            metered: false,
+            checkpointed: false,
         }
     }
 
     /// Installs a backend implementation that calls `Store::native_checkpoint` before each
     /// guest instruction. The entry checkpoint is still owned by the continuation.
-    pub fn new_metered(
+    pub fn new_checkpointed(
         callback: impl Fn(&mut Store, &[Value]) -> Result<Vec<Value>, Trap> + Send + Sync + 'static,
     ) -> Self {
         Self {
             callback: Arc::new(callback),
-            metered: true,
+            checkpointed: true,
         }
     }
 
@@ -230,7 +230,7 @@ impl core::fmt::Debug for NativeFunction {
 /// Shared native implementations of nontrapping integer arithmetic instructions.
 ///
 /// Callbacks receive two integer operands and must return one same-typed integer.
-/// The continuation retains all references, state, and instruction metering.
+/// The continuation retains all references, state, and interrupt checks.
 #[derive(Clone, Debug, Default)]
 pub struct NativeInstructions(Arc<std::collections::BTreeMap<u8, NativeFunction>>);
 
@@ -371,7 +371,7 @@ impl FunctionHandle {
     /// Creates a typed host function that can perform nested calls with the active store.
     ///
     /// This is primarily used by Canonical ABI lowering trampolines. The callback executes
-    /// inside the current call-depth and fuel accounting scope.
+    /// inside the active call-depth and cancellation scope.
     pub fn host_with_store(
         function_type: FunctionType,
         callback: impl Fn(&mut Store, &[Value]) -> Result<Vec<Value>, Trap> + Send + Sync + 'static,
@@ -1535,7 +1535,7 @@ struct ResolvedImports {
 
 impl InstancePre {
     /// Resolves and checks imports once, retaining their handles and direct Wasm function owners.
-    /// No Store is consumed, no guest initialization runs, and no guest fuel is charged.
+    /// Does not consume a Store or run guest initialization.
     ///
     /// # Errors
     /// Returns missing/incompatible import errors or invalid prepared metadata.

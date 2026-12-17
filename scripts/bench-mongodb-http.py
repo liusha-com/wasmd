@@ -31,10 +31,7 @@ def deployment(args, folder, server):
     source: '${GUEST_PATH}'
     ports: ['127.0.0.1:0:8080']
     lifecycle: persistent
-    workers: '${BENCH_WORKERS}'
-    queue_capacity: '${BENCH_QUEUE}'
     timeout_ms: 180000
-    fuel: 20000000000
     allow_tls: ['localhost:${MONGO_PORT}']
     tls_ca: mount/ca.pem
     environment:
@@ -47,8 +44,7 @@ def deployment(args, folder, server):
            "?tls=true&authSource=admin&directConnection=true&compressors=zlib"
            "&socketTimeoutMS=15000&appName=WasmdBench")
     env = dict(os.environ, WASMD_CONFIG=str(folder / "config"),
-               GUEST_PATH=str(args.guest.resolve()), MONGO_PORT=server.port, MONGO_URI=uri,
-               BENCH_WORKERS=str(args.workers), BENCH_QUEUE=str(args.queue_capacity))
+               GUEST_PATH=str(args.guest.resolve()), MONGO_PORT=server.port, MONGO_URI=uri)
 
     def compose(*command):
         return run(args.wasmd, "compose", "-f", manifest, *command, capture_output=True,
@@ -84,10 +80,6 @@ class Probe:
             data = response.read()
         finally:
             connection.close()
-        if response.status == 503:
-            error = json.loads(data).get("error")
-            if isinstance(error, dict) and error.get("code") == "WASMD_SERVE_BUSY":
-                raise RuntimeError("queue_full")
         expected = 201 if method == "POST" and path == "/jobs" else 200
         require(response.status == expected, f"http_{response.status}")
         require(response.getheader("content-type", "").split(";")[0] == "application/json",
@@ -106,14 +98,10 @@ class Probe:
         return json.loads(data)
 
 
-def warmup(probe, workers):
-    # First use includes Wasm initialization, TLS and SCRAM on each worker.
+def warmup(probe):
+    # The first database request includes TLS negotiation and SCRAM.
     started = time.perf_counter()
-    for _ in range(4 * workers):
-        require(probe.request("/ping").get("ok") is True, "MongoDB ping failed")
-        if len(probe.clients) >= workers:
-            break
-    require(len(set(probe.clients.values())) == workers, "could not warm one client per worker")
+    require(probe.request("/ping").get("ok") is True, "MongoDB ping failed")
     return round((time.perf_counter() - started) * 1000, 2)
 
 
@@ -187,10 +175,10 @@ def database_metrics(before, after):
     }
 
 
-def stable_pool(counters, workers):
+def stable_pool(counters, clients):
     # A retained monitor socket alone cannot prove that the warmed application
     # connection survived. Check every observed ID on this isolated server.
-    return (counters["connections_before"] >= workers
+    return (counters["connections_before"] >= clients > 0
             and counters["retained_connections"] == counters["connections_before"]
             and counters["retained_connections"] == counters["connections_after"])
 
@@ -237,6 +225,9 @@ def load(request, count, concurrency):
 
 
 def benchmark(args, server, probe):
+    def acceptable(stage):
+        return stage["successes"] > 0 and not stage["errors"]
+
     def health():
         require(probe.request("/health").get("ok") is True, "invalid_health")
 
@@ -244,37 +235,37 @@ def benchmark(args, server, probe):
         check_page(probe, jobs, 1, 20)
 
     health()
-    print(f"Warming {args.workers} worker(s) with TLS and SCRAM...", file=sys.stderr, flush=True)
-    cold = warmup(probe, args.workers)
+    print("Connecting to MongoDB with TLS and SCRAM...", file=sys.stderr, flush=True)
+    cold = warmup(probe)
     print(f"Warm-up {cold} ms. Checking CRUD, indexes, pagination and aggregation...",
           file=sys.stderr, flush=True)
     jobs = seed(probe)
     listing()
     http = load(health, args.requests, args.concurrency)
+    # A serial ping opens only one application connection. Concurrent handlers
+    # can legitimately expand that pool on their first simultaneous queries.
+    # Exercise the requested concurrency before taking the connection baseline.
+    pool_warmup = load(listing, args.concurrency, args.concurrency)
+    require(acceptable(pool_warmup), f"MongoDB pool warm-up failed: {pool_warmup['errors']}")
     before = snapshot(server)
     db = load(listing, args.requests, args.concurrency)
     counters = database_metrics(before, snapshot(server))
 
-    def acceptable(stage):
-        return stage["successes"] > 0 and (
-            not stage["errors"] or args.allow_busy and set(stage["errors"]) == {"queue_full"}
-        )
-
+    # Instances serving only /health never need to initialize a database client.
+    clients = len(probe.clients)
     ok = (acceptable(http) and acceptable(db)
-          and len(probe.clients) == args.workers == len(set(probe.clients.values()))
-          and {worker for worker, _ in probe.calls} == set(probe.clients)
-          and stable_pool(counters, args.workers)
+          and clients == len(set(probe.clients.values()))
+          and stable_pool(counters, clients)
           and counters["zlib_bytes_in"] > 0 and counters["zlib_bytes_out"] > 0
           and counters["documents"] == len(jobs))
     return {
         "ok": ok,
-        "schema": "wasmd.mongodb-http/v1",
+        "schema": "wasmd.mongodb-http/v2",
         "wasmd_sha256": sha256(args.wasmd.read_bytes()).hexdigest(),
         "guest_sha256": sha256(args.guest.read_bytes()).hexdigest(),
-        "workers": args.workers, "concurrency": args.concurrency,
-        "queue_capacity": args.queue_capacity, "warmup_ms": cold,
-        "worker_clients": len(probe.clients),
-        "http": http, "mongodb_http": db, "mongodb": counters,
+        "concurrency": args.concurrency, "warmup_ms": cold,
+        "database_clients": clients,
+        "pool_warmup": pool_warmup, "http": http, "mongodb_http": db, "mongodb": counters,
     }
 
 
@@ -282,18 +273,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wasmd", type=Path)
     parser.add_argument("guest", type=Path)
-    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--requests", type=int, default=20, help="requests per phase")
-    parser.add_argument("--concurrency", type=int, default=4)
-    parser.add_argument("--queue-capacity", type=int)
-    parser.add_argument("--allow-busy", action="store_true", help="permit explicit queue-full rejections")
+    parser.add_argument("--concurrency", type=int, default=4, help="simultaneous HTTP clients")
     parser.add_argument("--output", type=Path, help="also write the JSON report to a file")
     args = parser.parse_args()
-    if args.queue_capacity is None:
-        args.queue_capacity = args.concurrency
-    if not (1 <= args.workers <= 256 and 1 <= args.concurrency <= min(args.requests, 256)
-            and 1 <= args.requests <= 100000 and 1 <= args.queue_capacity <= 65536):
-        parser.error("check workers/clients (1..256), requests (clients..100000) and queue capacity (1..65536)")
+    if not (1 <= args.concurrency <= 256 and args.concurrency <= args.requests <= 100000):
+        parser.error("check clients (1..256) and requests (clients..100000)")
     args.wasmd = args.wasmd.resolve(strict=True)
     args.guest = args.guest.resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:

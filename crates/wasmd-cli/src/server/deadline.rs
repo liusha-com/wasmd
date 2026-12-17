@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     sync::{Condvar, Mutex, PoisonError},
     thread::{self, ThreadId},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use wasmd::{CancellationHandle, Store};
 
@@ -60,16 +60,10 @@ fn watchdog() {
 pub(super) struct RequestTimer(Option<Key>);
 
 impl RequestTimer {
-    pub(super) fn start(store: &Store, timeout_ms: u64) -> Result<Self, CliError> {
-        // As with recv_timeout, durations beyond the platform clock's range
-        // cannot expire during the lifetime of this process.
-        let Some(deadline) = Instant::now().checked_add(Duration::from_millis(timeout_ms)) else {
+    pub(super) fn until(store: &Store, deadline: Option<Instant>) -> Result<Self, CliError> {
+        let Some(deadline) = deadline else {
             return Ok(Self(None));
         };
-        Self::until(store, deadline)
-    }
-
-    pub(super) fn until(store: &Store, deadline: Instant) -> Result<Self, CliError> {
         let handle = store.cancellation_handle();
         if deadline <= Instant::now() {
             handle.cancel();
@@ -130,16 +124,26 @@ impl Drop for RequestTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn no_deadline_skips_watchdog_registration() {
+        let store = Store::default();
+        let timer = RequestTimer::until(&store, None).unwrap();
+        assert!(timer.0.is_none());
+        store.check_interrupt().unwrap();
+    }
 
     #[test]
     fn earlier_deadlines_interrupt_a_long_wait_and_equal_deadlines_are_independent() {
         let long = Store::default();
         let first = Store::default();
         let second = Store::default();
-        let _long_timer = RequestTimer::start(&long, 60_000).unwrap();
+        let _long_timer =
+            RequestTimer::until(&long, Some(Instant::now() + Duration::from_secs(60))).unwrap();
         let deadline = Instant::now() + Duration::from_millis(30);
-        let _first_timer = RequestTimer::until(&first, deadline).unwrap();
-        let _second_timer = RequestTimer::until(&second, deadline).unwrap();
+        let _first_timer = RequestTimer::until(&first, Some(deadline)).unwrap();
+        let _second_timer = RequestTimer::until(&second, Some(deadline)).unwrap();
         let end = deadline + Duration::from_secs(5);
         while first.check_interrupt().is_ok() || second.check_interrupt().is_ok() {
             assert!(Instant::now() < end, "missed request deadline");
@@ -152,13 +156,14 @@ mod tests {
     fn disarming_removes_entries_immediately_and_does_not_interrupt_reuse() {
         let store = Store::default();
         for _ in 0..100 {
-            let timer = RequestTimer::start(&store, 60_000).unwrap();
+            let timer = RequestTimer::until(&store, Some(Instant::now() + Duration::from_secs(60)))
+                .unwrap();
             let key = timer.0.unwrap();
             drop(timer);
             assert!(!SCHEDULE.lock().unwrap().pending.contains_key(&key));
         }
         store.check_interrupt().unwrap();
-        let expired = RequestTimer::until(&store, Instant::now()).unwrap();
+        let expired = RequestTimer::until(&store, Some(Instant::now())).unwrap();
         assert!(store.cancellation_handle().is_cancelled());
         drop(expired);
         store.reset_cancellation();

@@ -225,12 +225,11 @@ fn pass_horizon_excludes_later_allocations_and_full_collection_resets_it() {
 }
 
 #[test]
-fn entry_interrupts_preserve_pending_ownership_and_never_consume_fuel() {
+fn entry_interrupts_preserve_pending_ownership() {
     let (mut store, instance) = setup(ExecutionBackend::Interpreter);
     instance
         .invoke(&mut store, "cycle", &[Value::I32(1)])
         .unwrap();
-    store.set_fuel(99);
     let budget = GcWorkBudget::default();
     step(&mut store, budget);
     store.cancellation_handle().cancel();
@@ -248,7 +247,6 @@ fn entry_interrupts_preserve_pending_ownership_and_never_consume_fuel() {
         store.collect_gc_step(budget),
         Err(Trap::EpochDeadlineReached)
     );
-    assert_eq!(store.fuel(), Some(99));
     assert_eq!(store.gc_stats().steps, 1);
 }
 

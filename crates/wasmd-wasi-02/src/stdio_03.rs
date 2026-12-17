@@ -107,7 +107,6 @@ mod tests {
         let mut linker = ComponentLinker::new();
         super::super::add_wasi_03_to_linker(&mut linker, &context);
         let mut store = engine.new_store();
-        store.set_fuel(100_000);
         let instance = engine
             .instantiate_component(&component, &linker, &mut store)
             .unwrap();
@@ -147,7 +146,6 @@ mod tests {
             let mut linker = ComponentLinker::new();
             super::super::add_wasi_03_to_linker(&mut linker, &context);
             let mut store = engine.new_store();
-            store.set_fuel(100_000);
             let instance = engine
                 .instantiate_component(&component, &linker, &mut store)
                 .unwrap();

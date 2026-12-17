@@ -28,24 +28,23 @@ Existing Stores can use `store.set_observer(Some(metrics.observer()))`. Retain M
 
 ## Aggregation and memory boundaries
 
-- 11 operations × 3 artifacts × 2 outcomes = **66 fixed rows**, including unused zero rows. No user labels, hash maps, paths, module/WIT names, arguments, environment, or error prose.
+- 10 operations × 3 artifacts × 2 outcomes = **60 fixed rows**, including unused zero rows. No user labels, hash maps, paths, module/WIT names, arguments, environment, or error prose.
 - Each row has saturating counts and 10 latency buckets with inclusive upper bounds **1µs, 10µs, 100µs, 1ms, 10ms, 100ms, 1s, 10s, 60s, +∞**. Zero enters the first; stored buckets are mutually exclusive.
 - `count`, `sum_ns`, and buckets saturate independently. Overflow sets local/global `saturated`, invalidating exact averages, percentiles, and totals. Loss counters saturate separately; MAX also warrants alerts.
-- `Trap` / `Fuel` / `PoolState` are instantaneous events/samples, excluded from histograms rather than treated as zero-duration calls. Others use inclusive wall time including Pending/nested work, not CPU time; Call/HostCall/Instantiate durations cannot sum as disjoint costs.
+- `Trap` / `PoolState` are instantaneous events/samples, excluded from histograms rather than treated as zero-duration calls. Others use inclusive wall time including Pending/nested work, not CPU time; Call/HostCall/Instantiate durations cannot sum as disjoint costs.
 - Snapshot holds fixed arrays/bounded Copy reports; x86_64 tests assert less than 16 KiB. Callbacks allocate no event/label storage, invoke no exporters, and perform no external I/O.
 - Callbacks only `try_lock`; snapshot contention or poisoned locks drop events and increment `dropped`, never waiting for exporters. Application `snapshot()` may wait briefly to copy, then unlock before export. This is not hard-real-time; scheduling/atomics cost time. Measurements belong to M24.5.
 
 ## Loss and resource semantics
 
-Display `delivery.attempted/suppressed/panicked`, `dropped`, `rejected`, and `saturated` together. `suppressed` reflects core budgets/concurrency/reentry latches; `dropped` adapter contention/poison; `rejected` unmappable labels or inconsistent fuel/resource payloads. Entire events reject without partial updates. This is lightweight telemetry, not exact billing/auditing. Unknown future operation/artifact/trap/resource types cannot expand arrays. Arbitrary contradictory third-party events are not exhaustively validated; standard runtime contracts define inputs.
+Display `delivery.attempted/suppressed/panicked`, `dropped`, `rejected`, and `saturated` together. `suppressed` reflects core budgets/concurrency/reentry latches; `dropped` adapter contention/poison; `rejected` unmappable labels or inconsistent resource payloads. Entire events reject without partial updates. This is lightweight telemetry, not exact billing/auditing. Unknown future operation/artifact/trap/resource types cannot expand arrays. Arbitrary contradictory third-party events are not exhaustively validated; standard runtime contracts define inputs.
 
 Rows/resources update under one lock and are snapshot-consistent. Delivery/loss atomics are read separately, so concurrent fields need not satisfy instantaneous equalities. Samples may be lost between snapshots; budget exhaustion stops updates.
 
 - `traps(reason)` counts only separate escaping Trap events, not duplicated error fields on Call/HostCall. Original events count escaping continuations, not deduplicated underlying failures.
-- `fuel_remaining` is latest terminal remaining fuel, not consumed delta. Refills may increase it; no new Fuel event does not clear it. Disabled fuel, exhausted budgets, or event loss can leave stale values.
 - `gc` holds the latest full GC report/status, not summed live values. `InvalidBudget` / `Deferred` in `Ok(report)` remain successful events without implying successful reclamation.
 - `pool` holds the latest full admission/state `PoolObservation`; cumulative `released`, `reuse_hits`, etc. are **assigned, not added**. Repeated observation/export does not inflate counts. No Drop callbacks.
-- **Each Metrics is an application-defined scope, without automatic pool/GC-domain separation.** Shared sources aggregate events but keep only latest resource/fuel values, not sums. Applications create/manage bounded separate instances for per-domain data; new-pool cumulative values may be lower.
+- **Each Metrics is an application-defined scope, without automatic pool/GC-domain separation.** Shared sources aggregate events but keep only latest resource values, not sums. Applications create/manage bounded separate instances for per-domain data; new-pool cumulative values may be lower.
 
 ## Optional export
 
@@ -53,7 +52,7 @@ Features enable independently without SDKs, collectors, background threads, glob
 
 ### tracing
 
-Enable `features = ["tracing"]` and call `snapshot.emit_tracing()`. Fixed-field snapshot events go to the application's existing subscriber at INFO, target=`wasmd_observability`, without fabricated spans or global subscriber installation. Maximum 683 records per export; applications limit frequency.
+Enable `features = ["tracing"]` and call `snapshot.emit_tracing()`. Fixed-field snapshot events go to the application's existing subscriber at INFO, target=`wasmd_observability`, without fabricated spans or global subscriber installation. Maximum 675 records per export; applications limit frequency.
 
 ### OpenTelemetry
 
@@ -65,11 +64,11 @@ let exporter = wasmd_observability::OpenTelemetryExporter::new(&meter);
 exporter.publish(&metrics.snapshot());
 ```
 
-This is a **u64 Gauge bridge for preaggregated snapshots**, not native OTel Histograms or Counter.add increments. Metrics use `wasmd.snapshot.*`; `METRIC_DEFINITIONS` lists **36 static names/units**, covering events, latency count/sum/buckets, trap reasons, fuel, delivery health, GC, and pool counts. Export converts exclusive buckets to cumulative `le` with saturating addition; +Inf includes all samples. Native Histogram/OTLP conversion requires a separate protocol/SDK pipeline, not functionality already provided here.
+This is a **u64 Gauge bridge for preaggregated snapshots**, not native OTel Histograms or Counter.add increments. Metrics use `wasmd.snapshot.*`; `METRIC_DEFINITIONS` lists **35 static names/units**, covering events, latency count/sum/buckets, trap reasons, delivery health, GC, and pool counts. Export converts exclusive buckets to cumulative `le` with saturating addition; +Inf includes all samples. Native Histogram/OTLP conversion requires a separate protocol/SDK pipeline, not functionality already provided here.
 
-Labels are fixed `operation/artifact/outcome/le/reason`, with empty strings for absent labels. 658 base + optional fuel 1 + GC 8 + pool 16 = **683 points maximum per snapshot**. Repeating snapshots records identical gauges without increments. Publish serially in sample order; older snapshots overwrite newer values if sent later. SDK aggregation/retention follows the application's provider; no provider means no output.
+Labels are fixed `operation/artifact/outcome/le/reason`, with empty strings for absent labels. 651 base + optional GC 8 + pool 16 = **675 points maximum per snapshot**. Repeating snapshots records identical gauges without increments. Publish serially in sample order; older snapshots overwrite newer values if sent later. SDK aggregation/retention follows the application's provider; no provider means no output.
 
-Raw Snapshots retain GC step/status and pool status; this bridge exports only public numeric subsets, without inventing successful-collection counts from enums. Unobserved fuel/resources are omitted; previously exported gauges may persist in providers, so omission is not deletion. Understand latest-observed semantics before use.
+Raw Snapshots retain GC step/status and pool status; this bridge exports only public numeric subsets, without inventing successful-collection counts from enums. Unobserved resources are omitted; previously exported gauges may persist in providers, so omission is not deletion. Understand latest-observed semantics before use.
 
 Different Metrics require explicitly managed instrument scopes or separate pipelines; identical meters/labels alias one series. The library does not create unlimited Store/pool IDs or guarantee remote backends retain instrumentation scopes as identities. Applications verify their SDK/backend configuration.
 

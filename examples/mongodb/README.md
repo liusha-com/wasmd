@@ -5,7 +5,7 @@ and MongoDB's [BSON crate](https://crates.io/crates/bson) into the same
 `.wasm` file. It speaks [OP_MSG](https://www.mongodb.com/docs/manual/reference/mongodb-wire-protocol/)
 directly to MongoDB 5.0 or newer. The guest handles the handshake, SCRAM-SHA-256,
 commands and replies. Wasmd supplies DNS, TCP, certificate-verified TLS and
-asynchronous socket readiness through [wasmd-net](../../bindings/rust/wasmd-net).
+asynchronous socket readiness through [wasmd-net](../../crates/wasmd-net).
 
 For the official Rust driver's API, see the [WASI port](../mongodb-official/).
 This example uses the local `wasmd-mongodb` crate. This driver targets a
@@ -15,13 +15,31 @@ selection, pooling, sessions, compression and automatic retries.
 
 ## Build and run
 
-From the repository root, build Wasmd and the WASI Preview 2 component separately.
+With Wasmd installed, run `wasmd build` in this directory to produce
+`dist/wasmd-mongodb-example.wasm` for WASI Preview 3. Use Rust 1.100 or later.
+
+To build both Wasmd and the Preview 3 component from the repository root, run
 
 ```sh
 cargo build --locked --release -p wasmd-cli
+rustup target add --toolchain stable wasm32-wasip3
+cargo +stable build --locked --release --target wasm32-wasip3 --manifest-path examples/mongodb/Cargo.toml
+guest=examples/mongodb/target/wasm32-wasip3/release/wasmd-mongodb-example.wasm
+```
+
+For WASI Preview 2, build the guest with the repository's pinned toolchain.
+
+```sh
 rustup target add wasm32-wasip2
 cargo build --locked --release --target wasm32-wasip2 --manifest-path examples/mongodb/Cargo.toml
 guest=examples/mongodb/target/wasm32-wasip2/release/wasmd-mongodb-example.wasm
+```
+
+To test either component without a database, run the loopback test server.
+It checks the handshake, ping, insert and find using a temporary TCP port.
+
+```sh
+python3 examples/mongodb/test-guest.py target/release/wasmd "$guest"
 ```
 
 For a TLS server at `db.example.org:27017`, set `MONGO_USERNAME` and

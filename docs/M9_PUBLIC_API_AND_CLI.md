@@ -92,8 +92,8 @@ entry and stops the daemon while preserving running guests.
 See the [node runtime API guide](runtime-api.md) and [boot setup](autostart.md).
 
 The CLI forwards guest stdout/stderr directly by default and automatically recognizes WASI Preview 1 imports.
-`--json` retains a stable machine-readable envelope. Options include exported functions and arguments, fuel,
-wall-clock timeouts, and memory/table/call/value-stack/GC resource limits. Guest execution runs in a separate
+`--json` returns a machine-readable envelope. Options include exported functions and arguments,
+optional timeouts, and memory/table/call/value-stack/GC resource limits. Guest execution runs in a separate
 controlled thread with a large stack so complex valid modules do not exhaust the caller's default host stack.
 
 `run` recognizes WASI HTTP components and serves them on `0.0.0.0:8080` by
@@ -106,7 +106,7 @@ Use `wasmd stop ID` to stop the service.
 `--allow-http AUTHORITY` grants outbound HTTP access to a service. This grant
 and HTTP tuning flags apply after the execution mode has been selected.
 
-Core modules can use the [Rust HTTP reactor ABI](../bindings/rust/wasmd-http/#abi)
+Core modules can use the [Rust HTTP reactor ABI](../crates/wasmd-http/#abi)
 to accept a request in memory. With `--lifecycle persistent`, each worker
 retains its own instance between successful handler invocations. See
 [lifetime and error handling](M20_INSTANCE_LIFECYCLE.md#persistent-core-http-workers)
@@ -119,7 +119,8 @@ execution and is automatic for Core guests importing `wasmd_net_v1`.
 The [network guide](network.md) covers ABI and component support.
 
 Commands and HTTP services share `-v` / `--volume`, `-e` / `--env`, `--inherit-env`,
-`--fuel`, `--timeout-ms`, `--max-memory-pages` and `--json`. Mount a named volume
+`--timeout-ms`, `--max-memory-pages` and `--json`. Execution has no deadline
+unless you pass `--timeout-ms` with a positive value. Mount a named volume
 with `-v NAME:/path` or supply a host directory as the source. `wasmd run --help`
 lists common options. `wasmd run --help-all` includes advanced runtime and HTTP options.
 
@@ -177,12 +178,12 @@ Stable exit codes:
 | 3 | Input, path, or I/O error |
 | 4 | Text parsing, decoding, or validation failure |
 | 5 | Linking or instantiation failure |
-| 6 | Execution trap, including fuel/cancellation |
+| 6 | Execution trap, including cancellation |
 | 7 | Failed specification test directive |
 
 JSON errors contain stable `code`, `kind`, and `message` fields. Diagnostic wording may improve between versions; automation should match `code` or the exit code.
 
-`wasmd inspect --json` also outputs the module's actual `required_features`, the compiling Engine's `enabled_features`, execution backend metadata, and `metering_version`. Feature names follow a stable kebab-case ID order. Non-JSON output presents the same capabilities and module resource counts as a readable summary.
+`wasmd inspect --json` also outputs the module's actual `required_features`, the compiling Engine's `enabled_features` and execution backend metadata. Feature names follow a stable kebab-case ID order. Non-JSON output presents the same capabilities and module resource counts as a readable summary.
 
 Automation must use `--json`, ignore unknown fields, and read by field name. Human-readable layouts and diagnostic
 prose may improve in compatible releases. See the [Engine Compatibility and Upgrade Guide](M13_ENGINE_COMPATIBILITY.md)
@@ -190,20 +191,23 @@ for M13 fields, stable IDs, and the compatibility matrix.
 
 ## Portable cache
 
-`Module::serialize()` produces a version 2 cache containing:
+`Module::serialize()` produces a version 3 cache with these fields.
 
-- Wasmd crate version;
-- A portable backend identifier, or OS, architecture, and platform family for nonportable backends;
-- Stable Core feature-profile bitmap;
-- Stable execution backend ID and backend compatibility version;
-- Deterministic metering compatibility version;
+- Wasmd crate version.
+- A portable backend identifier, or OS, architecture, and platform family for nonportable backends.
+- Stable Core feature-profile bitmap.
+- Stable execution backend ID and backend compatibility version.
 - Original Wasm length and SHA-256 integrity digest.
 
-Format v2 uses an explicit header length for safe parsing and future extension. `Engine::deserialize()` checks all metadata before decoding and validating the Wasm again. Feature-profile, backend ID/version, or metering-version mismatches return `ErrorKind::Cache`. The cache contains, maps, and deserializes no native machine code and cannot bypass the decoder/validator. Treat caches as untrusted input, subject to current Engine decoding limits. The v2 loader does not silently accept v1 caches; regenerate them from original Wasm.
+Format v3 uses an explicit header length. `Engine::deserialize()` checks metadata
+and integrity before decoding and validating the original Wasm under current Engine
+limits. An incompatible feature profile, backend ID/version or older cache format
+returns `ErrorKind::Cache`. The portable cache contains no native machine code.
 
 Applications must retain original Wasm. On a cache miss or `ErrorKind::Cache`, recompile and serialize with the
-same explicit Engine configuration; do not patch cache headers in place. See the
-[M13 upgrade guide](M13_ENGINE_COMPATIBILITY.md#portable-cache-v1-to-v2) for the complete v1→v2 procedure.
+same explicit Engine configuration. See the
+[M13 upgrade guide](M13_ENGINE_COMPATIBILITY.md#cache-migration) for instructions
+on regenerating portable and signed native caches.
 
 ## Compatibility policy
 

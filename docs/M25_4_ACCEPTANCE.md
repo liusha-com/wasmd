@@ -1,5 +1,7 @@
 # M25.4 Local Acceptance: Python Binding and Language Integration Contracts
 
+> [Archived M25 report](M25_C_API_AND_BINDINGS.md). Paths and commands apply to the historical test build.
+
 > Date: 2026-09-07. **M25.4 local scope complete**; next: M25.5; parent M25 incomplete.
 > User required no commits, pushes, or GitHub Actions; no PyPI/NuGet/Go packages were published.
 > M25.3 macOS acceptance remains pending; this is not three-platform completion.
@@ -14,7 +16,7 @@
 - Multiple numeric results/raw bits, pure signatures, Store-owned synchronous callbacks, memory copy/growth. Strong callback roots last until successful native Store deletion. BaseException becomes chained TRAP/start LINK; Python rejects creation/release/execution reentry.
 - Offline wheels/installations, local Windows/Unix gates, Hello/embedding examples, Go/.NET integration designs.
 
-Rust runtime, C API execution, ABI baselines, and Cargo dependencies are unchanged. Go/.NET deliver concrete integration/acceptance constraints, **not installable SDK implementations**. See the [Python README](../bindings/python/README.md) and [language contract](M25_4_LANGUAGE_BINDINGS.md).
+Rust runtime, C API execution, ABI baselines, and Cargo dependencies are unchanged. Go/.NET deliver concrete integration/acceptance constraints, **not installable SDK implementations**.
 
 ## Final results
 

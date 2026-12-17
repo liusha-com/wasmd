@@ -93,8 +93,6 @@ fn check_wakeup(guest: &str) {
                 "service.wasm",
                 "-p",
                 "127.0.0.1:0:8080",
-                "--workers",
-                "1",
                 "--allow-tcp",
             ])
             .arg(address.to_string())

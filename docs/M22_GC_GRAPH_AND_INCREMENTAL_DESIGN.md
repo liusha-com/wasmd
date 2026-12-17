@@ -138,7 +138,7 @@ explicit release/scheduling contract are documented in [M22.3 bounded steps](M22
   between steps need tests. Work-state overhead and queues must themselves be bounded.
 - Test identical quiescent results versus full collection when a batch covers the graph,
   conservative retention otherwise, and safe progress after a caller increases its budget.
-  Keep full collection as the explicit compatibility path; preserve deterministic fuel.
+  Keep full collection as the explicit compatibility path.
 
 ### Barriers and remembered sets for any later cross-step marking
 

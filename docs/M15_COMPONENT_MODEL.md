@@ -190,7 +190,7 @@ wasmd bind examples/component/composed-add.wat examples/component/calculator.wit
 ```
 
 Component cache artifacts use a component-specific magic header and retain the same
-backend, feature-profile and metering compatibility checks as Core artifacts;
+backend and feature-profile compatibility checks as Core artifacts;
 cross-artifact deserialization and tampering fail closed. `wasmd test-component` runs the
 locked upstream reference tree only when the exact baseline revision is supplied and can
 write a deterministic Markdown report. The runner has no skip state, so unsupported
@@ -209,7 +209,7 @@ proposal work remains visible as failures.
   Canonical ABI values do not cause Wasmd to silently accept a non-baseline binary form.
 - Component decoding and the existing runtime remain `forbid(unsafe_code)`.
 - Core and Component cache artifacts have distinct type tags and authenticate the entire
-  payload before decoding; backend, feature and metering identities must match the Engine.
+  payload before decoding; backend and feature identities must match the Engine.
 - Canonical memory access checks pointer conversion, overflow, alignment and guest-memory
   bounds before reading or writing; allocation-driving strings/lists retain configured limits.
 - A function with pending post-return rejects re-entry. Dropping such a call token keeps it

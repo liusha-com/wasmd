@@ -8,7 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
-mongodb = { package = "wasmd-mongodb-driver", path = "../../bindings/rust/wasmd-mongodb" }
+mongodb = { package = "wasmd-mongodb-driver", path = "../../crates/wasmd-mongodb" }
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 
 [profile.release]

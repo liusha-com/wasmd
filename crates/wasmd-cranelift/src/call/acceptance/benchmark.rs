@@ -57,7 +57,7 @@ struct Report {
     backend_version: u32,
     os: &'static str,
     arch: &'static str,
-    target: crate::metered::Target,
+    target: crate::checkpointed::Target,
     rustc: String,
     compile_iterations: u32,
     invoke_iterations: u32,
@@ -107,7 +107,6 @@ fn native_release_benchmark() {
             };
             let module = load(&runner); // Warm Engine kernels outside warm measurements.
             let mut store = runner.new_store();
-            store.set_fuel(u64::MAX);
             let instance = runner
                 .instantiate(&module, &Linker::new(), &mut store)
                 .unwrap();
@@ -137,7 +136,6 @@ fn native_release_benchmark() {
                 let fresh = engine(backend);
                 let module = load(&fresh);
                 let mut store = fresh.new_store();
-                store.set_fuel(u64::MAX);
                 let instance = fresh
                     .instantiate(&module, &Linker::new(), &mut store)
                     .unwrap();
@@ -184,13 +182,13 @@ fn write_report(rows: Vec<Row>) {
         backend_version: crate::BACKEND_VERSION,
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
-        target: crate::metered::target(&crate::metered::module().unwrap()),
+        target: crate::checkpointed::target(&crate::checkpointed::module().unwrap()),
         rustc: String::from_utf8(rustc.stdout).unwrap(),
         compile_iterations: COMPILES,
         invoke_iterations: INVOKES,
         samples: SAMPLES,
         profile: "release; workspace thin LTO; codegen-units=1",
-        notes: "Nanoseconds per operation, includes result/module destruction. Cold means fresh Engine to first result, not OS process startup or cold filesystem. Source/cache bytes and signing keys already in memory. Fuel enabled (u64::MAX); yields and deadlines disabled. Signed-cache load may compile fixed kernels once per fresh Engine. Static coverage is not dynamic native coverage. Compare same host/build only.",
+        notes: "Nanoseconds per operation, includes result/module destruction. Cold means fresh Engine to first result, not OS process startup or cold filesystem. Source/cache bytes and signing keys already in memory. Yields and deadlines disabled. Signed-cache load may compile fixed kernels once per fresh Engine. Static coverage is not dynamic native coverage. Compare same host/build only.",
         rows,
     };
     let path = std::env::var_os("WASMD_NATIVE_BENCH_REPORT").map_or_else(

@@ -8,7 +8,4 @@
 /fuzz/artifacts/
 /fuzz/corpus/
 /fuzz/target/
-/bindings/python/build/
-/bindings/python/dist/
-/bindings/python/src/*.egg-info/
 **/__pycache__/

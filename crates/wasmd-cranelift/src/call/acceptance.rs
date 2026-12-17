@@ -29,14 +29,14 @@ fn next(seed: &mut u64) -> u64 {
 }
 
 #[test]
-fn seeded_expressions_match_interpreter_jit_and_signed_code_at_every_fuel_boundary() {
+fn seeded_expressions_match_interpreter_jit_and_signed_code_across_yield_intervals() {
     let engines = [
         engine(ExecutionBackend::Interpreter),
         engine(ExecutionBackend::Cranelift),
         engine(ExecutionBackend::Cranelift),
     ];
     let mut seed = 0x1905_2026_u64;
-    // 24 generated bodies x 8 edge/random vectors x every fuel boundary x 3 backends.
+    // 24 generated bodies x 8 edge/random vectors x 3 yield policies x 3 backends.
     for case in 0..24 {
         let width = if case % 2 == 0 { "i32" } else { "i64" };
         let mut body = "local.get 0".to_owned();
@@ -54,7 +54,6 @@ fn seeded_expressions_match_interpreter_jit_and_signed_code_at_every_fuel_bounda
         assert_eq!(compiled.backend_coverage().native_functions(), 1);
         let cached = restore(&engines[2], &compiled);
         let modules = [interpreted, compiled, cached];
-        let cost = 2 + 2 * operations;
         for vector in 0..8 {
             let args: Vec<_> = (0..4)
                 .map(|parameter| {
@@ -72,25 +71,24 @@ fn seeded_expressions_match_interpreter_jit_and_signed_code_at_every_fuel_bounda
                     }
                 })
                 .collect();
-            for fuel in (0..=cost).chain([cost + 7]) {
+            for interval in [0, 1, 3] {
                 let mut outcomes = Vec::new();
                 for (runner, module) in engines.iter().zip(&modules) {
                     let mut store = runner.new_store();
                     let instance = runner
                         .instantiate(module, &Linker::new(), &mut store)
                         .unwrap();
-                    store.set_fuel(fuel);
-                    store.set_cooperative_yield_interval(std::num::NonZeroU64::new(3));
+                    store.set_cooperative_yield_interval(std::num::NonZeroU64::new(interval));
                     let result = instance.invoke(&mut store, "run", &args);
-                    outcomes.push((result, store.fuel(), store.cooperative_yield_count()));
+                    outcomes.push((result, store.cooperative_yield_count()));
                 }
                 assert_eq!(
                     outcomes[0], outcomes[1],
-                    "JIT case={case} vector={vector} fuel={fuel}"
+                    "JIT case={case} vector={vector} interval={interval}"
                 );
                 assert_eq!(
                     outcomes[0], outcomes[2],
-                    "cache case={case} vector={vector} fuel={fuel}"
+                    "cache case={case} vector={vector} interval={interval}"
                 );
             }
         }
@@ -98,7 +96,7 @@ fn seeded_expressions_match_interpreter_jit_and_signed_code_at_every_fuel_bounda
 }
 
 #[test]
-fn cached_hybrid_effects_and_traps_match_fuel_and_stack_policies() {
+fn cached_hybrid_effects_and_traps_match_stack_policies() {
     let wat = r#"(module
         (memory (export "memory") 1)
         (global (export "g") (mut i32) (i32.const 0))
@@ -127,28 +125,25 @@ fn cached_hybrid_effects_and_traps_match_fuel_and_stack_policies() {
         let jit = engines[1].compile(plain.bytes()).unwrap();
         let cached = restore(&engines[2], &jit);
         let modules = [plain, jit, cached];
-        for fuel in 0..25 {
-            let mut outcomes = Vec::new();
-            for (runner, module) in engines.iter().zip(&modules) {
-                let mut store = runner.new_store();
-                let instance = runner
-                    .instantiate(module, &Linker::new(), &mut store)
-                    .unwrap();
-                store.set_fuel(fuel);
-                let result = instance.invoke(&mut store, "run", &[Value::I32(20)]);
-                let Some(wasmd::Extern::Global(global)) = instance.export("g") else {
-                    panic!("global");
-                };
-                let Some(wasmd::Extern::Memory(memory)) = instance.export("memory") else {
-                    panic!("memory");
-                };
-                let mut bytes = [0; 4];
-                memory.read(0, &mut bytes).unwrap();
-                outcomes.push((result, store.fuel(), global.get(), bytes));
-            }
-            assert_eq!(outcomes[0], outcomes[1], "stack={stack} fuel={fuel}");
-            assert_eq!(outcomes[0], outcomes[2], "cached stack={stack} fuel={fuel}");
+        let mut outcomes = Vec::new();
+        for (runner, module) in engines.iter().zip(&modules) {
+            let mut store = runner.new_store();
+            let instance = runner
+                .instantiate(module, &Linker::new(), &mut store)
+                .unwrap();
+            let result = instance.invoke(&mut store, "run", &[Value::I32(20)]);
+            let Some(wasmd::Extern::Global(global)) = instance.export("g") else {
+                panic!("global");
+            };
+            let Some(wasmd::Extern::Memory(memory)) = instance.export("memory") else {
+                panic!("memory");
+            };
+            let mut bytes = [0; 4];
+            memory.read(0, &mut bytes).unwrap();
+            outcomes.push((result, global.get(), bytes));
         }
+        assert_eq!(outcomes[0], outcomes[1], "stack={stack}");
+        assert_eq!(outcomes[0], outcomes[2], "cached stack={stack}");
     }
 }
 

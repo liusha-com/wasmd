@@ -19,7 +19,7 @@ for feature in cranelift interpreter; do
     if [[ $feature == cranelift ]]; then flags=(--all-features); fi
     bench_logged "${prefix}clippy" cargo clippy -p wasmd-bench --all-targets "${flags[@]}" --locked -j 1 -- -D warnings
 done
-bench_logged format cargo fmt --all -- --check
+bench_logged format cargo fmt --check
 bench_logged diff-check git diff --check
 bench_logged release-build cargo build --release -p wasmd-bench --bin wasmd-gc-bench --features cranelift --locked -j 1
 runner=$(bench_release_dir)/wasmd-gc-bench

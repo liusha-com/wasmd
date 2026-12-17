@@ -76,12 +76,6 @@ pub(super) struct Service {
     #[serde(skip_serializing_if = "Option::is_none")]
     mem_limit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    workers: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    queue_capacity: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fuel: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     timeout_ms: Option<String>,
 }
 
@@ -581,8 +575,7 @@ impl Service {
             .chain(&mut self.on_failure)
             .chain(&mut self.cpus)
             .chain(&mut self.mem_limit)
-            .chain(&mut self.workers)
-            .chain(&mut self.queue_capacity)
+            .chain(&mut self.timeout_ms)
             .chain(&mut self.depends_on)
         {
             *value = expand(value, vars)?;
@@ -619,20 +612,6 @@ impl Service {
         }
         let (mounts, rules) = storage::mounts(project, volumes, &self.volumes)?;
         self.volumes = mounts;
-        for (flag, value) in [
-            ("fuel", &mut self.fuel),
-            ("timeout_ms", &mut self.timeout_ms),
-        ] {
-            if let Some(value) = value {
-                *value = expand(value, vars)?;
-                let number = value
-                    .parse::<u64>()
-                    .map_err(|_| CliError::usage(format!("invalid number for {flag}")))?;
-                if flag == "timeout_ms" && number == 0 {
-                    return Err(CliError::usage(format!("invalid number for {flag}")));
-                }
-            }
-        }
         let mut environment = Variables::new();
         for file in self.env_file.paths() {
             environment.extend(dotenv(&base.join(expand(file, vars)?), false)?);
@@ -663,11 +642,10 @@ impl Service {
         if let Some(value) = &self.mem_limit {
             crate::limits::parse_memory(value)?;
         }
-        if let Some(value) = &self.workers {
-            crate::server::parse_workers(value)?;
-        }
-        if let Some(value) = &self.queue_capacity {
-            crate::server::parse_queue_capacity(value)?;
+        if let Some(value) = &self.timeout_ms {
+            value
+                .parse::<std::num::NonZeroU64>()
+                .map_err(|_| CliError::usage("timeout_ms must be a positive integer"))?;
         }
         Ok(())
     }
@@ -713,9 +691,6 @@ impl Service {
             ("--lifecycle", &self.lifecycle),
             ("--cpus", &self.cpus),
             ("--memory", &self.mem_limit),
-            ("--workers", &self.workers),
-            ("--queue-capacity", &self.queue_capacity),
-            ("--fuel", &self.fuel),
             ("--timeout-ms", &self.timeout_ms),
         ] {
             if let Some(value) = value {
@@ -791,7 +766,6 @@ mod tests {
     source: "${WASMD_TEST_FILE}"
     cpus: "${WASMD_TEST_CPU:-0.75}"
     mem_limit: 1GiB
-    fuel: 900
     timeout_ms: "${WASMD_TEST_TIMEOUT_MS:-750}"
     env_file: [first.env, second.env]
     environment:
@@ -820,10 +794,7 @@ mod tests {
         }
         assert!(!args.contains(&OsStr::new("--workers")));
         assert!(!args.contains(&OsStr::new("--queue-capacity")));
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == [OsStr::new("--fuel"), OsStr::new("900")])
-        );
+        assert!(!args.contains(&OsStr::new("--fuel")));
         assert!(
             args.windows(2)
                 .any(|pair| pair == [OsStr::new("--timeout-ms"), OsStr::new("750")])

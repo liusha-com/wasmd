@@ -1,7 +1,55 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
+### Upgrade notes
+
+- Rust builds now default to `wasm32-wasip3` (Rust 1.100+). Use
+  `--target wasm32-wasip2` or set `build.target` to keep an existing P2 build.
+  Check hard-coded Cargo output paths when switching targets.
+- The Rust SDK crates now share the root Cargo workspace. Update local
+  path dependencies to point to [`crates/wasmd-sdk`](crates/wasmd-sdk/).
+  Git dependencies keep the same package names and features.
+- Remove `--workers` and `--queue-capacity` from `wasmd run` commands.
+  Delete `workers` and `queue_capacity` from Compose manifests and daemon
+  requests. Wasmd schedules requests automatically. Set optional service
+  quotas with `cpus` and `mem_limit` or the CLI flags `--cpus` and `--memory`.
+- Remove `--fuel` from `wasmd run` commands and `fuel` from Compose and
+  daemon requests. Command JSON no longer includes `fuel_remaining`.
+  Commands and HTTP requests have no default execution timeout. Use
+  `timeout_ms` or `--timeout-ms` to set one. To keep the former HTTP
+  execution timeout, set `timeout_ms: 30000`.
+- Rebuild portable Core and Component caches (format 3) and signed native
+  caches (format 2) from the original Wasm.
+
+### WASI Preview 3 and serving
+
+- Run Rust Preview 3 commands and [standard HTTP handlers](examples/wasip3-http/).
+  Support the optional SDK `net` feature alongside standard HTTP handlers.
+  Fix filesystem metadata, directory entries and error results for Rust's
+  standard library.
+- Support stateful SDK HTTP handlers, the MongoDB driver and client pools
+  on Preview 3. Both the SDK driver and the [standalone MongoDB example](examples/mongodb/)
+  use BSON 2.13.0 for compatible WASI randomness and retain Preview 2 support.
+- Serve all HTTP components through Hyper and Tokio. Remove the vendored
+  tiny_http server and its separate connection scheduler.
+
+### Runtime and embedding
+
+- Remove instruction metering from the Rust runtime,
+  interpreter and Cranelift backend. Remove `Store::set_fuel`, `clear_fuel`,
+  `fuel`, `Trap::OutOfFuel`, the corresponding observer events and metrics,
+  and `metering_version` from engine metadata and `inspect`. Use cancellation
+  handles or epoch deadlines to interrupt untrusted guests.
+- Remove the C embedding library, its SDK tools and
+  Python bindings. Use the [Rust API](docs/M9_PUBLIC_API_AND_CLI.md#embedding-api)
+  for in-process execution or invoke the Wasmd CLI from other languages.
+
+### Node management
+
+- Manage local workloads through the opt-in [node runtime API](docs/runtime-api.md).
+  Node agents can create, start, inspect, stop and delete workloads and read
+  their logs. Enable autostart to restore the daemon listener at boot.
 - Publish immutable local Wasm versions with `wasmd module publish`, list
   them and inspect their SHA-256 digests. Use `NAME:VERSION` with `run`,
   `validate`, `inspect` and Compose, including after deleting the source file.
@@ -44,7 +92,7 @@
 - Added [`wasmd build` and `wasmd compose build`](docs/build.md) to build
   selected services from `wasmd.yaml`. Use `wasmd compose up -d --build` to
   build and start a deployment in one command.
-- Added the [Wasmd Rust SDK](bindings/rust/wasmd-sdk/) with `http`, `net`
+- Added the [Wasmd Rust SDK](crates/wasmd-sdk/) with `http`, `net`
   and `mongodb` features for `wasm32-wasip2` guests. Its `ClientPool` creates
   a MongoDB client on first use and shares its connections across requests
   in the same Wasm instance.
@@ -66,7 +114,7 @@
 ## 0.3.1
 
 - Fixed a WASI MongoDB 2.8.2 shutdown deadlock between topology processing
-  and heartbeat monitors. [Regenerate the driver and rebuild each guest](bindings/rust/wasmd-mongodb/README.md#client-shutdown)
+  and heartbeat monitors. [Regenerate the driver and rebuild each guest](crates/wasmd-mongodb/README.md#client-shutdown)
   to apply this fix.
 - Added [`on_failure: isolate`](docs/compose.md#service-failures) for independent
   services. Failed instances retain exit details in `ps -a --json`. An explicit

@@ -52,7 +52,7 @@ fn ops(events: &[RuntimeEvent]) -> Vec<Op> {
 }
 
 #[test]
-fn one_call_for_internal_and_tail_calls_with_terminal_fuel_snapshot() {
+fn one_call_for_internal_and_tail_calls() {
     for backend in BACKENDS {
         let engine = engine(backend);
         let module = engine
@@ -67,34 +67,29 @@ fn one_call_for_internal_and_tail_calls_with_terminal_fuel_snapshot() {
         let instance = engine
             .instantiate(&module, &Linker::new(), &mut store)
             .unwrap();
-        store.set_fuel(1000);
         assert_eq!(
             instance.invoke(&mut store, "run", &[]),
             Ok(vec![Value::I32(42)])
         );
         let events = sink.take();
-        assert_eq!(ops(&events), [Op::Call, Op::Fuel]);
+        assert_eq!(ops(&events), [Op::Call]);
         assert!(
             events
                 .iter()
                 .all(|e| e.outcome == Outcome::Success && e.trap.is_none())
         );
-        assert_eq!(events[1].fuel_remaining, store.fuel());
         let mut plain = engine.new_store();
-        plain.set_fuel(1000);
         assert_eq!(
             instance.invoke(&mut plain, "run", &[]),
             Ok(vec![Value::I32(42)])
         );
-        assert_eq!(store.fuel(), plain.fuel());
-        store.clear_fuel();
         instance.invoke(&mut store, "run", &[]).unwrap();
         assert_eq!(ops(&sink.take()), [Op::Call]);
     }
 }
 
 #[test]
-fn fuel_exhaustion_cancel_epoch_and_fault_have_fixed_terminal_labels() {
+fn cancel_epoch_and_fault_have_fixed_terminal_labels() {
     for backend in BACKENDS {
         let engine = engine(backend);
         let module = engine
@@ -107,12 +102,10 @@ fn fuel_exhaustion_cancel_epoch_and_fault_have_fixed_terminal_labels() {
             .instantiate(&module, &Linker::new(), &mut store)
             .unwrap();
         for (name, trap, reason) in [
-            ("run", Trap::OutOfFuel, Reason::FuelExhausted),
             ("run", Trap::Cancelled, Reason::Cancelled),
             ("run", Trap::EpochDeadlineReached, Reason::EpochDeadline),
             ("trap", Trap::Unreachable, Reason::Fault),
         ] {
-            store.set_fuel(if trap == Trap::OutOfFuel { 0 } else { 1000 });
             if trap == Trap::Cancelled {
                 store.cancellation_handle().cancel();
             }
@@ -121,19 +114,11 @@ fn fuel_exhaustion_cancel_epoch_and_fault_have_fixed_terminal_labels() {
             }
             assert_eq!(instance.invoke(&mut store, name, &[]), Err(trap.clone()));
             let events = sink.take();
-            assert_eq!(ops(&events), [Op::Call, Op::Trap, Op::Fuel]);
+            assert_eq!(ops(&events), [Op::Call, Op::Trap]);
             assert_eq!(events[0].trap, Some(reason));
             assert_eq!(events[1].trap, Some(reason));
             assert_eq!(events[0].outcome, Outcome::Failure);
-            assert_eq!(
-                events[2].outcome,
-                if trap == Trap::OutOfFuel {
-                    Outcome::Failure
-                } else {
-                    Outcome::Success
-                }
-            );
-            assert_eq!(events[2].fuel_remaining, store.fuel());
+            assert_eq!(events[1].outcome, Outcome::Failure);
             store.reset_cancellation();
             store.clear_epoch_deadline();
         }
@@ -306,7 +291,6 @@ fn synchronous_host_kinds_errors_panics_and_process_payloads_are_redacted() {
         assert_eq!(ops(&events), [Op::HostCall, Op::Call, Op::Trap]);
         assert!(events.iter().all(|e| e.trap == Some(reason)));
         assert!(!format!("{events:?}").contains("secret-password"));
-        assert!(events.iter().all(|e| e.fuel_remaining.is_none()));
     }
     for function in [
         Func::host(signature(), |_| panic!("secret panic")),
@@ -516,7 +500,7 @@ fn atomic_wait_pending_and_cancel_have_no_host_event() {
 }
 
 #[test]
-fn observer_failure_and_tiny_budgets_preserve_typed_trap_and_fuel() {
+fn observer_failure_and_tiny_budgets_preserve_typed_trap() {
     struct PanicObserver;
     impl Observer for PanicObserver {
         fn on_event(&self, _: &RuntimeEvent) {
@@ -525,26 +509,22 @@ fn observer_failure_and_tiny_budgets_preserve_typed_trap_and_fuel() {
     }
     let engine = Engine::default();
     let function = Func::host(signature(), |_| Err(Trap::ProcessExit(77)));
-    for budget in [0, 1, 2, 3, 4] {
+    for budget in 0..=3 {
         let (mut store, sink, _) = observed_store(&engine);
         let handle = ObserverHandle::new(sink.clone(), budget);
         store.set_observer(Some(handle.clone()));
-        store.set_fuel(10);
         assert_eq!(function.call(&mut store, &[]), Err(Trap::ProcessExit(77)));
-        assert_eq!(store.fuel(), Some(9));
         assert_eq!(handle.stats().attempted, budget);
-        assert_eq!(handle.stats().suppressed, 4 - budget);
+        assert_eq!(handle.stats().suppressed, 3 - budget);
         assert_eq!(sink.take().len(), budget);
     }
     let handle = ObserverHandle::new(Arc::new(PanicObserver), 100);
     let mut store = engine.new_store();
     store.set_observer(Some(handle.clone()));
-    store.set_fuel(10);
     assert_eq!(function.call(&mut store, &[]), Err(Trap::ProcessExit(77)));
-    assert_eq!(store.fuel(), Some(9));
     assert!(handle.stats().panicked);
     assert_eq!(handle.stats().attempted, 1);
-    assert_eq!(handle.stats().suppressed, 3);
+    assert_eq!(handle.stats().suppressed, 2);
 }
 
 #[test]
@@ -632,29 +612,6 @@ fn engine_store_pool_allocator_and_clone_share_only_policy_and_budget() {
     );
     assert_eq!(handle.stats().attempted, 7); // one compile and six execution events
     assert!(Store::default().observer().is_none());
-}
-
-#[test]
-fn fuel_is_a_terminal_gauge_not_a_consumption_delta_across_refills() {
-    let engine = Engine::default();
-    let (mut store, sink, _) = observed_store(&engine);
-    store.set_fuel(10);
-    Func::host_with_store(signature(), |store, _| {
-        store.set_fuel(500);
-        Ok(vec![])
-    })
-    .call(&mut store, &[])
-    .unwrap();
-    let events = sink.take();
-    assert_eq!(ops(&events), [Op::HostCall, Op::Call, Op::Fuel]);
-    assert_eq!(events[2].fuel_remaining, Some(500));
-    Func::host_with_store(signature(), |store, _| {
-        store.clear_fuel();
-        Ok(vec![])
-    })
-    .call(&mut store, &[])
-    .unwrap();
-    assert_eq!(ops(&sink.take()), [Op::HostCall, Op::Call]);
 }
 
 #[test]

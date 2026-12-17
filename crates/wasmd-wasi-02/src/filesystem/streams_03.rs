@@ -8,8 +8,6 @@ pub(super) fn add_to_linker(
     interface: &str,
 ) {
     let limit = context.max_stream_bytes;
-    let variant_errors = uses_variant_errors(interface);
-    let fs_err = move |code| normalize_031_error(super::fs_err(code), variant_errors);
     linker.define_instance_resource_func(
         interface,
         "[method]descriptor.read-via-stream",
@@ -23,7 +21,7 @@ pub(super) fn add_to_linker(
                 .into_iter()
                 .map(|b| Some(CanonicalValue::U8(b)))
                 .collect();
-            stream_result(host, bytes, status, variant_errors)
+            stream_result(host, bytes, status)
         },
     );
     for (name, append) in [("write-via-stream", false), ("append-via-stream", true)] {
@@ -73,22 +71,22 @@ pub(super) fn add_to_linker(
             };
             let descriptor = host.resource::<FsDescriptor>(descriptor)?;
             let (entries, status) = directory_snapshot(&descriptor, limit);
-            stream_result(host, entries, status, variant_errors)
+            stream_result(host, entries, status)
         },
     );
+}
+
+fn fs_err(code: &'static str) -> CanonicalValue {
+    normalize_error(super::fs_err(code), true)
 }
 
 fn stream_result(
     host: &ComponentHostContext,
     values: Vec<Option<CanonicalValue>>,
     status: Result<(), &'static str>,
-    variant_errors: bool,
 ) -> Result<Option<CanonicalValue>, wasmd::ComponentExecutionError> {
     let stream = host.new_ready_stream_result(values)?;
-    let done = host.new_ready_future_result(Some(status.map_or_else(
-        |code| normalize_031_error(fs_err(code), variant_errors),
-        |()| fs_ok(None),
-    )))?;
+    let done = host.new_ready_future_result(Some(status.map_or_else(fs_err, |()| fs_ok(None))))?;
     Ok(Some(CanonicalValue::Tuple(vec![stream, done])))
 }
 
@@ -197,7 +195,7 @@ fn directory_snapshot(descriptor: &FsDescriptor, limit: u64) -> DirectorySnapsho
                 .map(file_type_name)
                 .map_err(|e| io_code(&e))?;
             entries.push(Some(CanonicalValue::Record(vec![
-                ("type".into(), CanonicalValue::Enum(kind.into())),
+                ("type".into(), descriptor_type_value(kind, true)),
                 ("name".into(), CanonicalValue::String(name)),
             ])));
         }
@@ -286,11 +284,22 @@ mod tests {
         assert!(fixtures.iter().all(|fixture| fixture.0.is_dir()));
     }
 
-    const ERRORS: &str = "\"io\" \"read-only\" \"file-too-large\" \"access\" \"is-directory\" \"overflow\" \"invalid\"";
+    // The Preview 3 filesystem error variants can carry strings. The original
+    // stdio fixture has a byte-sized enum and needs no realloc for future.read.
+    fn filesystem_guest(source: &str, version: &str) -> String {
+        // 0.3.0 and 0.3.1 share this type. The WIT test helper starts at 0.3.1.
+        let types = if version == "0.3.0" { "0.3.1" } else { version };
+        let errors = super::super::super::contract_031::error_declarations("filesystem", types);
+        source.replace("@0.3.0", &format!("@{version}"))
+            .replace(";; filesystem-errors", &errors)
+            .replace("(type $error (enum \"io\" \"illegal-byte-sequence\" \"pipe\"))", "(alias export $fs \"error-code\" (type $error))")
+            .replace("(memory (export \"mem\") 1)", "(memory (export \"mem\") 1) (func (export \"realloc\") (param i32 i32 i32 i32) (result i32) i32.const 2048)")
+            .replace("(canon future.read $future async (memory (core memory $memory \"mem\")))", "(canon future.read $future async (memory (core memory $memory \"mem\")) (realloc (core func $memory \"realloc\")))")
+    }
 
     // Reuse the stdio guest's assertions about pending futures and two batches,
     // but route through the real filesystem import and a descriptor capability.
-    fn output_component(append: bool) -> String {
+    fn output_component(append: bool, version: &str) -> String {
         let source = include_str!("../../../../examples/component/wasi-03-stdout.wat");
         let method = if append {
             "append-via-stream"
@@ -302,7 +311,7 @@ mod tests {
             r#"(component
           (import "wasi:filesystem/types@0.3.0" (instance $fs
             (export "descriptor" (type $descriptor (sub resource)))
-            (type $e (enum {ERRORS})) (export "error-code" (type $error (eq $e)))
+            ;; filesystem-errors
             (export "[method]descriptor.{method}" (func (param "self" (borrow $descriptor)) (param "data" (stream u8)) {offset_type} (result (future (result (error $error))))))))
           (alias export $fs "descriptor" (type $descriptor))
           (import "test:fixture/files" (instance $fixture (export "get" (func (result (own $descriptor))))))
@@ -311,7 +320,7 @@ mod tests {
           {}"#,
             &source[source.find("  (core module $Memory").unwrap()..]
         );
-        source = source.replace("\"io\" \"illegal-byte-sequence\" \"pipe\"", ERRORS);
+        source = filesystem_guest(&source, version);
         source = source.replace(
             "(core func $output (canon lower (func $stdout \"write-via-stream\")))",
             &format!(
@@ -367,20 +376,19 @@ mod tests {
             host.new_owned_result(descriptor.clone()).map(Some)
         });
         let mut store = engine.new_store();
-        store.set_fuel(100_000);
         let instance = engine
             .instantiate_component(&component, &linker, &mut store)
             .unwrap();
         instance.invoke(&mut store, name, &[]).unwrap().unwrap()
     }
 
-    fn input_component() -> String {
+    fn input_component(version: &str) -> String {
         let source = include_str!("../../../../examples/component/wasi-03-stdin.wat");
         let source = format!(
             r#"(component
           (import "wasi:filesystem/types@0.3.0" (instance $fs
             (export "descriptor" (type $descriptor (sub resource)))
-            (type $e (enum {ERRORS})) (export "error-code" (type $error (eq $e)))
+            ;; filesystem-errors
             (export "[method]descriptor.read-via-stream" (func (param "self" (borrow $descriptor)) (param "offset" u64) (result (tuple (stream u8) (future (result (error $error)))))))))
           (alias export $fs "descriptor" (type $descriptor))
           (import "test:fixture/files" (instance $fixture (export "get" (func (result (own $descriptor))))))
@@ -389,8 +397,10 @@ mod tests {
           {}"#,
             &source[source.find("  (core module $Memory").unwrap()..]
         );
-        let source = source.replace("\"io\" \"illegal-byte-sequence\" \"pipe\"", ERRORS)
-            .replace("(core func $input (canon lower (func $stdin \"read-via-stream\")", "(core func $raw-input (canon lower (func $fs \"[method]descriptor.read-via-stream\")");
+        let source = filesystem_guest(&source, version).replace(
+            "(core func $input (canon lower (func $stdin \"read-via-stream\")",
+            "(core func $raw-input (canon lower (func $fs \"[method]descriptor.read-via-stream\")",
+        );
         let wrapper = r#"
           (core module $Adapter
             (import "" "raw" (func $raw (param i32 i64 i32)))
@@ -418,7 +428,7 @@ mod tests {
     fn file_read_returns_canonical_stream_and_error_future() {
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("data"), b"abcdef").unwrap();
-        let source = input_component();
+        let source = input_component("0.3.0");
         assert_eq!(
             invoke_output(&source, fixture.file(true, false), 64, "run"),
             CanonicalValue::U32(0x6362)
@@ -433,20 +443,12 @@ mod tests {
         );
     }
 
-    fn stable_component(source: &str, version: &str) -> String {
-        source.replace("@0.3.0", &format!("@{version}"))
-            .replace(&format!("(type $e (enum {ERRORS})) (export \"error-code\" (type $error (eq $e)))"), &super::super::super::contract_031::error_declarations("filesystem", version))
-            .replace(&format!("(type $error (enum {ERRORS}))"), "(alias export $fs \"error-code\" (type $error))")
-            .replace("(memory (export \"mem\") 1)", "(memory (export \"mem\") 1) (func (export \"realloc\") (param i32 i32 i32 i32) (result i32) i32.const 2048)")
-            .replace("(canon future.read $future async (memory (core memory $memory \"mem\")))", "(canon future.read $future async (memory (core memory $memory \"mem\")) (realloc (core func $memory \"realloc\")))")
-    }
-
     #[test]
     fn wasi_031_file_streams_use_stable_variant_errors_and_explicit_descriptors() {
         for &version in &WASI_03_SUPPORTED_VERSIONS[1..] {
             let fixture = Fixture::new();
             std::fs::write(fixture.0.join("data"), b"abcdef").unwrap();
-            let input = stable_component(&input_component(), version);
+            let input = input_component(version);
             assert_eq!(
                 invoke_output(&input, fixture.file(true, false), 64, "run"),
                 CanonicalValue::U32(0x6362)
@@ -459,7 +461,7 @@ mod tests {
                 invoke_output(&input, fixture.file(false, false), 64, "run"),
                 CanonicalValue::U32(0x100_0000)
             );
-            let output = stable_component(&output_component(false), version);
+            let output = output_component(false, version);
             assert_eq!(
                 invoke_output(&output, fixture.file(true, false), 64, "denied"),
                 CanonicalValue::U32(1)
@@ -482,7 +484,7 @@ mod tests {
             std::fs::write(fixture.0.join("data"), b"prefix").unwrap();
             let descriptor = fixture.file(true, true);
             assert_eq!(
-                invoke_output(&output_component(append), descriptor, 64, "run"),
+                invoke_output(&output_component(append, "0.3.0"), descriptor, 64, "run"),
                 CanonicalValue::U32(0)
             );
             assert_eq!(
@@ -501,7 +503,7 @@ mod tests {
         let fixture = Fixture::new();
         assert_eq!(
             invoke_output(
-                &output_component(false),
+                &output_component(false, "0.3.0"),
                 fixture.file(true, false),
                 64,
                 "denied"
@@ -509,7 +511,7 @@ mod tests {
             CanonicalValue::U32(1)
         );
         assert_eq!(std::fs::read(fixture.0.join("data")).unwrap(), b"");
-        let source = output_component(false).replace(
+        let source = output_component(false, "0.3.0").replace(
             "(i32.const 7) (i32.const 7)) (i32.const 112)",
             "(i32.const 7) (i32.const 7)) (i32.const 1)",
         );
@@ -568,7 +570,13 @@ mod tests {
         assert_eq!(
             entries,
             vec![Some(CanonicalValue::Record(vec![
-                ("type".into(), CanonicalValue::Enum("regular-file".into())),
+                (
+                    "type".into(),
+                    CanonicalValue::Variant {
+                        case: "regular-file".into(),
+                        payload: None
+                    }
+                ),
                 ("name".into(), CanonicalValue::String("data".into()))
             ]))]
         );

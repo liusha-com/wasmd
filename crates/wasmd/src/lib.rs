@@ -60,10 +60,9 @@ pub use wasmd_runtime::{
     CoreContinuation, CoreLocation, EpochHandle, ExceptionReference, Extern, ExternReference,
     FunctionHandle as Func, GcKind, GcReference, GcStats, GcStepReport, GcStepStatus, GcWorkBudget,
     GlobalHandle as Global, Instance, InstanceAllocator, InstanceLease, InstancePool, InstancePre,
-    Linker, METERING_VERSION, MemoryHandle as Memory, PoolConfig, PoolError, PoolMetrics,
-    PoolReuseConfig, PoolStore, PreparedModule, RuntimeConfig, SnapshotCacheConfig,
-    SnapshotCacheMetrics, Store, TableHandle as Table, TagHandle as Tag, Trap, Value,
-    WasmBacktrace,
+    Linker, MemoryHandle as Memory, PoolConfig, PoolError, PoolMetrics, PoolReuseConfig, PoolStore,
+    PreparedModule, RuntimeConfig, SnapshotCacheConfig, SnapshotCacheMetrics, Store,
+    TableHandle as Table, TagHandle as Tag, Trap, Value, WasmBacktrace,
 };
 pub use wasmd_runtime::{
     GcObservation, ObservedArtifact, ObservedOperation, ObservedOutcome, ObservedPoolStatus,
@@ -106,7 +105,7 @@ pub struct Config {
 
 impl Config {
     /// Observes Engine compile/instantiate boundaries and supplies new Stores with
-    /// the same finite-budget handle for Core call/host/trap/fuel events. Default off.
+    /// the same finite-budget handle for Core call/host/trap events. Default off.
     /// Direct low-level module constructors are not compile/instantiate boundaries.
     #[must_use]
     pub fn with_observer(mut self, observer: Option<ObserverHandle>) -> Self {
@@ -304,18 +303,8 @@ impl Engine {
         self.execution_backend().metadata()
     }
 
-    /// Returns the deterministic execution-metering compatibility version.
-    #[must_use]
-    pub const fn metering_version(&self) -> u32 {
-        METERING_VERSION
-    }
-
     fn cache_compatibility(&self) -> cache::Compatibility {
-        cache::Compatibility::new(
-            self.config().wasm_features(),
-            self.backend_metadata(),
-            self.metering_version(),
-        )
+        cache::Compatibility::new(self.config().wasm_features(), self.backend_metadata())
     }
 
     /// Creates independent mutable execution state using this engine's policy.
@@ -458,7 +447,6 @@ impl Engine {
             prepared.module(),
             wasm,
             self.config().wasm_features().bits(),
-            self.metering_version(),
             trust,
         )
         .map_err(|error| Error::cache(error.to_string()))?;
@@ -471,7 +459,6 @@ impl Engine {
             required_features,
             backend: self.backend_metadata(),
             enabled_features: self.config().wasm_features(),
-            metering_version: self.metering_version(),
         })
     }
 
@@ -580,7 +567,6 @@ pub struct Component {
     core_modules: Vec<Module>,
     backend: BackendMetadata,
     enabled_features: WasmFeatures,
-    metering_version: u32,
 }
 
 impl Component {
@@ -666,7 +652,6 @@ impl Component {
             core_modules,
             backend: engine.backend_metadata(),
             enabled_features: engine.config().wasm_features(),
-            metering_version: engine.metering_version(),
         };
         component.enforce_aggregate_limits(engine.config().component_validation_config())?;
         Ok(component)
@@ -787,12 +772,12 @@ impl Component {
     /// Creates a portable, checksummed cache containing the validated component bytes.
     ///
     /// The component cache has an artifact-specific magic and is bound to the runtime,
-    /// Core feature profile, backend identity/version, target and metering version.
+    /// Core feature profile, backend identity/version and target.
     #[must_use]
     pub fn serialize(&self) -> Vec<u8> {
         cache::encode_component(
             &self.bytes,
-            cache::Compatibility::new(self.enabled_features, self.backend, self.metering_version),
+            cache::Compatibility::new(self.enabled_features, self.backend),
         )
     }
 }
@@ -806,7 +791,6 @@ pub struct Module {
     backend: BackendMetadata,
     enabled_features: WasmFeatures,
     required_features: WasmFeatures,
-    metering_version: u32,
     coverage: BackendCoverage,
 }
 
@@ -874,7 +858,6 @@ impl Module {
             self.core(),
             self.bytes(),
             self.enabled_features.bits(),
-            self.metering_version,
             key,
         )
         .map_err(|error| Error::cache(error.to_string()))
@@ -905,7 +888,6 @@ impl Module {
             backend: engine.backend_metadata(),
             enabled_features: engine.config().wasm_features(),
             required_features,
-            metering_version: engine.metering_version(),
             coverage,
         })
     }
@@ -952,12 +934,6 @@ impl Module {
         self.required_features
     }
 
-    /// Returns the execution-metering compatibility version for this module.
-    #[must_use]
-    pub const fn metering_version(&self) -> u32 {
-        self.metering_version
-    }
-
     /// Returns exact per-function native-code and interpreter-fallback coverage.
     #[must_use]
     pub const fn backend_coverage(&self) -> BackendCoverage {
@@ -967,13 +943,13 @@ impl Module {
     /// Creates a portable, checksummed cache containing validated Wasm bytes.
     ///
     /// The cache is bound to the runtime version, exact feature profile, backend
-    /// identity/version, and metering version. It is an optimization artifact,
+    /// identity/version and target. It is an optimization artifact,
     /// not a distributable replacement for the original Wasm module.
     #[must_use]
     pub fn serialize(&self) -> Vec<u8> {
         cache::encode(
             &self.bytes,
-            cache::Compatibility::new(self.enabled_features, self.backend, self.metering_version),
+            cache::Compatibility::new(self.enabled_features, self.backend),
         )
     }
 }
@@ -1067,8 +1043,8 @@ fn compile_native_instructions() -> Result<wasmd_runtime::NativeInstructions> {
 
 #[cfg(feature = "cranelift")]
 fn native_adapter(function: wasmd_cranelift::WasmJitFunction) -> wasmd_runtime::NativeFunction {
-    if function.function.is_metered() {
-        wasmd_runtime::NativeFunction::new_metered(move |store, arguments| {
+    if function.function.is_checkpointed() {
+        wasmd_runtime::NativeFunction::new_checkpointed(move |store, arguments| {
             native_call(&function, arguments, Some(store))
         })
     } else {
@@ -1095,7 +1071,7 @@ fn native_call(
         let mut trap = None;
         let value = function
             .function
-            .call_metered(&native_arguments, &mut || match store.native_checkpoint() {
+            .call_checkpointed(&native_arguments, &mut || match store.native_checkpoint() {
                 Ok(()) => true,
                 Err(error) => {
                     trap = Some(error);
@@ -1126,8 +1102,8 @@ fn native_call(
 #[cfg(test)]
 mod tests {
     use super::{
-        Config, Engine, ErrorKind, ExecutionBackend, Linker, METERING_VERSION, Module, Trap, Value,
-        WasmFeature, WasmFeatures,
+        Config, Engine, ErrorKind, ExecutionBackend, Linker, Module, Trap, Value, WasmFeature,
+        WasmFeatures,
     };
 
     fn assert_send_sync<T: Send + Sync>() {}
@@ -1171,7 +1147,6 @@ mod tests {
         assert_eq!(module.backend_metadata(), metadata);
         assert_eq!(module.backend_coverage().native_functions(), 0);
         assert_eq!(module.wasm_features(), WasmFeatures::CORE_3);
-        assert_eq!(module.metering_version(), METERING_VERSION);
         let restored = engine.deserialize(&module.serialize()).unwrap();
         assert_eq!(restored.backend_metadata(), metadata);
     }
@@ -1217,7 +1192,7 @@ mod tests {
 
     #[cfg(feature = "cranelift")]
     #[test]
-    fn cranelift_preserves_fuel_and_cooperative_execution_contracts() {
+    fn cranelift_preserves_cooperative_execution_contracts() {
         use std::num::NonZeroU64;
 
         let engine =
@@ -1227,28 +1202,6 @@ mod tests {
                 "(module (func (export \"add\") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))",
             )
             .unwrap();
-
-        let mut exhausted = engine.new_store();
-        exhausted.set_fuel(3);
-        let exhausted_instance = engine
-            .instantiate(&module, &Linker::new(), &mut exhausted)
-            .unwrap();
-        assert_eq!(
-            exhausted_instance.invoke(&mut exhausted, "add", &[Value::I32(20), Value::I32(22)]),
-            Err(Trap::OutOfFuel)
-        );
-        assert_eq!(exhausted.fuel(), Some(0));
-
-        let mut exact = engine.new_store();
-        exact.set_fuel(4);
-        let exact_instance = engine
-            .instantiate(&module, &Linker::new(), &mut exact)
-            .unwrap();
-        assert_eq!(
-            exact_instance.invoke(&mut exact, "add", &[Value::I32(20), Value::I32(22)]),
-            Ok(vec![Value::I32(42)])
-        );
-        assert_eq!(exact.fuel(), Some(0));
 
         let mut cooperative = engine.new_store();
         cooperative.set_cooperative_yield_interval(NonZeroU64::new(1));
@@ -1260,6 +1213,43 @@ mod tests {
             Ok(vec![Value::I32(42)])
         );
         assert!(cooperative.cooperative_yield_count() >= 4);
+    }
+
+    #[test]
+    fn cancellation_inside_a_native_checkpoint_reports_the_function_only() {
+        let engine = Engine::new(
+            &Config::new()
+                .with_execution_locations(Some(super::ExecutionLocationConfig::default())),
+        );
+        let mut module = engine
+            .compile_text(r#"(module (func (export "run") nop))"#)
+            .unwrap();
+        // Interrupt after the entry check, while the native frame is active.
+        let native = wasmd_runtime::NativeFunction::new_checkpointed(|store, _| {
+            store.cancellation_handle().cancel();
+            store.native_checkpoint()?;
+            Ok(Vec::new())
+        });
+        module.prepared = module
+            .prepared
+            .with_native_functions(vec![Some(native)])
+            .unwrap();
+        let mut store = engine.new_store();
+        store.set_backtrace_config(Some(super::BacktraceConfig::default()));
+        let instance = engine
+            .instantiate(&module, &Linker::new(), &mut store)
+            .unwrap();
+        assert_eq!(
+            instance.invoke(&mut store, "run", &[]),
+            Err(Trap::Cancelled)
+        );
+        let trace = store.last_backtrace().unwrap();
+        assert_eq!(trace.frames().len(), 1);
+        let frame = &trace.frames()[0];
+        assert_eq!(frame.kind(), super::BacktraceFrameKind::Native);
+        let location = frame.location().unwrap();
+        assert!(module.contains_location(location));
+        assert!(module.instruction_offset(location).is_none());
     }
 
     #[cfg(feature = "cranelift")]
@@ -1460,7 +1450,7 @@ mod tests {
     fn cancellation_is_shared_and_resettable() {
         let engine = Engine::default();
         let module = engine
-            .compile_text("(module (func (export \"work\") (loop br 0)))")
+            .compile_text("(module (func (export \"work\")))")
             .unwrap();
         let mut store = engine.new_store();
         let cancellation = store.cancellation_handle();
@@ -1473,18 +1463,14 @@ mod tests {
             Err(Trap::Cancelled)
         );
         store.reset_cancellation();
-        store.set_fuel(1);
-        assert_eq!(
-            instance.invoke(&mut store, "work", &[]),
-            Err(Trap::OutOfFuel)
-        );
+        assert_eq!(instance.invoke(&mut store, "work", &[]), Ok(vec![]));
     }
 
     #[test]
     fn engine_epoch_interrupts_at_store_deadline() {
         let engine = Engine::default();
         let module = engine
-            .compile_text("(module (func (export \"work\") (loop br 0)))")
+            .compile_text("(module (func (export \"work\")))")
             .unwrap();
         let mut store = engine.new_store();
         store.set_epoch_deadline(1);
@@ -1497,10 +1483,6 @@ mod tests {
             Err(Trap::EpochDeadlineReached)
         );
         store.clear_epoch_deadline();
-        store.set_fuel(1);
-        assert_eq!(
-            instance.invoke(&mut store, "work", &[]),
-            Err(Trap::OutOfFuel)
-        );
+        assert_eq!(instance.invoke(&mut store, "work", &[]), Ok(vec![]));
     }
 }

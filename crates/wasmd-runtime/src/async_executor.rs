@@ -614,7 +614,7 @@ mod tests {
         });
         let call = executor.execute(Store::default(), |store| {
             for _ in 0..17 {
-                store.consume_fuel()?;
+                store.checkpoint()?;
             }
             Ok(42)
         });
@@ -628,7 +628,7 @@ mod tests {
         let call =
             AsyncExecutor::default().execute(Store::default(), |store| -> Result<(), Trap> {
                 loop {
-                    store.consume_fuel()?;
+                    store.checkpoint()?;
                 }
             });
         call.cancel();
@@ -643,7 +643,7 @@ mod tests {
         let call =
             AsyncExecutor::default().execute(Store::default(), move |store| -> Result<(), Trap> {
                 let result = loop {
-                    if let Err(trap) = store.consume_fuel() {
+                    if let Err(trap) = store.checkpoint() {
                         break Err(trap);
                     }
                 };
@@ -752,13 +752,13 @@ mod tests {
     fn metrics_record_traps_cancellation_and_panics() {
         let executor = AsyncExecutor::with_queue_capacity(AsyncConfig::default(), 8);
         let trapped = executor
-            .execute(Store::default(), |_| Err::<(), _>(Trap::OutOfFuel))
+            .execute(Store::default(), |_| Err::<(), _>(Trap::Unreachable))
             .wait();
-        assert_eq!(trapped.result(), &Err(Trap::OutOfFuel));
+        assert_eq!(trapped.result(), &Err(Trap::Unreachable));
 
         let cancelled = executor.execute(Store::default(), |store| -> Result<(), Trap> {
             loop {
-                store.consume_fuel()?;
+                store.checkpoint()?;
             }
         });
         cancelled.cancel();

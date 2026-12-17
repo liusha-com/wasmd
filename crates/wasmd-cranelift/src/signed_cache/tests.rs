@@ -1,32 +1,29 @@
 use super::*;
 
 #[test]
-fn loaded_native_checkpoints_observe_store_interrupts_without_extra_fuel() {
+fn loaded_native_checkpoints_observe_store_interrupts() {
     let module = module();
     let (key, _) = CacheSigningKey::generate().unwrap();
     let trust = crate::call::test_trust(key.public_key());
-    let cache = compile_signed_module(&module, b"source", 42, 1, &key).unwrap();
-    let function = load_signed_module(&cache, &module, b"source", 42, 1, &trust)
+    let cache = compile_signed_module(&module, b"source", 42, &key).unwrap();
+    let function = load_signed_module(&cache, &module, b"source", 42, &trust)
         .unwrap()
         .into_functions()
         .remove(0)
         .unwrap()
         .function;
-    for mode in 0..3 {
+    for interrupt in [wasmd::Trap::Cancelled, wasmd::Trap::EpochDeadlineReached] {
         let mut store = wasmd::Store::default();
-        store.set_fuel(if mode == 2 { 1 } else { 100 });
         let mut seen = None;
         let mut calls = 0;
         let result = function
-            .call_metered(&[1, 2], &mut || {
+            .call_checkpointed(&[1, 2], &mut || {
                 calls += 1;
                 if calls == 2 {
-                    match mode {
-                        0 => store.cancellation_handle().cancel(),
-                        1 => {
-                            store.set_epoch_deadline(0);
-                        }
-                        _ => {}
+                    if interrupt == wasmd::Trap::Cancelled {
+                        store.cancellation_handle().cancel();
+                    } else {
+                        store.set_epoch_deadline(0);
                     }
                 }
                 match store.native_checkpoint() {
@@ -40,15 +37,7 @@ fn loaded_native_checkpoints_observe_store_interrupts_without_extra_fuel() {
             .unwrap();
         assert_eq!(result, None);
         assert_eq!(calls, 2);
-        assert_eq!(
-            seen,
-            Some(match mode {
-                0 => wasmd::Trap::Cancelled,
-                1 => wasmd::Trap::EpochDeadlineReached,
-                _ => wasmd::Trap::OutOfFuel,
-            })
-        );
-        assert_eq!(store.fuel(), Some(if mode == 2 { 0 } else { 99 }));
+        assert_eq!(seen, Some(interrupt));
     }
     let workers: Vec<_> = (0..4)
         .map(|value| {
@@ -57,7 +46,7 @@ fn loaded_native_checkpoints_observe_store_interrupts_without_extra_fuel() {
                 let mut calls = 0;
                 assert_eq!(
                     function
-                        .call_metered(&[value, 10], &mut || {
+                        .call_checkpointed(&[value, 10], &mut || {
                             calls += 1;
                             true
                         })
@@ -78,7 +67,7 @@ fn authenticated_but_malformed_or_oversized_artifacts_are_bounded() {
     let module = module();
     let (key, _) = CacheSigningKey::generate().unwrap();
     let trust = crate::call::test_trust(key.public_key());
-    let cache = compile_signed_module(&module, b"source", 42, 1, &key).unwrap();
+    let cache = compile_signed_module(&module, b"source", 42, &key).unwrap();
     let mut artifact: Artifact = serde_json::from_slice(&cache[8..cache.len() - 64]).unwrap();
     artifact.functions[0].as_mut().unwrap().bytes = vec![0; MAX_CODE + 1];
     assert!(
@@ -87,7 +76,6 @@ fn authenticated_but_malformed_or_oversized_artifacts_are_bounded() {
             &module,
             b"source",
             42,
-            1,
             &trust
         )
         .unwrap_err()
@@ -103,7 +91,7 @@ fn authenticated_but_malformed_or_oversized_artifacts_are_bounded() {
         bytes.extend_from_slice(payload);
         let sig = key.0.sign(&bytes);
         bytes.extend_from_slice(sig.as_ref());
-        assert!(load_signed_module(&bytes, &module, b"source", 42, 1, &trust).is_err());
+        assert!(load_signed_module(&bytes, &module, b"source", 42, &trust).is_err());
     }
 }
 
@@ -122,15 +110,18 @@ fn signed_cache_loads_actual_code_without_codegen_and_checkpoints_each_instructi
     let module = module();
     let (key, _) = CacheSigningKey::generate().unwrap();
     let trust = crate::call::test_trust(key.public_key());
-    let cache = compile_signed_module(&module, b"source", 42, 1, &key).unwrap();
-    let before = metered::COMPILATIONS.with(std::cell::Cell::get);
-    let loaded = load_signed_module(&cache, &module, b"source", 42, 1, &trust).unwrap();
-    assert_eq!(metered::COMPILATIONS.with(std::cell::Cell::get), before);
+    let cache = compile_signed_module(&module, b"source", 42, &key).unwrap();
+    let before = checkpointed::COMPILATIONS.with(std::cell::Cell::get);
+    let loaded = load_signed_module(&cache, &module, b"source", 42, &trust).unwrap();
+    assert_eq!(
+        checkpointed::COMPILATIONS.with(std::cell::Cell::get),
+        before
+    );
     let function = loaded.into_functions().remove(0).unwrap().function;
     let mut calls = 0;
     assert_eq!(
         function
-            .call_metered(&[19, 23], &mut || {
+            .call_checkpointed(&[19, 23], &mut || {
                 calls += 1;
                 true
             })
@@ -142,7 +133,7 @@ fn signed_cache_loads_actual_code_without_codegen_and_checkpoints_each_instructi
         let mut calls = 0;
         assert_eq!(
             function
-                .call_metered(&[19, 23], &mut || {
+                .call_checkpointed(&[19, 23], &mut || {
                     calls += 1;
                     calls < stop
                 })
@@ -153,7 +144,7 @@ fn signed_cache_loads_actual_code_without_codegen_and_checkpoints_each_instructi
     }
     assert!(
         function
-            .call_metered(&[19, 23], &mut || panic!("checkpoint failure"))
+            .call_checkpointed(&[19, 23], &mut || panic!("checkpoint failure"))
             .unwrap_err()
             .to_string()
             .contains("panicked")
@@ -166,23 +157,22 @@ fn signature_source_policy_cpu_and_code_tampering_are_rejected() {
     let module = module();
     let (key, _) = CacheSigningKey::generate().unwrap();
     let trust = crate::call::test_trust(key.public_key());
-    let cache = compile_signed_module(&module, b"source", 42, 1, &key).unwrap();
+    let cache = compile_signed_module(&module, b"source", 42, &key).unwrap();
     let (other, _) = CacheSigningKey::generate().unwrap();
     let wrong_key = crate::call::test_trust(other.public_key());
-    assert!(load_signed_module(&cache, &module, b"source", 42, 1, &wrong_key).is_err());
-    assert!(load_signed_module(&cache, &module, b"other", 42, 1, &trust).is_err());
-    assert!(load_signed_module(&cache, &module, b"source", 43, 1, &trust).is_err());
-    assert!(load_signed_module(&cache, &module, b"source", 42, 2, &trust).is_err());
+    assert!(load_signed_module(&cache, &module, b"source", 42, &wrong_key).is_err());
+    assert!(load_signed_module(&cache, &module, b"other", 42, &trust).is_err());
+    assert!(load_signed_module(&cache, &module, b"source", 43, &trust).is_err());
     for position in [0, 8, cache.len() / 2, cache.len() - 1] {
         let mut bad = cache.clone();
         bad[position] ^= 1;
-        assert!(load_signed_module(&bad, &module, b"source", 42, 1, &trust).is_err());
+        assert!(load_signed_module(&bad, &module, b"source", 42, &trust).is_err());
     }
     for end in [0, 8, 63, 71, cache.len() - 1] {
-        assert!(load_signed_module(&cache[..end], &module, b"source", 42, 1, &trust).is_err());
+        assert!(load_signed_module(&cache[..end], &module, b"source", 42, &trust).is_err());
     }
     // Resign incompatible metadata with our test key: verification alone must not suffice.
-    for change in 0..10 {
+    for change in 0..11 {
         let mut artifact: Artifact = serde_json::from_slice(&cache[8..cache.len() - 64]).unwrap();
         match change {
             0 => artifact.target.triple.push_str("-wrong"),
@@ -194,6 +184,7 @@ fn signature_source_policy_cpu_and_code_tampering_are_rejected() {
             6 => artifact.functions[0].as_mut().unwrap().parameters = 3,
             7 => artifact.functions[0].as_mut().unwrap().width = 32,
             8 => artifact.functions[0] = None,
+            9 => artifact.format = 1,
             _ => artifact.functions[0].as_mut().unwrap().ir_digest.clear(),
         }
         assert!(
@@ -202,7 +193,6 @@ fn signature_source_policy_cpu_and_code_tampering_are_rejected() {
                 &module,
                 b"source",
                 42,
-                1,
                 &trust
             )
             .is_err()

@@ -38,11 +38,11 @@ reuse are not claimed by M20.1.
 names, checks function/table/memory/global/tag compatibility, computes canonical function type
 identities and supertype metadata, and retains compiled portable/native code. Plan clones share
 the immutable plan through `Arc`. It does not need a Store, allocate guest memories/tables/globals,
-evaluate constant expressions or segments, call host callbacks, execute start, or charge guest fuel.
+evaluate constant expressions or segments, invoke host callbacks or execute the start function.
 
 `InstancePre::instantiate(&mut store)` allocates new module-defined memory, tables, globals, tags,
 function handles and passive-segment state. It evaluates initializers and active segments in order
-and runs start exactly once for that attempt, using that Store's resource policy, fuel and interrupt
+and runs start exactly once for that attempt, using that Store's resource policy and interrupt
 state. Start failures preserve the existing failed-instance retention and observable imported-state
 effects; a failure does not poison the plan or create a rollback guarantee. Each later attempt
 performs initialization again. Ordinary `Engine::instantiate` now builds a one-use plan and calls
@@ -79,7 +79,6 @@ let module = engine.compile_text(
 let plan = engine.preinstantiate(&module, &Linker::new())?;
 for _ in 0..3 {
     let mut store = engine.new_store();
-    store.set_fuel(2);
     let instance = plan.instantiate(&mut store)?;
     assert_eq!(instance.invoke(&mut store, "answer", &[])?, vec![Value::I32(42)]);
 }
@@ -93,8 +92,8 @@ High-level prelink errors use `wasmd::ErrorKind::Instantiation`; the plan's runt
 
 Seven feature-enabled integration tests cover frozen bindings, no early start, repeated start,
 defined memory/global/table and passive-data isolation, early import diagnostics, provider lifetime,
-fuel/start failure effects, retry with a different resource policy, eight concurrent instances,
-and native-code lifetime/fuel accounting after the compiler Engine and module are dropped.
+start failure effects, retry with a different resource policy, eight concurrent instances,
+and native-code lifetime after the compiler Engine and module are dropped.
 The six non-native tests also run without the Cranelift feature.
 
 ```powershell
@@ -210,7 +209,7 @@ decision; clones cannot oversubscribe the pool through concurrent admission.
 - `Instantiation(error)`: admitted allocation/initialization/start failure, preserving the original
   runtime error. Host panic containment still produces the ordinary runtime host trap.
 
-Admission rejection runs no guest code and charges no guest fuel. Early allocation errors release
+Admission rejection runs no guest code. Early allocation errors release
 reservations once partial resources unwind. Failed start/segment initialization retains the failed
 instance under the existing Store semantics and **continues to occupy capacity**. Dropping all
 retaining Stores and escaped resources eventually refunds it; a Store clone may retain it too.
@@ -247,7 +246,7 @@ assert_eq!(pool.metrics().in_use, 0);
 ### M20.2 acceptance
 
 The `instance_pool` target covers count/aggregate-byte rejection, zero-byte modules and invalid
-configuration, no-start/no-fuel admission failure, each defined export kind, cloned instances,
+configuration, admission failure before start, each defined export kind, cloned instances,
 declared/Store growth limits, escaped table growth, partial allocation failures, failed Store clones,
 suspended continuation cancellation, host panic with memory escaped during start, imported-resource
 sharing, native-code lifetime, 12 racing admissions limited to 3 winners, and host reentrant admission.
@@ -315,7 +314,7 @@ cache. Cache entries contain no plan, instance, Store identity or host capabilit
 ### Pooled Store boundary
 
 `Engine::new_pool_store(&pool)` returns a `PoolStore` that dereferences to `Store`, so existing APIs
-accept `&mut store`. Every checkout creates a new identity, fuel state, cancellation object, epoch
+accept `&mut store`. Every checkout creates a new identity, cancellation object, epoch
 deadline, cooperative-yield counters and async mode while retaining the Engine's shared epoch.
 The empty `Vec<Weak<GcObject>>` tracking allocation and scrubbed struct/array payload vectors are
 reusable. Guest GC object identities and headers are **not** reset or reused: externally rooted
@@ -392,7 +391,7 @@ no server policy/default changes, remote platform run or GitHub submission were 
 
 `InstancePre::snapshot(&store, SnapshotConfig { max_bytes })` captures initialized Core state in a
 private temporary Store with the caller's allocation policy. Eligibility and a checked conservative
-payload budget are evaluated before allocation. Capture preserves the caller's fuel, GC tracking
+payload budget are evaluated before allocation. Capture preserves the caller's GC tracking
 and failed-instance list. An initializer bounds error destroys the private temporary instance.
 
 Eligible modules have no imports, no start, and no shared/custom-page memory. Initializers may
@@ -446,7 +445,7 @@ let second = image.restore(&mut engine.new_store())?;
 Acceptance covers direct backing identity and detachment, malformed private image shape, exact
 payload limits, interruption, invalid initialization, Store policy, host/start/GC-initializer
 rejection, memory fill/copy/growth, globals, function tables, passive segment drop, escaped handles,
-160 concurrent restores, GC roots and native-code lifetime with exact fuel. Reproduce with:
+160 concurrent restores, GC roots and native-code lifetime. Reproduce with:
 
 ```powershell
 cargo test -p wasmd-runtime snapshot --locked -j 1
@@ -488,7 +487,7 @@ including nested Component Core modules. `InstanceAllocator::bind` optionally cr
 ordinary `InstancePool` sharing the same accounting. Explicit pool instantiation and explicit
 snapshot restore retain their existing policies; these APIs do not silently change behavior.
 
-In these three policies every request rebinds its own WASI imports and creates its own context, Store identity, fuel,
+In these three policies every request rebinds its own WASI imports and creates its own context, Store identity,
 cancellation handle, files/streams/HTTP resources and live guest state. Only prepared code,
 scrubbed buffers and eligible initialized images are retained. A negative snapshot entry stores
 prepared **code**, never an import-bound plan or request context. Keys compare compiled/module/
@@ -514,19 +513,19 @@ readiness. The async entry point below also supports persistence. CLI commands, 
 legacy `/exchange` protocol and WASI HTTP components keep their own lifetimes.
 
 Each worker serializes requests and owns a separate Store, instance,
-WASI context, memory and open descriptors. The [Rust binding](../bindings/rust/wasmd-http/)
+WASI context, memory and open descriptors. The [Rust binding](../crates/wasmd-http/)
 holds a Tokio current-thread runtime and application state there. Tokio
 tasks progress during calls and pause between requests. The
 [MongoDB service](../examples/mongodb-http/) reuses one client per worker.
 Requests have no worker affinity. A process restart loses all in-memory state.
 
-The host provides a fresh [request and response exchange](../bindings/rust/wasmd-http/#abi),
-fuel allowance and cooperative deadline on each call. The guest must send
+The host provides a fresh [request and response exchange](../crates/wasmd-http/#abi)
+and an optional execution deadline on each call. The guest must send
 one valid response and return normally. A guest-selected HTTP error status
 is a valid response. A trap, timeout, missing or duplicate response, invalid
 metadata or oversized output discards the instance and any staged response.
 The next request on that worker starts a new instance. Rejections before
-handler entry, including a full queue or an oversized request, preserve it.
+handler entry, such as an oversized request, preserve it.
 External writes made by the guest may already have committed.
 
 Persistent guest memory, cached values, file offsets and connection pools
@@ -539,21 +538,17 @@ separate guest state.
 A module exporting `wasmd_http_poll(i32, i32) -> i32` selects the async
 HTTP/1 server when published with `-p` or Compose. This export takes
 precedence over `wasmd_http_handle` and `_start`. It requires persistent
-state. Omit the lifecycle option or set it to `persistent`. The default
-is one interpreter worker, so a burst of requests can share one runtime,
-cache and MongoDB client. Setting `--workers N` creates N separate workers
-with independent instances and application state.
+state. Omit the lifecycle option or set it to `persistent`. One interpreter
+worker interleaves requests in one instance, so a burst of requests can
+share one runtime, cache and MongoDB client.
 
-Hyper reads and writes HTTP on a separate Tokio event loop. A worker
-admits up to 64 active requests from the common FIFO. A slow upload does
-not occupy a Wasm execution slot. The server allows up to 64 simultaneous
-body readers, reduced to the queue capacity when that value is smaller.
-It applies a 30-second header read timeout and a 30-second idle timeout
-between body frames. Configure `--queue-capacity` and `--max-body-bytes`
-to bound pending work and individual buffers.
+Hyper reads and writes HTTP on a separate Tokio event loop. It applies a
+30-second header read timeout and a 30-second idle timeout between body
+frames. Use `--max-body-bytes` to bound each request body. The scheduler
+has no fixed limit on concurrent uploads or suspended requests.
 
-Each worker runs one Wasm call at a time. A request retains its own host
-input, fuel balance and deadline across calls. The host assigns a request
+The worker runs one Wasm call at a time. A request retains its own host
+input and optional deadline across calls. The host assigns a request
 ID and calls the guest with that ID and an operation from this table.
 
 | Operation | Meaning | Valid return |
@@ -569,15 +564,15 @@ Nonblocking WASI stream reads and writes register the current task on
 `WouldBlock` when the descriptor grants polling rights. Guests can also use
 `wasmd_http_v2.wait_io(fd, write) -> i32` with 0 for read and 1 for write.
 A zero result accepts the registration. Retry the operation after waking.
-Keep one waiter per direction per socket. The [Rust SDK](../bindings/rust/wasmd-http/)
+Keep one waiter per direction per socket. The [Rust SDK](../crates/wasmd-http/)
 also schedules fallback turns at 1–16 ms intervals to drive Tokio timers
 and background tasks while a request is pending.
 
-The execution deadline starts at the first turn and covers initialization,
+With `--timeout-ms`, the deadline starts at the first turn and covers initialization,
 suspension and execution. A deadline or dropped HTTP response receiver while
-suspended asks the guest to drop only that future. Cleanup uses the remaining
-fuel and at most 250 ms, capped by the configured request timeout. A trap,
-invalid poll result, exhausted fuel or interruption during an active turn
+suspended asks the guest to drop only that future. Cleanup can take at most
+250 ms or the configured timeout, whichever is shorter. A trap,
+invalid poll result or interruption during an active turn
 invalidates the entire instance. Suspended peers fail without replay and
 the next request starts a new instance. External writes may already have
 committed. A CPU loop or blocking import, including synchronous connects,
@@ -593,8 +588,9 @@ context even when metrics are disabled. IDs are local to a worker.
 | Option | Default | Contract |
 |---|---:|---|
 | `--lifecycle fresh\|pool\|snapshot\|persistent` | fresh, persistent for async | Persistent mode requires a Core HTTP reactor |
-| `--workers N` | on demand, 1 for async | 1–256 interpreter workers |
-| `--queue-capacity N` | unlimited | 1–65,536 pending application requests; excess returns 503 `WASMD_SERVE_BUSY` |
+| `--cpus` | unlimited | CPU time for the service process, in cores |
+| `--memory` | unlimited | Memory for the service process, in bytes or units such as `512m` |
+| `--timeout-ms` | none | Optional execution timeout per request in positive milliseconds |
 | `--pool-max-instances N` | 128 | Outstanding **Core** reservations across all requests/nested Components |
 | `--pool-max-bytes N` | 1 GiB | Aggregate defined memory/table **growth ceilings**, not initial size |
 | `--pool-idle-memory-bytes N` | 64 MiB | Separate scrubbed memory allocation capacity |
@@ -602,7 +598,8 @@ context even when metrics are disabled. IDs are local to a worker.
 | `--snapshot-max-entries N` | 128 | 1–65,536 retained module identities, including unsupported ones |
 | `--lifecycle-metrics on\|off` | off | JSON counters/timing on stderr after handled requests |
 
-Byte budgets accept zero. Counts must be positive. Pool budget options with fresh or persistent mode, and
+Pool and snapshot byte budgets accept zero. Process quotas and counts must be positive.
+Pool budget options with fresh or persistent mode, and
 snapshot budget options outside snapshot mode, are rejected instead of silently ignored. CLI
 reuse enables memory caching only; the embedding `PoolReuseConfig` still exposes independent
 table, operand, GC tracking and GC payload budgets.
@@ -610,7 +607,7 @@ table, operand, GC tracking and GC payload budgets.
 Admission failure returns HTTP 503 `WASMD_SERVE_CAPACITY`. A Store-local sticky rejection flag
 classifies Core errors even when wrapped by the Component linker, without racing shared counters.
 Initialization and handler traps preserve existing error codes. One shared watchdog
-tracks running calls, including instantiation and start. Before reusing a Store, the
+tracks calls with deadlines, including instantiation and start. Before reusing a Store, the
 worker disarms its deadline and waits for any racing cancellation to complete.
 The guest deadline excludes HTTP I/O and queue wait. A blocking native host
 callback must return before the guest can observe cancellation.
@@ -627,15 +624,15 @@ end-to-end latency. Queue-level rejections do not enter the guest lifecycle log.
 ```powershell
 .\target\release\wasmd.exe run .\private\service.wasm `
   -p 127.0.0.1:8080:8080 -v service-data:/data `
-  --fuel 2000000000 --timeout-ms 180000 `
-  --lifecycle snapshot --workers 4 --queue-capacity 32 `
+  --timeout-ms 180000 `
+  --lifecycle snapshot --cpus 2 --memory 2g `
   --pool-max-instances 128 --pool-max-bytes 2147483648 `
   --pool-idle-memory-bytes 67108864 --snapshot-max-bytes 67108864 `
   --lifecycle-metrics on
 ```
 
 Use `--inherit-env SERVICE_TOKEN` when the service needs that host variable.
-Use one worker for persistent storage unless the application supports concurrent writers.
+Coordinate concurrent writes to persistent storage across instances.
 An imported Rust/WASI module may entirely fall back even in snapshot mode; counters report reality.
 
 ### Budget and transport boundaries
@@ -645,13 +642,11 @@ They exclude compiled code/metadata, imported host resources, filesystem data, I
 allocator overhead and transport threads. Images consume capture scratch space and shared backing;
 logical reservations are not RSS. They are not a security claim of a total process memory cap.
 
-Services without `wasmd_http_poll` use the existing `tiny_http` transport,
-which has its own pre-parsed request queue and connection threads.
-`--workers`/`--queue-capacity` bound the application stage, not TCP ingress. Production ingress
-still needs connection/header/read/write limits at a front proxy. M20.5 vendors locked tiny_http
-0.12.0 with a minimal worker-admission fix: queued connections now reserve reported waiters,
-preventing bursty keep-alive connections from stranding later requests. Source, licenses, exact
-patch rationale and deterministic regression are in `vendor/tiny_http/WASMD_PATCH.md`.
+All service entry points share the Hyper HTTP/1 server on Tokio. Both public and private
+listeners use the same scheduler. Hyper reads and checks each body before dispatch,
+including when the client requests `100 Continue`. Slow uploads do not reserve a guest
+thread. Buffered requests count toward the [service memory limit](compose.md#service-limits).
+Use a front proxy for additional ingress limits.
 
 ### Reproducible local acceptance
 
@@ -661,8 +656,7 @@ cargo test --locked -j 1 -p wasmd --no-default-features --test lifecycle
 cargo test --locked -j 1 -p wasmd-cli --test serve_lifecycle
 cargo test --locked -j 1 --workspace --all-features
 cargo clippy --locked -j 1 --workspace --all-features --all-targets -- -D warnings
-rustc --edition 2018 --test vendor/tiny_http/src/util/task_pool.rs -o target/m20-5-task-pool-tests
-.\target/m20-5-task-pool-tests
+bash scripts/check-http-transport.sh
 cargo run --release --locked -j 1 -p wasmd-bench --bin wasmd-lifecycle-bench -- target/m20-5-lifecycle.json 200
 bash scripts/benchmark-serve.sh --module ./api.wasm --build-label release
 ```
@@ -677,13 +671,9 @@ claims OS RSS, open-loop saturation or a universal speedup; timings depend on ha
 
 The native CI matrix adds shared lifecycle, real HTTP, transport scheduling and release benchmark
 gates on Linux/Windows/macOS and x86_64/ARM64. **No remote CI, commit or push is performed here.**
-Cross-platform release acceptance remains open. The CLI now explicitly depends on the maintained
-`wasmd-tiny-http = 0.12.0-wasmd.1` package (local alias `tiny_http`), rather than a root Cargo
-`[patch]`. Exact package identity survives Cargo packaging, preventing silent fallback to the
-unpatched upstream crate. `scripts/check-http-transport.sh` validates identity, package inventory,
-license inclusion and the scheduling regression. The fork must be published by an authorized
-maintainer before a crates.io CLI release; no name reservation, publication or downstream install
-is claimed. Source and binary-archive builds do not require that publication.
+Cross-platform release acceptance remains open. `scripts/check-http-transport.sh` verifies
+the locked dependency graph and exercises two bursts over sixteen live keep-alive connections
+with automatic scheduling. The CLI uses the same Hyper dependencies as the daemon.
 
 ### M20.5 local results (2026-09-05)
 
@@ -795,27 +785,9 @@ snapshot/fallback counters are in the HTTP report. Registry source and productio
 The retained HTTP report was regenerated after the release test build; its executable SHA-256
 is `A2F155D75EC69D579E437E4B1725E029A1405AB5C1D24476588ED123CD8DE18E`.
 
-Transport distribution is no longer an unresolved design decision: the CLI explicitly pins
-the maintained `wasmd-tiny-http = 0.12.0-wasmd.1` dependency. Its local Cargo archive includes
-the normalized package identity, repair source and original licenses. Release archives now
-include the fork notice/licenses, and release/native workflows run the contract checker.
-The final [transport contract report](benchmarks/m20-5-windows-x86_64-http-transport.json)
-retains the source hash, normalized package inventory and passing deterministic regression.
-The actual 26-file `.crate` archive also passes Cargo's independent unpack-and-build verification:
-
-```powershell
-cargo package --manifest-path vendor/tiny_http/Cargo.toml --allow-dirty --offline `
-  --target-dir target/m20-5-packaging -j 1
-```
-
-Evidence: `target/m20-5-package-verify.log`; archive
-`target/m20-5-packaging/package/wasmd-tiny-http-0.12.0-wasmd.1.crate`, SHA-256
-`5682F85B02BE8E95D574A2CD752682DB2972A1C56A8B92F331512AB5F662B124`.
-This checks the fork's default-feature library as an extracted standalone package, not a
-crates.io install of the entire CLI or the upstream optional TLS feature combinations.
-
-Actual crates.io publication, ownership checks and downstream installation remain authorized
-maintainer operations; nothing was published. See `vendor/tiny_http/WASMD_PATCH.md` for ordering.
+The [M20.5 transport report](benchmarks/m20-5-windows-x86_64-http-transport.json)
+records the historical package inventory and regression test for the former vendored transport.
+Current release archives use Hyper and include the target-specific dependency inventory.
 
 Remote Linux/Windows/macOS and x86_64/ARM64 evidence is still pending. This local follow-up
 does not close the remote CI gate or the M20 parent, and does not submit or push the working tree.

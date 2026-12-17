@@ -14,7 +14,7 @@ use std::{
 const HELP: &str = "\
 Usage: wasmd compose [-f FILE] [COMMAND] [OPTIONS]
 
-  build [SERVICE...]                 Build configured Rust services for wasm32-wasip2
+  build [--target TARGET] [SERVICE...]  Build for wasm32-wasip3 (default) or wasm32-wasip2
   up [-d, --detach] [--build]        Start and stream logs, or use -d to start or update in the background
   down [--remove]                    Stop and remove services. --remove also deletes unused project volumes
   ps [-a, --all] [-q, --quiet] [--json]  List project instances. --all includes stopped instances, --quiet prints IDs

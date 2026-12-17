@@ -13,6 +13,19 @@ pub(crate) fn uses_network(component: &Component) -> bool {
     component.imports().iter().any(|i| i.name.name == NET)
 }
 
+pub(crate) fn imports_wasi_03(component: &Component) -> bool {
+    component.imports().iter().any(|import| {
+        import
+            .name
+            .name
+            .split_once('@')
+            .is_some_and(|(name, version)| {
+                name.starts_with("wasi:")
+                    && wasmd_wasi_03::WASI_03_SUPPORTED_VERSIONS.contains(&version)
+            })
+    })
+}
+
 pub(crate) fn handler(component: &Component) -> Option<&'static str> {
     [POLL, HANDLE].into_iter().find(|name| {
         component
@@ -28,6 +41,16 @@ pub(crate) fn network_context(network: &NetworkOptions) -> Result<Arc<WasiCtx>, 
         .build()
         .map(Arc::new)
         .map_err(|e| CliError::input(e.to_string()))
+}
+
+pub(crate) fn add_network_to_linker(
+    linker: &mut ComponentLinker,
+    network: &NetworkOptions,
+) -> Result<(), CliError> {
+    let mut core = Linker::new();
+    wasmd::add_wasi_to_linker_async(&mut core, &network_context(network)?);
+    link_network(linker, &core);
+    Ok(())
 }
 
 fn bind(

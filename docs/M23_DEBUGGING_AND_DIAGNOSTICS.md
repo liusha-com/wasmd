@@ -12,7 +12,7 @@ are part of this local development checkpoint.
    otherwise valid executable Core modules.
 2. [x] **M23.2 — execution locations:** retain bounded function/instruction byte positions,
    including nested control, calls and continuations; establish interpreter/native fallback
-   mapping without changing fuel or instruction semantics.
+   mapping without changing instruction semantics.
 3. [x] **M23.3 — Wasm backtraces:** stable bounded frame API, trap-time capture, host/indirect/
    tail calls, async suspension and reentry rules; no unbounded host stack collection.
 4. [x] **M23.4 — source mapping:** bounded DWARF line/name integration, deterministic unsupported
@@ -99,8 +99,8 @@ coordinates contain no untrusted label text. There is no guessed export-name fal
 automatic Rust demangling in this stage.
 
 Portable cache serialization preserves original custom bytes. Re-reading metadata after
-cache deserialization gives the same result or diagnostic; cache format, metering version,
-backend feature selection and typed runtime Trap behavior do not change. Cranelift-selected
+cache deserialization gives the same result or diagnostic. Metadata inspection preserves
+backend feature selection and typed runtime Trap behavior. Cranelift-selected
 modules use the same metadata parser; this is not DWARF or native-PC symbolization.
 
 ```bash
@@ -205,7 +205,7 @@ instruction side-table index and never a native machine PC.
 - A parked host call reports its retained Wasm caller's call instruction, not the next cell.
   A separate `last_pc` field survives control-PC advancement, nested calls and repeated polls.
 - A pending atomic wait continues to report its wait instruction across polls without replaying
-  the instruction or recharging fuel. Loops and exception handlers select new sites normally.
+  the instruction. Loops and exception handlers select new sites normally.
 - Direct, indirect and reference calls use the active callee's code. Tail calls remove replaced
   activations: a tail call into a host with no remaining Wasm caller has no Wasm location.
 - Completion, terminal traps, cancellation and wrong-Store resume clear live locations. No
@@ -234,7 +234,7 @@ bytes, do not. Imported Wasm calls must be resolved against the provider, not th
 The lower-level `CoreLocation::is_from(&PreparedModule)` uses the same identity rule. Snapshot
 debug formatting includes only numeric coordinates, not pointers, names, host data or source
 contents. Snapshots retain immutable function bytecode, **not guest instances, locals, operand
-values or GC roots**. Inspection does not consume fuel, execute guest code or collect garbage.
+values or GC roots**. Inspection does not execute guest code or collect garbage.
 The reverse live-activation scan is bounded by existing guest call-depth limits and allocates
 no frame list. This is not the M23.3 bounded backtrace/trap-capture API.
 
@@ -266,7 +266,7 @@ Wasm or make it executable. Zero limits accept an empty module, not positive cha
 Maps are shared by Module clones. Portable and compiler-signed native cache loading rebuild
 them from authenticated/original Wasm using the **receiving Engine's** collection policy.
 Maps are not serialized and do not change cache keys/format, native trust checks, feature
-selection, compilation coverage, typed Trap matching, instruction fuel or metering version.
+selection, compilation coverage or typed Trap matching.
 Optional `name`/`producers` payloads are not parsed to build locations.
 
 ### M23.2 reproduction and acceptance
@@ -286,8 +286,8 @@ Tests cover exact/exceeded budgets, all truncations of the binary fixture, 512 d
 seeded byte mutations, import index shifts, original offsets, empty functions, all prefix
 families, local declarations and LEB immediates, nested controls/loops/exceptions, direct/
 indirect/reference/tail calls, cross-module code identity, host and atomic suspension, wrong-
-Store/cancellation cleanup, portable and signed native caches, and result/Trap/fuel/backend
-policy equivalence. `fuzz/fuzz_targets/binary_decode.rs` now compares ordinary and mapped
+Store/cancellation cleanup, portable and signed native caches, and result and Trap
+equivalence across backend policies. `fuzz/fuzz_targets/binary_decode.rs` now compares ordinary and mapped
 decoding with small limits; this is a harness addition, not a completed fuzz campaign.
 
 **Completed on 2026-09-06, Windows x86_64 / Rust 1.85.1.**
@@ -382,7 +382,7 @@ do not publish a trap diagnostic. No host stack unwinder or native return-addres
 
 ### Execution and lifecycle rules
 
-Portable faulting instructions report the selected cell, including a cell whose fuel/interrupt
+Portable faulting instructions report the selected cell, including a cell whose interrupt
 checkpoint prevents execution. Rejection before function entry is function-only. Caller frames
 report their retained call instruction rather than their advanced next PC. A depth-limit failure
 does not invent an entered callee. Direct, indirect and reference calls retain the active callee;
@@ -442,9 +442,8 @@ hooks and explicit Trap logging are separate and are not redacted by this API.
 There is no capture allocation on ordinary instruction steps. When enabled, popped enter/host/
 native activations keep a transient value-free descriptor, and trapping/exception paths allocate
 bounded snapshots. Caught exceptions may incur provisional capture cost. Disabled capture retains
-no trace or frame vector. Fuel placement, GC behavior, native selection, cache format, metering
-version and capability policy are unchanged. No claim of zero overhead or hard real-time capture
-is made; diagnostic cost evidence remains part of M23.6.
+no trace or frame vector. Capture preserves GC behavior, native selection, cache format
+and capability policy. See M23.6 for the measured cost of diagnostics.
 
 M23.3 provides Core embedding APIs only, not a component-wide logical trace, DWARF line
 mapping, automatic demangling, CLI backtrace flag or core dump. M23.4 below adds explicit mapping.
@@ -460,7 +459,7 @@ workspace/all-feature tests, no-default runtime/facade tests, both strict Clippy
 workspace/fuzz formatting and whitespace, 20 rounds of decoder-location and public backtrace
 contracts, then full default Core and pinned Threads suites on both backends. Normative suites
 use unchanged capture-disabled defaults; focused tests enable capture, exercise budget limits
-and compare typed results/fuel. No normative fixture rewriting, dependency changes, publishing,
+and compare typed results and traps. No normative fixture rewriting, dependency changes, publishing,
 long-running fuzz, sanitizer, cross-platform or remote CI is implied.
 
 **Completed on 2026-09-06, Windows x86_64 / Rust 1.85.1.** The complete script was rerun
@@ -547,7 +546,7 @@ validated. This is a bounded source-label reader, **not a general DWARF validato
 Parsing is transactional: errors return `SourceMapError`, never a partially accepted map. Error
 codes are static strings; section index and offset describe the parser's last section-relative
 position, not a guaranteed exact fault byte or guest execution location. Errors do not expose
-input strings and do not replace a Trap, affect fuel or reject an otherwise valid executable.
+input strings and do not replace a Trap or reject an otherwise valid executable.
 
 External debug URLs, supplementary/debug-link files, split/DWO/package indexes, compressed
 sections and debug relocations are explicitly unsupported. They are never opened, decompressed
@@ -730,7 +729,7 @@ omitted count, including runtime capture omissions. It never appends a made-up o
 Compile/input/usage errors have no captured trace. Missing imports, bad exports/arguments and
 other pre-call failures may return an `unavailable` diagnostic with no frames. A start-function
 Trap retains its existing instantiation exit code 5 and can produce a trace/dump even though the
-Instance was not returned. Ordinary invocation Trap/fuel/timeout/unhandled exception errors
+Instance was not returned. Ordinary invocation traps, timeouts and unhandled exceptions
 retain exit code 6. Successful invocation and invocation-time WASI `proc_exit`, including nonzero
 status, never produce dumps; existing guest stdout/stderr and process status handling are unchanged.
 Start-function `proc_exit` still follows the existing instantiation-error behavior; this stage

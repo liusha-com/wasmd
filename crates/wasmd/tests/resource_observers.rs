@@ -92,7 +92,6 @@ fn step_release_and_full_collection_report_work_without_duplicate_internal_relea
         let (mut store, instance) = gc_setup(backend, 100);
         instance.invoke(&mut store, "cycle", &[]).unwrap();
         let (sink, _) = attach(&mut store, 20);
-        store.set_fuel(11);
         let report = store.collect_gc_step(GcWorkBudget::default()).unwrap();
         assert_eq!(report.detached_objects, 1);
         let event = sink.take()[0];
@@ -109,14 +108,12 @@ fn step_release_and_full_collection_report_work_without_duplicate_internal_relea
         let (sink, _) = attach(&mut store, 20);
         store.collect_gc_step(GcWorkBudget::default()).unwrap();
         sink.take();
-        store.set_fuel(11);
         assert_eq!(store.collect_gc(), 0);
         let events = sink.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].operation, Op::GcCollect);
         assert_eq!(gc(&events[0]).released_pins, 1);
         assert!(!gc(&events[0]).pressure);
-        assert_eq!(store.fuel(), Some(11));
     }
 }
 

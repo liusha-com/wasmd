@@ -115,7 +115,7 @@ struct Report {
     points: Vec<Point>,
 }
 fn encode(snapshot: &Snapshot) -> io::Result<Vec<u8>> {
-    let mut points = Vec::with_capacity(683);
+    let mut points = Vec::with_capacity(675);
     snapshot.visit(|p| {
         points.push(Point {
             name: METRIC_DEFINITIONS[p.metric].name,
@@ -182,13 +182,12 @@ mod tests {
     }
     #[test]
     fn snapshot_encoding_and_writer_are_bounded() {
-        let mut snapshot = Metrics::new(0).snapshot();
-        snapshot.fuel_remaining = Some(u64::MAX);
+        let snapshot = Metrics::new(0).snapshot();
         let bytes = encode(&snapshot).unwrap();
         assert!(bytes.len() <= MAX_BYTES);
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["schema"], "wasmd.metrics.v1");
-        assert_eq!(value["points"].as_array().unwrap().len(), 659);
+        assert_eq!(value["points"].as_array().unwrap().len(), 651);
         let mut writer = Bounded {
             bytes: vec![0; MAX_BYTES],
         };

@@ -4,8 +4,11 @@ Wasmd starts with no outbound TCP, TLS or DNS authority. Grants belong to
 one WASI context. They apply to command guests and HTTP handlers and remain
 independent of `--allow-http`. For deployment, set
 [`allow_tcp`, `allow_tls`, `allow_dns` and `tls_ca` on each Compose service](compose.md#outbound-network-permissions).
-Use the [Rust bindings](../bindings/rust/wasmd-net/)
-in a `wasm32-wasip2` guest or build the [MongoDB driver example](../examples/mongodb-official/).
+Use the [Rust bindings](../crates/wasmd-net/) with `wasm32-wasip2`
+or `wasm32-wasip3`. A [standard Preview 3 HTTP service](../examples/wasip3-http/)
+can use `wasip3::http::client::send` with `--allow-http` alone. Enable the SDK's
+`net` feature for Wasmd DNS, TCP and TLS imports. The
+[MongoDB driver example](../examples/mongodb-official/) supports both targets.
 
 The [MongoDB HTTP example](../examples/mongodb-http/) keeps its driver
 client and network descriptors across calls by opting into
@@ -42,7 +45,7 @@ expose client certificates, TLS listeners or STARTTLS.
 
 The Rust SDK targets WASI Preview 2. Standard environment, CLI, clocks and
 filesystem imports come from WASI 0.2. Wasmd's versioned
-[net-v1 interface](../bindings/rust/component-types/guest.wit) provides
+[net-v1 interface](../crates/wasmd-meta/guest.wit) provides
 TCP, verified TLS, DNS queries and MongoDB SRV discovery. The runtime
 enables asynchronous execution for commands importing this interface.
 

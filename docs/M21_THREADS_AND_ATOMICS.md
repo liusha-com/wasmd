@@ -18,7 +18,7 @@ record is separate and remains at its last observed status.
 3. `[x]` **M21.3 wait/notify:** waiter ownership, lost-wakeup prevention, timeout,
    cancellation, scheduler integration and shutdown cleanup.
 4. `[x]` **M21.4 backend integration:** interpreter/Cranelift semantic equivalence,
-   metering and concurrency differential coverage.
+   interruption and concurrency differential coverage.
 5. `[x]` **M21.5 acceptance:** specification vectors, stress tests and documented limits.
    Custom-page-size/wide-arithmetic work requires independently reviewed feature gates;
    none is implicitly enabled by this milestone.
@@ -81,7 +81,7 @@ their own synchronization obligations. Existing cooperative Component threads ar
 execution facility, not an implementation of Core atomics or host thread creation.
 
 Store cloning is not thread spawning or a safe way to subdivide budgets. Fresh Stores have
-independent fuel, GC tracking, cancellation and call state. Sharing an Engine's epoch handle is
+independent GC tracking, cancellation and call state. Sharing an Engine's epoch handle is
 intentional; it does not merge those budgets. Sharing initialized memory does not suppress the
 normal data-segment effects of each new instantiation.
 
@@ -228,15 +228,14 @@ same ordering domain, including when the module declares no memory.
 
 This is a conservative, safe-Rust implementation, not a lock-free performance claim: unrelated
 clusters contend for the same domain. OS mutex scheduling is not fair/bounded by a hard deadline;
-fuel/cancellation/epoch remain instruction-checkpoint contracts, not mid-transaction preemption.
+cancellation and epoch deadlines take effect at instruction checkpoints between transactions.
 M21.3 waiters park outside these locks; their ownership/lost-wakeup design is recorded below.
 
 The interpreter and existing Cranelift hybrid executor both use this same transaction path.
 New atomic instructions are **not directly lowered to native atomic machine instructions**.
 Cranelift coverage remains truthful: surrounding supported integer arithmetic can be native,
 while atomic side effects execute through the shared runtime bridge. The normal instruction
-checkpoint is retained, including before fence; `METERING_VERSION` for existing instructions is
-unchanged. No new unsafe boundary or dependency is introduced.
+checkpoint also runs before each fence.
 
 ### M21.2 local acceptance
 
@@ -329,8 +328,8 @@ feature gates. Effective addresses are widened before adding the offset, prevent
 
 `CoreContinuation::resume` intercepts wait before the synchronous instruction bridge and returns
 `Pending` with the guest PC, locals, operand values and enclosing call/control frames preserved.
-Repeated resumes check notification, elapsed timeout and interrupts without repeating comparison,
-enqueue or fuel charge. Existing caller-driven component scheduling can therefore progress another
+Repeated resumes check notification, elapsed timeout and interrupts without comparing memory
+or enqueuing the same waiter again. Existing caller-driven component scheduling can therefore progress another
 continuation on the same host thread. This interface is deliberately **not a Future**: like its
 resumable host operations, callers must resume it to observe readiness; it does not register a Waker
 or automatically schedule a deadline. No separate OS thread is allocated for a suspended continuation.
@@ -351,8 +350,8 @@ agent capacity. This checkpoint does not add an agent-spawn API or WASI thread i
 
 Both interpreter and Cranelift hybrid execution share this path. Tests assert actual hybrid coverage
 for supported arithmetic surrounding wait/notify, without claiming native atomic lowering.
-Wait/notify cost one guest instruction checkpoint; resumes, host parking and elapsed time cost no
-additional fuel. Existing function-entry charges and `METERING_VERSION = 1` remain unchanged.
+Wait and notify retain the normal instruction checkpoint. A suspended waiter can also
+observe cancellation and epoch deadlines while parked.
 
 ### Runnable cooperative example
 
@@ -425,7 +424,7 @@ M21 remains open. No commit, push, remote CI or registry changes were made.
 - These are **static runtime-owned sites**, not dynamic execution telemetry or native atomic
   machine instructions. Existing native arithmetic/function counts retain their meaning. Atomic
   memory and queue ownership stays in the common runtime; native arithmetic can surround it or
-  execute in called pure functions. Neither backend nor metering compatibility versions change.
+  execute in called pure functions.
 - `wasmd::CoreContinuation` is now re-exported by the public embedding facade; callers and the
   cooperative example no longer need a direct runtime-crate dependency to suspend/resume Core calls.
 - M21.2/M21.3 tests now conditionally reference the optional Cranelift enum variant. Interpreter-only
@@ -435,21 +434,19 @@ M21 remains open. No commit, push, remote CI or registry changes were made.
 ### Differential coverage
 
 [Atomic backend tests](../crates/wasmd/tests/atomic_backends.rs) compare observable results, traps,
-remaining fuel, cooperative yield counts and post-call memory, using a fixed seed `0x2104_2026`.
+cooperative yield counts and post-call memory, using a fixed seed `0x2104_2026`.
 
-1. **63 atomic memory opcodes × memory32/64 × shared/unshared × 5 vectors × 19 fuel budgets**:
-   23,940 differential cases / 47,880 invocations across interpreter and JIT. Vectors include
+1. **63 atomic memory opcodes × memory32/64 × shared/unshared × 5 vectors** give
+   1,260 differential cases and 2,520 invocations across interpreter and JIT. Vectors include
    matching/nonmatching CAS operands, seeded full-width values, unaligned addresses, OOB and
    effective-address overflow. Each module asserts a native pure helper, a hybrid caller and
-   three runtime atomic sites (operation plus fences); native-call transitions are exercised
-   at every instruction budget from zero through successful completion.
-2. Stack capacities 1/2/3/8, call depths 1/2/8 and fuel 0..18 compare partial effects around
+   three runtime atomic sites (the operation and both fences).
+2. Stack capacities 1/2/3/8 and call depths 1/2/8 compare partial effects around
    RMW, pure native calls, loads and fence. Host cancellation, epoch advancement and panic are
    injected before/after RMW, checking that no backend moves its effect across the checkpoint.
 3. Wait traces compare Pending/Ready, notification, mismatch, zero timeout, cancellation and epoch
-   at fuel 0..9. Repeated Pending resumes do not consume additional fuel. Notify budgets 0..8
-   independently check queue effects: the fourth checkpoint performs notification even if the
-   notifier subsequently runs out of fuel while computing its return value.
+   deadlines. Repeated pending polls preserve the cooperative yield count. A separate test
+   verifies that a waiter wakes even when the notifier traps immediately after notification.
 4. Eight independently instantiated agents alternate interpreter/Cranelift Engines on one shared
    imported memory: 2,000 RMW tickets must be exactly 0..1,999 and CAS must have one winner.
    Wait/notify is checked in both backend directions. Two persistent mixed-backend agents also
@@ -459,8 +456,9 @@ remaining fuel, cooperative yield counts and post-call memory, using a fixed see
 
 [Signed-cache gates](../crates/wasmd-cranelift/src/call/acceptance/atomics.rs) reuse the existing
 ephemeral test signing/trust boundary; no new unsafe or production trust bypass is introduced.
-They compare interpreter/JIT/signed-cache RMW and native-call results at 19 fuel budgets and five
-integer edge vectors, plus wait suspension/notification/cancellation/epoch/drop at ten budgets.
+They compare interpreter, JIT and signed-cache RMW and native-call results across yield
+intervals and integer edge vectors. Wait tests cover suspension, notification, cancellation,
+epoch deadlines and dropping a pending call.
 Restoration cannot bypass disabled shared-memory, atomics or wait/notify feature profiles.
 Distinct instantiations of restored code must not share module-defined mutable memory or queues.
 
@@ -525,7 +523,7 @@ included in either the default profile or this completion claim.
   owned joins and cancellation cleanup. Nested child assertions contribute to the report
   at their original source lines; spawning a thread does not stand in for its assertions.
 - Correct feature-aware malformed/invalid checks and typed trap checks. An unknown export,
-  wrong trap, host failure, fuel exhaustion or watchdog cancellation cannot be accepted as
+  wrong trap, host failure or watchdog cancellation cannot be accepted as
   the expected Threads execution trap. Agent admission is bounded before OS thread creation.
 - A complete byte-exact manifest of 13 upstream Threads WAST files pinned to commit
   `cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0`. The runner checks the complete manifest before

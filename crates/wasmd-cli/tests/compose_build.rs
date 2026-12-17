@@ -33,6 +33,8 @@ fi
 while IFS= read -r line; do printf '%s\n' "$line"; done < cargo.jsonl
 "#;
 const COMMON: &str =
+    "build --release --target wasm32-wasip3 --message-format=json-render-diagnostics";
+const PREVIEW2: &str =
     "build --release --target wasm32-wasip2 --message-format=json-render-diagnostics";
 const UP: &[&str] = &["compose", "up", "-d", "--build"];
 const WEB: &str = "services:
@@ -108,6 +110,7 @@ impl Project {
         command
             .current_dir(root)
             .env("WASMD_CONFIG", root.join("home"))
+            .env_remove("WASMD_TEST_BUILD_TARGET")
             .env("PATH", root)
             .args(args);
         command
@@ -176,7 +179,7 @@ fn build_streams_progress_to_stderr_before_cargo_exits() {
     }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{progress}");
-    assert!(progress.contains("[1/3] Building Cargo project for wasm32-wasip2"));
+    assert!(progress.contains("[1/3] Building Cargo project for wasm32-wasip3"));
     assert!(progress.contains("[2/3] Validating and staging"));
     assert!(progress.contains("[3/3] Publishing Wasm artifacts"));
     assert!(progress.contains("[3/3] DONE"));
@@ -283,7 +286,10 @@ fn up_build_recreates_only_for_changed_bytes_and_keeps_the_last_successful_build
     assert_eq!(fs::read(root.join("dist/web.wasm")).unwrap(), guest("two"));
 
     let calls = fs::read_to_string(root.join("cargo.calls")).unwrap();
-    assert_eq!(calls.lines().count(), 4);
+    assert_eq!(
+        calls,
+        format!("{COMMON} --locked --lib --features http,tls\n").repeat(4)
+    );
     project.json(&["compose", "up", "-d"]);
     assert_eq!(fs::read_to_string(root.join("cargo.calls")).unwrap(), calls);
     assert_eq!(project.assert_live("two"), second);
@@ -326,6 +332,91 @@ fn build_without_yaml_uses_the_cargo_artifact_name_and_existing_lockfile() {
 }
 
 #[test]
+fn standalone_build_can_select_preview2_and_reports_the_actual_target() {
+    let project = Project::new();
+    let root = project.0.path();
+    let args = &["build", "--target", "wasm32-wasip2"];
+    let output = project.run(args);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Building Cargo project for wasm32-wasip2")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("cargo.calls")).unwrap(),
+        format!("{PREVIEW2}\n")
+    );
+    fs::write(
+        root.join("custom.wasm"),
+        wasmd_text::encode("(module)").unwrap(),
+    )
+    .unwrap();
+    let failed = project.run(args);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("wasm32-wasip2 component"));
+    assert_eq!(
+        fs::read(root.join("dist/custom.wasm")).unwrap(),
+        guest("one")
+    );
+}
+
+#[test]
+fn compose_build_and_up_respect_service_targets_and_cli_override() {
+    let project = Project::new();
+    let root = project.0.path();
+    let manifest = WEB.replace(
+        "context: .",
+        "context: ., target: '${WASMD_TEST_BUILD_TARGET}'",
+    );
+    fs::write(root.join("wasmd.yaml"), manifest).unwrap();
+    fs::write(root.join(".env"), "WASMD_TEST_BUILD_TARGET=wasm32-wasip2\n").unwrap();
+    let config = project.json(&["compose", "config"]);
+    assert_eq!(
+        config["config"]["services"]["web"]["build"]["target"],
+        "wasm32-wasip2"
+    );
+
+    project.json(&["compose", "build", "--target", "wasm32-wasip3", "web"]);
+    let output = project.run(UP);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Building web for wasm32-wasip2"));
+    project.assert_live("one");
+    let args = "--locked --lib --features http,tls";
+    assert_eq!(
+        fs::read_to_string(root.join("cargo.calls")).unwrap(),
+        format!("{COMMON} {args}\n{PREVIEW2} {args}\n")
+    );
+}
+
+#[test]
+fn invalid_targets_are_rejected_before_cargo_runs() {
+    let project = Project::new();
+    let root = project.0.path();
+    for args in [
+        &["build", "--target"][..],
+        &["build", "--target", "wasm32-wasip1"],
+        &[
+            "compose",
+            "build",
+            "--target",
+            "wasm32-wasip2",
+            "--target",
+            "wasm32-wasip3",
+        ],
+    ] {
+        assert_eq!(project.run(args).status.code(), Some(2), "{args:?}");
+    }
+    let manifest = WEB.replace("context: .", "context: ., target: native");
+    fs::write(root.join("wasmd.yaml"), manifest).unwrap();
+    for args in [&["build"][..], &["compose", "config"], UP] {
+        let output = project.run(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported build target"));
+    }
+    assert!(!root.join("cargo.calls").exists());
+}
+
+#[test]
 fn a_core_linker_override_cannot_replace_a_built_component() {
     let project = Project::new();
     let root = project.0.path();
@@ -338,6 +429,6 @@ fn a_core_linker_override_cannot_replace_a_built_component() {
     .unwrap();
     let failed = project.run(&["build"]);
     assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("wasm32-wasip2 component"));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("wasm32-wasip3 component"));
     assert_eq!(fs::read(root.join("dist/web.wasm")).unwrap(), guest("one"));
 }

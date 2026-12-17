@@ -1,11 +1,11 @@
 # M11: Performance, Hardening, and Wasmd 1.0
 
-This historical milestone uses the original roadmap numbering. For v0.4.2
+This historical milestone uses the original roadmap numbering. For v0.5.0
 see the [release checks](../scripts/README.md#release-and-dependencies),
 [release workflow](../.github/workflows/release.yml) and
 [Linux operations guide](production.md).
 
-Wasmd 1.0.0 completes Core 3.0 conformance, performance baselines, and release hardening. The portable interpreter without `unsafe` remains the sole execution reference. Profile-guided optimizations reduce argument copying on hot function-call paths and preallocate short-stack capacity. JIT/AOT can become candidates only with separate features, equivalent resource metering, and continuous differential coverage.
+Wasmd 1.0.0 completes Core 3.0 conformance, performance baselines, and release hardening. The portable interpreter without `unsafe` remains the sole execution reference. Profile-guided optimizations reduce argument copying on hot function-call paths and preallocate short-stack capacity. JIT/AOT can become candidates only with separate features, equivalent resource limits and interrupt checks, and continuous differential coverage.
 
 ## Performance baseline
 

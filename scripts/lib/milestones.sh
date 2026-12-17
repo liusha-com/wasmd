@@ -113,7 +113,7 @@ m28_versioned_hosts() {
 }
 
 m28_build_cli() {
-    gate format cargo fmt --all -- --check
+    gate format cargo fmt --check
     gate diff-check git diff --check
     gate build-cli cargo build -p wasmd-cli --locked -j 1
 }

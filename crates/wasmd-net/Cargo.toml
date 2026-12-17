@@ -1,0 +1,12 @@
+[package]
+name = "wasmd-net"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.85"
+publish = false
+license.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "wasi", not(target_env = "p1")))'.dependencies]
+# The Wasmd network ABI reuses these structure layouts and errno constants.
+# No WASI Preview 1 functions are imported by this crate.
+wasi = "0.11"

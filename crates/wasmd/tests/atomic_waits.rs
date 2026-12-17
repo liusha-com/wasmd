@@ -1,4 +1,4 @@
-//! M21.3: wait/notify semantics, lifetime, metering and cooperative scheduling.
+//! M21.3: wait/notify semantics, lifetime and cooperative scheduling.
 use std::sync::{Arc, Barrier, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -345,28 +345,24 @@ fn dropping_cancelling_and_wrong_store_resume_release_creator_queue_budget() {
 }
 
 #[test]
-fn cooperative_wait_preserves_nested_frames_and_charges_fuel_once() {
+fn cooperative_wait_preserves_nested_frames_across_repeated_polls() {
     for backend in BACKENDS {
         let fixture = Fixture::new(backend, false, true, 1);
         let (mut store, instance) = fixture.agent();
-        store.set_fuel(7);
         let mut wait = fixture.wait(&instance, false, 0, 0, -1);
         assert!(wait.resume(&mut store).is_pending());
-        assert_eq!(store.fuel(), Some(2));
         for _ in 0..100 {
             assert!(wait.resume(&mut store).is_pending());
         }
-        assert_eq!(store.fuel(), Some(2));
         assert_eq!(fixture.notify(0, 1), 1);
         assert_eq!(wait.resume(&mut store), ready(0));
-        assert_eq!(store.fuel(), Some(0));
-        store.set_fuel(4);
+        store.cancellation_handle().cancel();
         assert_eq!(
             fixture.wait(&instance, false, 0, 0, -1).resume(&mut store),
-            Poll::Ready(Err(Trap::OutOfFuel))
+            Poll::Ready(Err(Trap::Cancelled))
         );
         assert_eq!(fixture.notify(0, 1), 0);
-        store.set_fuel(100);
+        store.reset_cancellation();
         let mut nested = CoreContinuation::new(
             instance.function(3).unwrap(),
             vec![Value::I32(0), Value::I32(0), Value::I64(u64::MAX)],

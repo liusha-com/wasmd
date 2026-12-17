@@ -70,8 +70,8 @@ def unique(seen, key):
 def diagnostics(directory, runs):
     expected = {}
     for mode in ("default", "locations", "capture-0", "capture-8", "capture-128"):
-        expected["ok", mode] = 9998
-        expected["trap", mode] = 9936
+        expected["ok", mode] = 42
+        expected["trap", mode] = 1
     for mode in ("default", "locations"):
         expected["compile-drop", mode] = expected["cache-load-drop", mode] = 33
     for size, work in ((0, 0), (8, 8), (128, 33)):

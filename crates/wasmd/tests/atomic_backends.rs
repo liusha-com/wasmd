@@ -48,7 +48,6 @@ fn integer(wide: bool, bits: u64) -> Value {
 #[derive(Debug, PartialEq)]
 struct Outcome {
     result: Result<Vec<Value>, Trap>,
-    fuel: Option<u64>,
     yields: u64,
     bytes: [u8; 24],
 }
@@ -58,7 +57,6 @@ fn observe(store: &Store, memory: &Memory, result: Result<Vec<Value>, Trap>) -> 
     memory.read(0, &mut bytes).unwrap();
     Outcome {
         result,
-        fuel: store.fuel(),
         yields: store.cooperative_yield_count(),
         bytes,
     }
@@ -83,7 +81,7 @@ const SHAPES: [(&str, &str); 7] = [
 ];
 
 #[test]
-fn all_atomic_opcodes_match_at_every_fuel_boundary_with_native_call_bridges() {
+fn all_atomic_opcodes_match_with_native_call_bridges() {
     let engines = engines();
     let mut seed = 0x2104_2026;
     for address64 in [false, true] {
@@ -142,26 +140,23 @@ fn all_atomic_opcodes_match_at_every_fuel_boundary_with_native_call_bridges() {
                             integer(ty == "i64", value),
                             integer(ty == "i64", expected),
                         ];
-                        for fuel in 0..=18 {
-                            let mut outcomes = Vec::new();
-                            for (engine, module) in engines.iter().zip([&plain, &jit]) {
-                                let mut store = engine.new_store();
-                                let instance = engine
-                                    .instantiate(module, &Linker::new(), &mut store)
-                                    .unwrap();
-                                let memory = memory(&instance);
-                                memory.write(0, &[0xa5; 24]).unwrap();
-                                memory.write(8, &initial.to_le_bytes()).unwrap();
-                                store.set_fuel(fuel);
-                                store.set_cooperative_yield_interval(NonZeroU64::new(3));
-                                let result = instance.invoke(&mut store, "run", &args);
-                                outcomes.push(observe(&store, &memory, result));
-                            }
-                            assert_eq!(
-                                outcomes[0], outcomes[1],
-                                "{name} address64={address64} shared={shared} vector={vector} fuel={fuel}"
-                            );
+                        let mut outcomes = Vec::new();
+                        for (engine, module) in engines.iter().zip([&plain, &jit]) {
+                            let mut store = engine.new_store();
+                            let instance = engine
+                                .instantiate(module, &Linker::new(), &mut store)
+                                .unwrap();
+                            let memory = memory(&instance);
+                            memory.write(0, &[0xa5; 24]).unwrap();
+                            memory.write(8, &initial.to_le_bytes()).unwrap();
+                            store.set_cooperative_yield_interval(NonZeroU64::new(3));
+                            let result = instance.invoke(&mut store, "run", &args);
+                            outcomes.push(observe(&store, &memory, result));
                         }
+                        assert_eq!(
+                            outcomes[0], outcomes[1],
+                            "{name} address64={address64} shared={shared} vector={vector}"
+                        );
                     }
                 }
             }
@@ -185,25 +180,19 @@ fn value_stack_and_call_depth_traps_preserve_identical_partial_effects() {
             let modules = engines
                 .each_ref()
                 .map(|engine| engine.compile_text(source).unwrap());
-            for fuel in 0..=18 {
-                let outcomes: Vec<_> = engines
-                    .iter()
-                    .zip(&modules)
-                    .map(|(engine, module)| {
-                        let mut store = engine.new_store();
-                        let instance = engine
-                            .instantiate(module, &Linker::new(), &mut store)
-                            .unwrap();
-                        store.set_fuel(fuel);
-                        let result = instance.invoke(&mut store, "run", &[]);
-                        observe(&store, &memory(&instance), result)
-                    })
-                    .collect();
-                assert_eq!(
-                    outcomes[0], outcomes[1],
-                    "stack={stack} depth={depth} fuel={fuel}"
-                );
-            }
+            let outcomes: Vec<_> = engines
+                .iter()
+                .zip(&modules)
+                .map(|(engine, module)| {
+                    let mut store = engine.new_store();
+                    let instance = engine
+                        .instantiate(module, &Linker::new(), &mut store)
+                        .unwrap();
+                    let result = instance.invoke(&mut store, "run", &[]);
+                    observe(&store, &memory(&instance), result)
+                })
+                .collect();
+            assert_eq!(outcomes[0], outcomes[1], "stack={stack} depth={depth}");
         }
     }
 }
@@ -248,7 +237,6 @@ fn host_cancel_epoch_and_panic_have_identical_atomic_effect_boundaries() {
                 );
                 let mut store = engine.new_store();
                 let instance = engine.instantiate(&module, &linker, &mut store).unwrap();
-                store.set_fuel(100);
                 let result = instance.invoke(&mut store, "run", &[]);
                 let outcome = observe(&store, &memory(&instance), result);
                 assert_eq!(outcome.bytes[0], if after { 7 } else { 0 });
@@ -269,77 +257,69 @@ fn wait_module(engine: &Engine) -> Module {
     engine.compile_text(r#"(module (import "h" "m" (memory 1 1 shared)) (export "memory" (memory 0))
         (func (export "wait") (param i32 i64) (result i32)
             i32.const 0 local.get 0 local.get 1 memory.atomic.wait32 i32.const 1 i32.add)
-        (func (export "notify") (result i32) i32.const 0 i32.const 1 memory.atomic.notify i32.const 0 i32.add))"#).unwrap()
+        (func (export "notify") (result i32) i32.const 0 i32.const 1 memory.atomic.notify i32.const 0 i32.add)
+        (func (export "notify_then_trap") i32.const 0 i32.const 1 memory.atomic.notify drop unreachable))"#).unwrap()
 }
 
 #[test]
-fn wait_resume_traces_and_notify_side_effects_match_at_every_fuel_boundary() {
+fn wait_resume_traces_and_notify_side_effects_match() {
     let engines = engines();
-    for fuel in 0..=9 {
-        for mode in 0..5 {
-            let mut traces = Vec::new();
-            for engine in &engines {
-                let provider = engine
-                    .compile_text("(module (memory (export \"memory\") 1 1 shared))")
-                    .unwrap();
-                let memory = memory(
-                    &engine
-                        .instantiate(&provider, &Linker::new(), &mut engine.new_store())
-                        .unwrap(),
-                );
-                let module = wait_module(engine);
-                let mut linker = Linker::new();
-                linker.define("h", "m", Extern::Memory(memory.clone()));
-                let mut store = engine.new_store();
-                let instance = engine.instantiate(&module, &linker, &mut store).unwrap();
-                store.set_fuel(fuel);
-                store.set_cooperative_yield_interval(NonZeroU64::new(2));
-                let mut call = CoreContinuation::new(
-                    instance.function(0).unwrap(),
-                    vec![
-                        Value::I32(u32::from(mode == 1)),
-                        Value::I64(if mode == 2 { 0 } else { u64::MAX }),
-                    ],
-                )
+    for mode in 0..5 {
+        let mut traces = Vec::new();
+        for engine in &engines {
+            let provider = engine
+                .compile_text("(module (memory (export \"memory\") 1 1 shared))")
                 .unwrap();
-                let first = call.resume(&mut store);
-                let remaining = store.fuel();
-                let mut polls = vec![first.clone()];
-                if first.is_pending() {
-                    for _ in 0..3 {
-                        polls.push(call.resume(&mut store));
-                    }
-                    assert_eq!(store.fuel(), remaining);
-                    match mode {
-                        3 => store.cancellation_handle().cancel(),
-                        4 => {
-                            store.set_epoch_deadline(1);
-                            let _ = store.epoch_handle().increment();
-                        }
-                        _ => {}
-                    }
-                }
-                let notified = instance
-                    .invoke(&mut engine.new_store(), "notify", &[])
-                    .unwrap();
-                if first.is_pending() {
+            let memory = memory(
+                &engine
+                    .instantiate(&provider, &Linker::new(), &mut engine.new_store())
+                    .unwrap(),
+            );
+            let module = wait_module(engine);
+            let mut linker = Linker::new();
+            linker.define("h", "m", Extern::Memory(memory.clone()));
+            let mut store = engine.new_store();
+            let instance = engine.instantiate(&module, &linker, &mut store).unwrap();
+            store.set_cooperative_yield_interval(NonZeroU64::new(2));
+            let mut call = CoreContinuation::new(
+                instance.function(0).unwrap(),
+                vec![
+                    Value::I32(u32::from(mode == 1)),
+                    Value::I64(if mode == 2 { 0 } else { u64::MAX }),
+                ],
+            )
+            .unwrap();
+            let first = call.resume(&mut store);
+            let yields = store.cooperative_yield_count();
+            let mut polls = vec![first.clone()];
+            if first.is_pending() {
+                for _ in 0..3 {
                     polls.push(call.resume(&mut store));
                 }
-                drop(call);
-                let stale = instance
-                    .invoke(&mut engine.new_store(), "notify", &[])
-                    .unwrap();
-                assert_eq!(stale, vec![Value::I32(0)]);
-                traces.push((
-                    polls,
-                    remaining,
-                    store.fuel(),
-                    store.cooperative_yield_count(),
-                    notified,
-                ));
+                assert_eq!(store.cooperative_yield_count(), yields);
+                match mode {
+                    3 => store.cancellation_handle().cancel(),
+                    4 => {
+                        store.set_epoch_deadline(1);
+                        let _ = store.epoch_handle().increment();
+                    }
+                    _ => {}
+                }
             }
-            assert_eq!(traces[0], traces[1], "wait fuel={fuel} mode={mode}");
+            let notified = instance
+                .invoke(&mut engine.new_store(), "notify", &[])
+                .unwrap();
+            if first.is_pending() {
+                polls.push(call.resume(&mut store));
+            }
+            drop(call);
+            let stale = instance
+                .invoke(&mut engine.new_store(), "notify", &[])
+                .unwrap();
+            assert_eq!(stale, vec![Value::I32(0)]);
+            traces.push((polls, store.cooperative_yield_count(), notified));
         }
+        assert_eq!(traces[0], traces[1], "wait mode={mode}");
     }
 }
 
@@ -460,42 +440,40 @@ fn runtime_atomic_coverage_is_static_nested_and_portable_cache_preserved() {
 }
 
 #[test]
-fn notify_fuel_boundary_controls_wakeup_even_when_the_notifier_later_traps() {
-    for fuel in 0..=8 {
-        let mut outcomes = Vec::new();
-        for engine in engines() {
-            let provider = engine
-                .compile_text("(module (memory (export \"memory\") 1 1 shared))")
-                .unwrap();
-            let memory = memory(
-                &engine
-                    .instantiate(&provider, &Linker::new(), &mut engine.new_store())
-                    .unwrap(),
-            );
-            let mut linker = Linker::new();
-            linker.define("h", "m", Extern::Memory(memory));
-            let module = wait_module(&engine);
-            let mut waiting_store = engine.new_store();
-            let waiting = engine
-                .instantiate(&module, &linker, &mut waiting_store)
-                .unwrap();
-            let mut call = CoreContinuation::new(
-                waiting.function(0).unwrap(),
-                vec![Value::I32(0), Value::I64(u64::MAX)],
-            )
+fn notify_wakes_waiter_even_when_the_notifier_later_traps() {
+    let mut outcomes = Vec::new();
+    for engine in engines() {
+        let provider = engine
+            .compile_text("(module (memory (export \"memory\") 1 1 shared))")
             .unwrap();
-            assert!(call.resume(&mut waiting_store).is_pending());
-            let mut store = engine.new_store();
-            let notifying = engine.instantiate(&module, &linker, &mut store).unwrap();
-            store.set_fuel(fuel);
-            let result = notifying.invoke(&mut store, "notify", &[]);
-            let resumed = call.resume(&mut waiting_store);
-            assert_eq!(resumed.is_ready(), fuel >= 4);
-            drop(call);
-            outcomes.push((result, resumed, store.fuel()));
-        }
-        assert_eq!(outcomes[0], outcomes[1], "notify fuel={fuel}");
+        let memory = memory(
+            &engine
+                .instantiate(&provider, &Linker::new(), &mut engine.new_store())
+                .unwrap(),
+        );
+        let mut linker = Linker::new();
+        linker.define("h", "m", Extern::Memory(memory));
+        let module = wait_module(&engine);
+        let mut waiting_store = engine.new_store();
+        let waiting = engine
+            .instantiate(&module, &linker, &mut waiting_store)
+            .unwrap();
+        let mut call = CoreContinuation::new(
+            waiting.function(0).unwrap(),
+            vec![Value::I32(0), Value::I64(u64::MAX)],
+        )
+        .unwrap();
+        assert!(call.resume(&mut waiting_store).is_pending());
+        let mut store = engine.new_store();
+        let notifying = engine.instantiate(&module, &linker, &mut store).unwrap();
+        let result = notifying.invoke(&mut store, "notify_then_trap", &[]);
+        assert_eq!(result, Err(Trap::Unreachable));
+        let resumed = call.resume(&mut waiting_store);
+        assert_eq!(resumed, Poll::Ready(Ok(vec![Value::I32(1)])));
+        drop(call);
+        outcomes.push((result, resumed));
     }
+    assert_eq!(outcomes[0], outcomes[1]);
 }
 
 #[test]

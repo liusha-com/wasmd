@@ -131,32 +131,27 @@ pub fn measure(
             ..BacktraceConfig::default()
         }));
         let instance = e.instantiate(&m, &Linker::new(), &mut store).unwrap();
-        for (export, expected_fuel) in [("ok", 9998), ("trap", 9936)] {
-            cells.push(timed(
-                export,
-                mode,
-                samples,
-                iterations,
-                expected_fuel,
-                || {
-                    store.set_fuel(10000);
-                    let result = instance.invoke(&mut store, export, &[]);
-                    if export == "ok" {
-                        assert_eq!(result, Ok(vec![Value::I32(42)]));
-                        assert!(store.last_backtrace().is_none());
-                    } else {
-                        assert_eq!(result, Err(Trap::Unreachable));
-                        assert_eq!(
-                            store.last_backtrace().map(|t| t.frames().len()),
-                            cap.map(|c| c.min(32))
-                        );
-                        if let Some(t) = store.last_backtrace() {
-                            assert_eq!(t.frames().len() + t.omitted_frames(), 32);
-                        }
+        for (export, expected) in [("ok", 42), ("trap", 1)] {
+            cells.push(timed(export, mode, samples, iterations, expected, || {
+                let result = instance.invoke(&mut store, export, &[]);
+                if export == "ok" {
+                    assert!(store.last_backtrace().is_none());
+                    let [Value::I32(value)] = result.as_ref().unwrap().as_slice() else {
+                        panic!("expected one i32 result")
+                    };
+                    u64::from(*value)
+                } else {
+                    assert_eq!(result, Err(Trap::Unreachable));
+                    assert_eq!(
+                        store.last_backtrace().map(|t| t.frames().len()),
+                        cap.map(|c| c.min(32))
+                    );
+                    if let Some(t) = store.last_backtrace() {
+                        assert_eq!(t.frames().len() + t.omitted_frames(), 32);
                     }
-                    store.fuel().unwrap()
-                },
-            ));
+                    u64::from(result.is_err())
+                }
+            }));
         }
         for cell in cells.iter_mut().filter(|c| c.mode == mode) {
             cell.location_bytes = logical;

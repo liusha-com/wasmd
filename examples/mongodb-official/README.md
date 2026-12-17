@@ -1,22 +1,22 @@
-# MongoDB Rust driver inside a WASI Preview 2 component
+# MongoDB Rust driver inside a WASI Preview 3 component
 
-The [WASI driver package](../../bindings/rust/wasmd-mongodb/) includes the
+The [WASI driver package](../../crates/wasmd-mongodb/) includes the
 adapted Apache-2.0 source of [MongoDB Rust driver 2.8.2](https://crates.io/crates/mongodb/2.8.2).
-The guest links that driver and [wasmd-net](../../bindings/rust/wasmd-net/).
+The guest links that driver and [wasmd-net](../../crates/wasmd-net/).
 The host never receives a MongoDB command through a database-specific import.
 BSON, the wire protocol, authentication, driver pool and server selection run
 in Wasm. The executable uses Tokio's single-thread runtime.
 
 ## Build
 
-Run these commands from the repository root with Rust 1.88 and Cargo installed.
+Run these commands from the repository root with Rust 1.100+ and Cargo installed.
 Only maintainers updating the upstream source need [prepare.py](prepare.py).
 
 ```sh
-rustup target add wasm32-wasip2
-cargo build --locked --release --target wasm32-wasip2 --manifest-path examples/mongodb-official/Cargo.toml
+rustup target add wasm32-wasip3 --toolchain stable
+cargo +stable build --locked --release --target wasm32-wasip3 --manifest-path examples/mongodb-official/Cargo.toml
 cargo build --locked --release -p wasmd-cli
-guest=examples/mongodb-official/target/wasm32-wasip2/release/wasmd-mongodb-official.wasm
+guest=examples/mongodb-official/target/wasm32-wasip3/release/wasmd-mongodb-official.wasm
 target/release/wasmd validate "$guest"
 ```
 
@@ -71,7 +71,7 @@ list changes. See [network permissions](../../docs/network.md).
 ## Port scope
 
 The generated crate keeps upstream driver code and replaces the native
-transport, trust configuration and resolver calls. Its [stream adapter](../../bindings/rust/wasmd-mongodb/adapter/stream.rs)
+transport, trust configuration and resolver calls. Its [stream adapter](../../crates/wasmd-mongodb/adapter/stream.rs)
 implements Tokio AsyncRead and AsyncWrite on nonblocking WASI descriptors.
 When a socket would block, each pending direction reuses a Tokio timer with
 a bounded retry interval of 1 to 32 ms.

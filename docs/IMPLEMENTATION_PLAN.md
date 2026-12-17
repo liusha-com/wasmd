@@ -236,7 +236,7 @@ Exit criteria: met. Core 3.0: 258 files, 65,294 directives, zero failures/skips.
 Run at least the following for every commit:
 
 ```text
-cargo fmt --all -- --check
+cargo fmt --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 cargo run --locked -p wasmd-spec-test --bin wasmd-spec-test -- D:\code\spec\test\core target\core-conformance.md

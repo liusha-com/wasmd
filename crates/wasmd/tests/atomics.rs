@@ -362,16 +362,15 @@ fn hybrid_contended_rmw_and_cas() {
 }
 
 #[test]
-fn fuel_and_cancellation_prevent_atomic_side_effects() {
+fn epoch_and_cancellation_prevent_atomic_side_effects() {
     let e = engine(ExecutionBackend::Interpreter);
     let module = e.compile_text("(module (memory (export \"memory\") 1 1 shared) (func (export \"run\") i32.const 0 i32.const 1 i32.atomic.rmw.add drop atomic.fence))").unwrap();
     let mut store = e.new_store();
     let instance = e.instantiate(&module, &Linker::new(), &mut store).unwrap();
-    // Function entry and the two constants consume three units before the RMW.
-    store.set_fuel(3);
+    store.set_epoch_deadline(0);
     assert_eq!(
         instance.invoke(&mut store, "run", &[]),
-        Err(Trap::OutOfFuel)
+        Err(Trap::EpochDeadlineReached)
     );
     let mut bytes = [0; 4];
     memory(&instance).read(0, &mut bytes).unwrap();
@@ -384,17 +383,14 @@ fn fuel_and_cancellation_prevent_atomic_side_effects() {
     );
     memory(&instance).read(0, &mut bytes).unwrap();
     assert_eq!(bytes, [0; 4]);
-    store.set_fuel(4);
-    assert_eq!(
-        instance.invoke(&mut store, "run", &[]),
-        Err(Trap::OutOfFuel)
-    );
+    store.clear_epoch_deadline();
+    instance.invoke(&mut store, "run", &[]).unwrap();
     memory(&instance).read(0, &mut bytes).unwrap();
     assert_eq!(bytes, [1, 0, 0, 0]);
 }
 
 #[test]
-fn fence_without_memory_is_metered_and_requires_its_feature() {
+fn fence_without_memory_requires_its_feature() {
     let e = engine(ExecutionBackend::Interpreter);
     let module = e
         .compile_text("(module (func (export \"fence\") atomic.fence))")
@@ -405,20 +401,7 @@ fn fence_without_memory_is_metered_and_requires_its_feature() {
     );
     let mut store = e.new_store();
     let instance = e.instantiate(&module, &Linker::new(), &mut store).unwrap();
-    store.set_fuel(0);
-    assert_eq!(
-        instance.invoke(&mut store, "fence", &[]),
-        Err(Trap::OutOfFuel)
-    );
-    store.set_fuel(1);
-    assert_eq!(
-        instance.invoke(&mut store, "fence", &[]),
-        Err(Trap::OutOfFuel)
-    );
-    // One entry checkpoint plus one fence checkpoint.
-    store.set_fuel(2);
     assert_eq!(instance.invoke(&mut store, "fence", &[]), Ok(vec![]));
-    assert_eq!(store.fuel(), Some(0));
 }
 
 #[test]

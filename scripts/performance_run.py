@@ -102,8 +102,10 @@ def probe_sample(binary, out):
 
 
 def http_sample(cli, fixture, out):
-    process = popen([cli, "serve", fixture, "--listen", "127.0.0.1:0", "--data", out / "data",
-                     "--workers", "1", "--lifecycle", "fresh", "--fuel", "1000000", "--timeout-ms", "5000"],
+    data = out / "data"
+    data.mkdir(exist_ok=True)
+    process = popen([cli, "run", fixture, "-p", "127.0.0.1:0:8080", "-v", f"{data.resolve()}:/data",
+                     "--lifecycle", "fresh", "--timeout-ms", "5000"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     lines, reader = line_queue(process.stderr, out / "http.stderr")
     connection = None
@@ -152,7 +154,7 @@ def main():
     identity = {"session": str(uuid.uuid4()), "machine": platform.node(), "platform": platform.platform(),
                 "cpu": platform.processor() or platform.machine(), "toolchain": toolchain,
                 "harness_sha256": digest(args.harness), "workload_sha256": digest(args.fixture),
-                "configuration": "release/default/interpreter;fresh-http;1-worker;40-requests;8-warmups",
+                "configuration": "release/default/interpreter;fresh-http;1-client;40-requests;8-warmups",
                 "protocol": "m27-v2;paired-alternating;process-high-water-rss;instantiate-2000-warmup-20000-timed"}
     report = {"schema": 1, "pairs": [], "started_unix": time.time()}
     try:

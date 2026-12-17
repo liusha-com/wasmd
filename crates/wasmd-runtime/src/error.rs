@@ -30,8 +30,6 @@ pub enum Trap {
     CallStackExhausted,
     /// The configured operand-stack limit was exhausted.
     ValueStackExhausted,
-    /// The store ran out of execution fuel.
-    OutOfFuel,
     /// An asynchronous host function was called through the synchronous Store API.
     AsyncRequired,
     /// Execution was cooperatively cancelled through the store handle.
@@ -76,7 +74,6 @@ impl fmt::Display for Trap {
             Self::IndirectCallTypeMismatch => write!(formatter, "indirect call type mismatch"),
             Self::CallStackExhausted => write!(formatter, "call stack exhausted"),
             Self::ValueStackExhausted => write!(formatter, "value stack exhausted"),
-            Self::OutOfFuel => write!(formatter, "execution fuel exhausted"),
             Self::AsyncRequired => write!(
                 formatter,
                 "asynchronous host function requires AsyncExecutor"

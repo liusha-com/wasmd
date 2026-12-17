@@ -1,4 +1,4 @@
-//! Signed native cache keeps atomic state, wait queues and metering in the runtime.
+//! Signed native cache keeps atomic state, wait queues and cooperative scheduling in the runtime.
 use super::restore;
 use std::task::Poll;
 use wasmd::{
@@ -30,14 +30,14 @@ fn memory(instance: &Instance) -> Memory {
     memory
 }
 
-fn state(store: &Store, instance: &Instance) -> (Option<u64>, u64, [u8; 24]) {
+fn state(store: &Store, instance: &Instance) -> (u64, [u8; 24]) {
     let mut bytes = [0; 24];
     memory(instance).read(0, &mut bytes).unwrap();
-    (store.fuel(), store.cooperative_yield_count(), bytes)
+    (store.cooperative_yield_count(), bytes)
 }
 
 #[test]
-fn signed_atomic_native_call_bridge_matches_jit_and_interpreter_at_every_checkpoint() {
+fn signed_atomic_native_call_bridge_matches_jit_and_interpreter_across_yield_intervals() {
     let engines = [
         engine(ExecutionBackend::Interpreter),
         engine(ExecutionBackend::Cranelift),
@@ -52,7 +52,7 @@ fn signed_atomic_native_call_bridge_matches_jit_and_interpreter_at_every_checkpo
     assert_eq!(cached.backend_coverage(), jit.backend_coverage());
     let modules = [plain, jit, cached];
     for bits in [0, 1, 7, u32::MAX, 0x8000_0000] {
-        for fuel in 0..=18 {
+        for interval in [0, 1, 2] {
             let outcomes: Vec<_> = engines
                 .iter()
                 .zip(&modules)
@@ -61,14 +61,19 @@ fn signed_atomic_native_call_bridge_matches_jit_and_interpreter_at_every_checkpo
                     let instance = engine
                         .instantiate(module, &Linker::new(), &mut store)
                         .unwrap();
-                    store.set_fuel(fuel);
-                    store.set_cooperative_yield_interval(std::num::NonZeroU64::new(2));
+                    store.set_cooperative_yield_interval(std::num::NonZeroU64::new(interval));
                     let result = instance.invoke(&mut store, "run", &[Value::I32(bits)]);
                     (result, state(&store, &instance))
                 })
                 .collect();
-            assert_eq!(outcomes[0], outcomes[1], "JIT bits={bits} fuel={fuel}");
-            assert_eq!(outcomes[0], outcomes[2], "signed bits={bits} fuel={fuel}");
+            assert_eq!(
+                outcomes[0], outcomes[1],
+                "JIT bits={bits} interval={interval}"
+            );
+            assert_eq!(
+                outcomes[0], outcomes[2],
+                "signed bits={bits} interval={interval}"
+            );
         }
     }
 }
@@ -85,60 +90,57 @@ fn signed_wait_suspend_resume_cancel_epoch_and_drop_share_the_runtime_contract()
     let cached = restore(&engines[2], &jit);
     let modules = [plain, jit, cached];
     for mode in 0..5 {
-        for fuel in 0..=9 {
-            let mut outcomes = Vec::new();
-            for (engine, module) in engines.iter().zip(&modules) {
-                let mut store = engine.new_store();
-                let instance = engine
-                    .instantiate(module, &Linker::new(), &mut store)
-                    .unwrap();
-                store.set_fuel(fuel);
-                let mut call = CoreContinuation::new(
-                    instance.function(2).unwrap(),
-                    vec![Value::I64(if mode == 4 { 0 } else { u64::MAX })],
-                )
+        let mut outcomes = Vec::new();
+        for (engine, module) in engines.iter().zip(&modules) {
+            let mut store = engine.new_store();
+            let instance = engine
+                .instantiate(module, &Linker::new(), &mut store)
                 .unwrap();
-                let first = call.resume(&mut store);
-                let mut trace = vec![first.clone()];
-                if first.is_pending() {
-                    trace.push(call.resume(&mut store));
-                    match mode {
-                        1 => store.cancellation_handle().cancel(),
-                        2 => {
-                            store.set_epoch_deadline(1);
-                            let _ = store.epoch_handle().increment();
-                        }
-                        _ => {}
+            let mut call = CoreContinuation::new(
+                instance.function(2).unwrap(),
+                vec![Value::I64(if mode == 4 { 0 } else { u64::MAX })],
+            )
+            .unwrap();
+            let first = call.resume(&mut store);
+            let mut trace = vec![first.clone()];
+            if first.is_pending() {
+                trace.push(call.resume(&mut store));
+                match mode {
+                    1 => store.cancellation_handle().cancel(),
+                    2 => {
+                        store.set_epoch_deadline(1);
+                        let _ = store.epoch_handle().increment();
                     }
-                    if mode == 0 {
-                        assert_eq!(
-                            instance.invoke(&mut engine.new_store(), "notify", &[]),
-                            Ok(vec![Value::I32(1)])
-                        );
-                    }
-                    if mode != 3 {
-                        trace.push(call.resume(&mut store));
-                    }
-                    if mode == 1 {
-                        assert_eq!(trace.last(), Some(&Poll::Ready(Err(Trap::Cancelled))));
-                    }
-                    if mode == 2 {
-                        assert_eq!(
-                            trace.last(),
-                            Some(&Poll::Ready(Err(Trap::EpochDeadlineReached)))
-                        );
-                    }
+                    _ => {}
                 }
-                drop(call);
-                assert_eq!(
-                    instance.invoke(&mut engine.new_store(), "notify", &[]),
-                    Ok(vec![Value::I32(0)])
-                );
-                outcomes.push((trace, state(&store, &instance)));
+                if mode == 0 {
+                    assert_eq!(
+                        instance.invoke(&mut engine.new_store(), "notify", &[]),
+                        Ok(vec![Value::I32(1)])
+                    );
+                }
+                if mode != 3 {
+                    trace.push(call.resume(&mut store));
+                }
+                if mode == 1 {
+                    assert_eq!(trace.last(), Some(&Poll::Ready(Err(Trap::Cancelled))));
+                }
+                if mode == 2 {
+                    assert_eq!(
+                        trace.last(),
+                        Some(&Poll::Ready(Err(Trap::EpochDeadlineReached)))
+                    );
+                }
             }
-            assert_eq!(outcomes[0], outcomes[1], "JIT mode={mode} fuel={fuel}");
-            assert_eq!(outcomes[0], outcomes[2], "signed mode={mode} fuel={fuel}");
+            drop(call);
+            assert_eq!(
+                instance.invoke(&mut engine.new_store(), "notify", &[]),
+                Ok(vec![Value::I32(0)])
+            );
+            outcomes.push((trace, state(&store, &instance)));
         }
+        assert_eq!(outcomes[0], outcomes[1], "JIT mode={mode}");
+        assert_eq!(outcomes[0], outcomes[2], "signed mode={mode}");
     }
 }
 

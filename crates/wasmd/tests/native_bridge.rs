@@ -18,13 +18,11 @@ fn component_async_callbacks_execute_native_sites_and_return_the_store() {
     let component = e.compile_component(bytes).unwrap();
     assert!(component.backend_coverage().hybrid_functions() > 0);
     let mut store = e.new_store();
-    store.set_fuel(1000);
     let instance = e
         .instantiate_component(&component, &wasmd::ComponentLinker::new(), &mut store)
         .unwrap();
     let executor = wasmd::AsyncExecutor::default();
     for (name, expected) in [("run", 42), ("run", 42), ("stackful", 43)] {
-        let before = store.fuel().unwrap();
         let (returned, result) = instance
             .invoke_async(&executor, store, name, vec![])
             .unwrap()
@@ -32,7 +30,6 @@ fn component_async_callbacks_execute_native_sites_and_return_the_store() {
             .into_parts();
         store = returned;
         assert_eq!(result.unwrap(), Some(wasmd::CanonicalValue::U32(expected)));
-        assert!(store.fuel().unwrap() < before);
     }
 }
 
@@ -65,7 +62,7 @@ const STATEFUL: &str = r#"(module
         i32.const 65536 i32.load))"#;
 
 #[test]
-fn every_fuel_boundary_preserves_calls_memory_tables_globals_and_effect_order() {
+fn native_bridge_preserves_calls_memory_tables_globals_and_effect_order() {
     let engines = [
         engine(ExecutionBackend::Interpreter, 100),
         engine(ExecutionBackend::Cranelift, 100),
@@ -84,57 +81,52 @@ fn every_fuel_boundary_preserves_calls_memory_tables_globals_and_effect_order() 
         (1, 1, 0)
     );
     assert_eq!(coverage.native_instruction_sites(), 3);
-    for fuel in 0..50 {
-        let mut outcomes = Vec::new();
-        for (engine, module) in engines.iter().zip(&modules) {
-            let observations = Arc::new(Mutex::new(Vec::new()));
-            let seen = observations.clone();
-            let mut linker = Linker::new();
-            linker.define(
-                "host",
-                "observe",
-                Extern::Function(Func::host_with_caller(
-                    FunctionType {
-                        parameters: vec![I32],
-                        results: vec![I32],
-                    },
-                    move |caller, args| {
-                        let mut bytes = [0; 4];
-                        caller.memory(0).unwrap().read(0, &mut bytes)?;
-                        seen.lock().unwrap().push(u32::from_le_bytes(bytes));
-                        Ok(args.to_vec())
-                    },
-                )),
-            );
-            let mut store = engine.new_store();
-            let instance = engine.instantiate(module, &linker, &mut store).unwrap();
-            store.set_fuel(fuel);
-            let result = instance.invoke(&mut store, "run", &[Value::I32(19)]);
-            let Some(Extern::Global(global)) = instance.export("g") else {
-                panic!("global");
-            };
-            let Some(Extern::Memory(memory)) = instance.export("memory") else {
-                panic!("memory");
-            };
-            let mut first = [0; 4];
-            let mut second = [0; 4];
-            memory.read(0, &mut first).unwrap();
-            let grown = memory.read(65536, &mut second);
-            if fuel == 49 {
-                assert_eq!(result, Ok(vec![Value::I32(43)]));
-            }
-            outcomes.push((
-                result,
-                store.fuel(),
-                global.get().unwrap(),
-                first,
-                second,
-                grown,
-                observations.lock().unwrap().clone(),
-            ));
-        }
-        assert_eq!(outcomes[0], outcomes[1], "fuel boundary {fuel}");
+    let mut outcomes = Vec::new();
+    for (engine, module) in engines.iter().zip(&modules) {
+        let observations = Arc::new(Mutex::new(Vec::new()));
+        let seen = observations.clone();
+        let mut linker = Linker::new();
+        linker.define(
+            "host",
+            "observe",
+            Extern::Function(Func::host_with_caller(
+                FunctionType {
+                    parameters: vec![I32],
+                    results: vec![I32],
+                },
+                move |caller, args| {
+                    let mut bytes = [0; 4];
+                    caller.memory(0).unwrap().read(0, &mut bytes)?;
+                    seen.lock().unwrap().push(u32::from_le_bytes(bytes));
+                    Ok(args.to_vec())
+                },
+            )),
+        );
+        let mut store = engine.new_store();
+        let instance = engine.instantiate(module, &linker, &mut store).unwrap();
+        let result = instance.invoke(&mut store, "run", &[Value::I32(19)]);
+        let Some(Extern::Global(global)) = instance.export("g") else {
+            panic!("global");
+        };
+        let Some(Extern::Memory(memory)) = instance.export("memory") else {
+            panic!("memory");
+        };
+        let mut first = [0; 4];
+        let mut second = [0; 4];
+        memory.read(0, &mut first).unwrap();
+        let grown = memory.read(65536, &mut second);
+        assert_eq!(result, Ok(vec![Value::I32(43)]));
+        assert_eq!(*observations.lock().unwrap(), [22]);
+        outcomes.push((
+            result,
+            global.get().unwrap(),
+            first,
+            second,
+            grown,
+            observations.lock().unwrap().clone(),
+        ));
     }
+    assert_eq!(outcomes[0], outcomes[1]);
 }
 
 #[test]
@@ -153,27 +145,22 @@ fn native_paths_preserve_value_stack_limits_and_trap_priority() {
                 .iter()
                 .map(|e| e.compile_text(source).unwrap())
                 .collect();
-            for fuel in 0..12 {
-                let results: Vec<_> = engines
-                    .iter()
-                    .zip(&modules)
-                    .map(|(e, m)| {
-                        let mut store = e.new_store();
-                        let instance = e.instantiate(m, &Linker::new(), &mut store).unwrap();
-                        store.set_fuel(fuel);
-                        let result =
-                            instance.invoke(&mut store, "run", &[Value::I32(20), Value::I32(22)]);
-                        (result, store.fuel())
-                    })
-                    .collect();
-                assert_eq!(results[0], results[1], "stack {limit}, fuel {fuel}");
-            }
+            let results: Vec<_> = engines
+                .iter()
+                .zip(&modules)
+                .map(|(e, m)| {
+                    let mut store = e.new_store();
+                    let instance = e.instantiate(m, &Linker::new(), &mut store).unwrap();
+                    instance.invoke(&mut store, "run", &[Value::I32(20), Value::I32(22)])
+                })
+                .collect();
+            assert_eq!(results[0], results[1], "stack {limit}");
         }
     }
 }
 
 #[test]
-fn traps_after_native_arithmetic_keep_the_interpreter_diagnostic_and_fuel() {
+fn traps_after_native_arithmetic_keep_the_interpreter_diagnostic() {
     for (body, trap) in [
         ("i32.const 0 i32.div_s", Trap::IntegerDivisionByZero),
         ("drop unreachable", Trap::Unreachable),
@@ -191,10 +178,9 @@ fn traps_after_native_arithmetic_keep_the_interpreter_diagnostic_and_fuel() {
             let m = e.compile_text(&source).unwrap();
             let mut store = e.new_store();
             let instance = e.instantiate(&m, &Linker::new(), &mut store).unwrap();
-            store.set_fuel(50);
             let result = instance.invoke(&mut store, "run", &[]);
             assert_eq!(result, Err(trap.clone()));
-            results.push((result, store.fuel()));
+            results.push(result);
         }
         assert_eq!(results[0], results[1]);
     }
@@ -239,7 +225,6 @@ fn suspended_native_frame_keeps_gc_roots_and_resumes_without_replaying_import() 
         )),
     );
     let mut store = e.new_store();
-    store.set_fuel(50);
     let instance = e.instantiate(&m, &linker, &mut store).unwrap();
     let mut call =
         wasmd_runtime::CoreContinuation::new(instance.function(1).unwrap(), vec![]).unwrap();
@@ -343,7 +328,7 @@ fn nested_components_use_prepared_native_core_and_round_trip_cache() {
 }
 
 #[test]
-fn mixed_integer_native_sites_match_bit_patterns_and_fuel() {
+fn mixed_integer_native_sites_match_bit_patterns() {
     let source = r#"(module (func (export "run") (param i32 i32 i64 i64) (result i32 i64)
         local.get 0 local.get 1 i32.add local.get 0 i32.sub local.get 1 i32.mul
         local.get 2 local.get 3 i64.add local.get 2 i64.sub local.get 3 i64.mul))"#;
@@ -380,15 +365,11 @@ fn mixed_integer_native_sites_match_bit_patterns_and_fuel() {
         let results: Vec<_> = instances
             .iter()
             .zip(&mut stores)
-            .map(|(instance, store)| {
-                store.set_fuel(100);
-                let result = instance.invoke(store, "run", &args);
-                (result, store.fuel())
-            })
+            .map(|(instance, store)| instance.invoke(store, "run", &args))
             .collect();
         assert_eq!(results[0], results[1]);
         assert_eq!(
-            results[1].0,
+            results[1],
             Ok(vec![
                 Value::I32((!low).wrapping_mul(!low)),
                 Value::I64((!state).wrapping_mul(!state))
@@ -426,11 +407,10 @@ fn loop_tail_calls_and_exception_handlers_cross_native_sites() {
         );
         let m = e.compile_text(source).unwrap();
         let mut store = e.new_store();
-        store.set_fuel(5000);
         let instance = e.instantiate(&m, &Linker::new(), &mut store).unwrap();
         let result = instance.invoke(&mut store, "run", &[]);
         assert_eq!(result, Ok(vec![Value::I32(42)]));
-        outcomes.push((result, store.fuel()));
+        outcomes.push(result);
     }
     assert_eq!(outcomes[0], outcomes[1]);
 }

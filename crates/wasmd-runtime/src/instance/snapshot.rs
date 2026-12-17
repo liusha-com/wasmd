@@ -115,7 +115,7 @@ impl ImageValue {
 impl InstancePre {
     /// Captures initialization in a private temporary Store under the supplied Store's policy.
     /// No imports or start function are allowed; GC-allocating initializers are rejected before
-    /// evaluation. The caller's fuel, GC roots and failed-instance list are untouched.
+    /// evaluation. The caller's GC roots and failed-instance list are untouched.
     ///
     /// # Errors
     /// Rejects unsupported modules, oversized payloads, interruption or invalid initialization.

@@ -17,7 +17,7 @@ fn count(snapshot: &Snapshot, op: Op, artifact: Artifact, outcome: Outcome) -> u
 }
 
 #[test]
-fn engine_host_trap_and_fuel_on_each_backend() {
+fn engine_host_trap_on_each_backend() {
     for backend in BACKENDS {
         let metrics = Metrics::new(100);
         let engine = Engine::new(
@@ -46,7 +46,6 @@ fn engine_host_trap_and_fuel_on_each_backend() {
         );
         let mut store = engine.new_store();
         let instance = engine.instantiate(&module, &linker, &mut store).unwrap();
-        store.set_fuel(1000);
         assert_eq!(
             instance.invoke(&mut store, "secret-ok", &[]).unwrap(),
             [Value::I32(42)]
@@ -65,11 +64,6 @@ fn engine_host_trap_and_fuel_on_each_backend() {
             1
         );
         assert_eq!(snapshot.traps(ObservedTrap::Fault), Some(1));
-        assert_eq!(snapshot.fuel_remaining, store.fuel());
-        assert_eq!(
-            count(&snapshot, Op::Fuel, Artifact::Core, Outcome::Success),
-            2
-        );
         assert_eq!(snapshot.rejected + snapshot.dropped, 0);
         let mut exported = String::new();
         snapshot.visit(|p| {

@@ -31,16 +31,15 @@ loop resets the PC to its precomputed header; branching out of a block restores 
 height and arity. Exception unwinding uses the same pre-lowered catch metadata. Direct, indirect,
 reference and tail calls preserve the existing explicit activation stack.
 
-Fuel is still charged exactly once before every guest instruction. Cancellation, epoch and fuel
-checking share that checkpoint; the former duplicate interrupt read in the continuation loop was
-removed, while suspended host continuations retain an explicit interrupt check before every poll.
+The interpreter checks cancellation and epoch deadlines before each guest instruction.
+Suspended host continuations check for interrupts before every poll.
 No unsafe code, executable memory or native-code cache is introduced. `Value` remains an unboxed
 tagged value on the reusable operand stack.
 
 ## Differential and performance gates
 
 The runtime compares compact bytecode with the retained AST reference implementation over 256
-deterministic pseudo-random arithmetic inputs. Results, traps and remaining fuel must match exactly.
+deterministic pseudo-random arithmetic inputs. Results and traps must match exactly.
 Dedicated vectors cover divide-by-zero, nested blocks, branches, loops, indirect/reference/tail
 calls, exceptions, memory, SIMD and GC; the locked Core suite remains the authoritative broad
 compatibility gate.
@@ -68,8 +67,8 @@ bash scripts/check-benchmark.sh --baseline target/m11-benchmark.json \
    control ranges, catch metadata and block arities.
 2. `[x]` Production continuation execution uses compact bytecode without per-step instruction
    cloning or AST path reconstruction.
-3. `[x]` Fuel/trap/cancellation/epoch semantics remain exact; host suspension stays interruptible.
-4. `[x]` AST/bytecode randomized differential tests match values, traps and remaining fuel.
+3. `[x]` Trap/cancellation/epoch semantics remain exact; host suspension stays interruptible.
+4. `[x]` AST/bytecode randomized differential tests match values and traps.
 5. `[x]` Backend/cache compatibility is advanced to interpreter version 2.
 6. `[x]` Same-host release performance stays within the M18 regression budget and records
    long-basic-block interpreter throughput.

@@ -101,7 +101,7 @@ and other runtime subsystems still have separate allocation behavior.
 ### Lifetime and telemetry
 
 The public facade re-exports `GcStats`; `Store::gc_stats()` takes a constant-size,
-mutex-protected snapshot without a heap scan, collection or fuel consumption.
+mutex-protected snapshot without a heap scan or collection.
 
 | Metric group | Meaning |
 |---|---|
@@ -116,7 +116,7 @@ mutex-protected snapshot without a heap scan, collection or fuel consumption.
 Cumulative counters saturate; current charges use checked admission and exact lifetime
 refunds. Pause timing starts before candidate enumeration and ends after weak-registry
 cleanup, before publication of the statistics. It includes lock waits and object destruction
-within that call, is nondeterministic, and is not included in deterministic guest fuel.
+within that call and varies with the host workload.
 Work counters describe completed calls, not a resumable collector or a complete measure of
 CPU work (hashing, destruction and locking are not separately counted).
 

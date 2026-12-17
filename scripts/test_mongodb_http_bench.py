@@ -46,15 +46,15 @@ class Checks(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "client_changed"):
             reply(probe, client="c", number=2)
 
-    def test_503_is_not_always_backpressure(self):
+    def test_any_503_fails_the_request(self):
         probe = bench["Probe"](80)
-        with self.assertRaisesRegex(RuntimeError, "queue_full"):
-            reply(probe, status=503, data={"error": {"code": "WASMD_SERVE_BUSY"}})
+        with self.assertRaisesRegex(RuntimeError, "http_503"):
+            reply(probe, status=503, data={"error": {"code": "WASMD_SERVE_CAPACITY"}})
         with self.assertRaisesRegex(RuntimeError, "http_503"):
             reply(probe, status=503, data={"error": "database unavailable"})
 
     def test_latency_counts_only_successes(self):
-        calls = iter([None, "queue_full", None, "queue_full", None, None, None])
+        calls = iter([None, "http_503", None, "http_503", None, None, None])
 
         def run():
             failure = next(calls)
@@ -64,7 +64,7 @@ class Checks(unittest.TestCase):
         stats = bench["load"](run, 7, 3)
         self.assertEqual(stats["attempts"], 7)
         self.assertEqual(stats["successes"], 5)
-        self.assertEqual(stats["errors"], {"queue_full": 2})
+        self.assertEqual(stats["errors"], {"http_503": 2})
         latency = stats["latency_ms"]
         self.assertLessEqual(latency["p50"], latency["p95"])
         self.assertLessEqual(latency["p95"], latency["p99"])
@@ -80,11 +80,51 @@ class Checks(unittest.TestCase):
         self.assertFalse(bench["stable_pool"](metrics, 1))
         metrics["retained_connections"] = 2
         self.assertTrue(bench["stable_pool"](metrics, 1))
+        self.assertFalse(bench["stable_pool"](metrics, 0))
         self.assertFalse(bench["stable_pool"](metrics, 3))
 
+    def test_report_uses_observed_clients_and_excludes_health_only_instances(self):
+        measure = bench["benchmark"]
+        path = Path(__file__)
+        args = SimpleNamespace(wasmd=path, guest=path, requests=6, concurrency=3)
+        probe = SimpleNamespace(request=lambda path: {"ok": True}, clients={"a": "1", "b": "2"},
+                                calls={("a", 1), ("b", 1), ("c", 1)})
+        stats = {"successes": 3, "errors": {}}
+        snapshots = iter([
+            dict(connections=[10, 11], compressed_in=5, compressed_out=8),
+            dict(connections=[10, 11], compressed_in=9, compressed_out=12, documents=2),
+        ])
+        with patch.dict(measure.__globals__, {
+            "seed": lambda probe: {"1": {}, "2": {}}, "check_page": lambda *args: None,
+            "load": lambda *args: stats, "snapshot": lambda server: next(snapshots),
+        }):
+            report = measure(args, None, probe)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["database_clients"], 2)
+        self.assertEqual(report["concurrency"], 3)
+
+    def test_concurrent_pool_warmup_precedes_baseline_and_propagates_errors(self):
+        measure = bench["benchmark"]
+        args = SimpleNamespace(requests=6, concurrency=2)
+        probe = SimpleNamespace(request=lambda path: {"ok": True})
+        loads = []
+
+        def load(request, count, concurrency):
+            loads.append((count, concurrency))
+            errors = {"http_500": 1} if len(loads) == 2 else {}
+            return {"successes": count - len(errors), "errors": errors}
+
+        with patch.dict(measure.__globals__, {
+            "warmup": lambda *args: 0, "seed": lambda probe: {},
+            "check_page": lambda *args: None, "load": load,
+            "snapshot": lambda server: self.fail("unexpected baseline after warm-up failure"),
+        }):
+            with self.assertRaisesRegex(RuntimeError, "http_500"):
+                measure(args, None, probe)
+        self.assertEqual(loads, [(6, 2), (2, 2)])
+
     def test_compose_credentials_and_teardown(self):
-        args = SimpleNamespace(guest=Path("guest.wasm"), wasmd=Path("wasmd"),
-                               workers=2, queue_capacity=6)
+        args = SimpleNamespace(guest=Path("guest.wasm"), wasmd=Path("wasmd"))
         server = SimpleNamespace(port="27272", password="random-test-password")
         deployment = bench["deployment"]
         with tempfile.TemporaryDirectory() as tmp, patch.dict(

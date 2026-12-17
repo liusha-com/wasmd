@@ -35,14 +35,14 @@ To verify the Rust component bindings and asynchronous request scheduling,
 run the SDK smoke test from the repository root.
 
 ```bash
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip3 --toolchain stable
 cargo build --locked -p wasmd-cli
-cargo run --manifest-path bindings/rust/component-types/Cargo.toml --locked -- --check
-cargo build --manifest-path bindings/rust/wasmd-http/Cargo.toml --locked --release --target wasm32-wasip2 --example async_counter
-python3 scripts/test-async-counter.py target/debug/wasmd bindings/rust/wasmd-http/target/wasm32-wasip2/release/examples/async_counter.wasm
+cargo run -p wasmd-meta --locked -- --check
+cargo +stable build -p wasmd-http --locked --release --target wasm32-wasip3 --example async_counter
+python3 scripts/test-async-counter.py target/debug/wasmd target/wasm32-wasip3/release/examples/async_counter.wasm
 ```
 
-The test starts a single persistent worker on a temporary loopback port.
+The test starts a persistent async service on a temporary loopback port.
 The first request waits until another handler increments the same counter.
 The test checks the returned sequence numbers and removes the service on exit.
 
@@ -65,13 +65,13 @@ host libraries. When updating the Core revision, update both the workflow and
 [baseline](../spec/baseline.json).
 
 Before pushing a release tag, review new files as well as tracked changes.
-The tag must point to the reviewed commit. To check the local v0.4.2 tag
+The tag must point to the reviewed commit. To check the local v0.5.0 tag
 against that commit on a clean branch without changing Git state, run
 
 ```bash
 git status --short --untracked-files=all
-git log --oneline --left-right HEAD...refs/tags/v0.4.2
-git rev-parse HEAD 'refs/tags/v0.4.2^{commit}'
+git log --oneline --left-right HEAD...refs/tags/v0.5.0
+git rev-parse HEAD 'refs/tags/v0.5.0^{commit}'
 ```
 
 The first two commands should print nothing and the last should print the
@@ -95,6 +95,12 @@ whole workspace. With no options, the script updates `sbom/wasmd.spdx.json`.
 
 ## Benchmarks and integration checks
 
+`bash scripts/benchmark-serve.sh --module ./api.wasm --concurrency 1,4`
+measures HTTP lifecycle policies with one and four simultaneous clients.
+The [MongoDB HTTP benchmark](../docs/mongodb-http-benchmark.md) also accepts
+`--concurrency` to set the client load. Wasmd manages server scheduling.
+Set service resource limits with [CPU and memory](../docs/compose.md).
+
 ```bash
 bash scripts/benchmark.sh --output target/current.md --json-output target/current.json
 bash scripts/check-benchmark.sh --baseline target/baseline.json --candidate target/current.json
@@ -103,17 +109,18 @@ bash scripts/check-m27.sh --output target/m27-local
 ```
 
 Supply a previously measured baseline for the comparison. The SDK tests and
-MongoDB examples build WASI Preview 2 components with `wasm32-wasip2`.
+MongoDB examples support `wasm32-wasip3` (Rust 1.100+) and `wasm32-wasip2`.
 The Core diagnostics suite uses `wasm32-unknown-unknown` for its `no_std`
-DWARF fixture, which has no WASI imports. Install both targets to run both suites.
+DWARF fixture, which has no WASI imports. Install the required targets before running the suites.
 
 ```bash
 rustup target add wasm32-wasip2 wasm32-unknown-unknown
+rustup target add wasm32-wasip3 --toolchain stable
 ```
 
 Individual suites have additional requirements, such as a locked specification
 checkout, Wasmtime, wasm-tools or a nightly Rust toolchain. See the
-[Core and threads](../spec/THREADS_BASELINE.md), [C ABI](../crates/wasmd-c-api/README.md)
+[Core and threads](../spec/THREADS_BASELINE.md)
 and [WASI interoperability](../examples/interop/m28-6/README.md) guides.
 Use `--help` on a milestone script to see its inputs. Historical acceptance
 reports retain the results from their original hosts. Their example commands

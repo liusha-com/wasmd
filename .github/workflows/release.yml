@@ -30,14 +30,16 @@ jobs:
           path: upstream-component-model
       - name: Check Bash syntax
         run: find scripts -name '*.sh' -print0 | xargs -0 -n1 bash -n
-      - run: cargo fmt --all -- --check
+      # At the virtual workspace root this checks all members. --all would also
+      # traverse the generated MongoDB dependency and its unpublished test modules.
+      - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
       - name: Verify Linux installer failure and update paths
         run: bash scripts/test-installer.sh
       - name: Test release verification
         run: bash scripts/test-release-verifier.sh
-      - name: Verify maintained HTTP transport publication contract
+      - name: Verify shared HTTP transport and keep-alive concurrency
         run: bash scripts/check-http-transport.sh
       - name: Verify locked Component Model profile
         run: cargo run --locked -p wasmd-cli -- test-component upstream-component-model --revision d98a0c4553fba25d707810777a589bf17a068db6 --report target/component-model-conformance.md --json
@@ -50,20 +52,45 @@ jobs:
           rustup target add wasm32-wasip2
           rustc --target wasm32-wasip2 -O -C strip=symbols examples/hello.rs -o target/hello.wasm
           cargo run --locked -p wasmd-cli -- run target/hello.wasm | grep -Fx 'Hello, world from Rust on Wasmd!'
+      - name: Exercise Rust WASI Preview 3 commands and HTTP services
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-wasip3 --no-self-update
+          export RUSTUP_TOOLCHAIN=1.100.1
+          rustc --target wasm32-wasip3 -O -C strip=symbols examples/wasip3-command.rs -o target/wasip3-command.wasm
+          target/debug/wasmd build -f examples/wasip3-http/wasmd.yaml
+          python3 scripts/test-wasip3.py target/debug/wasmd target/wasip3-command.wasm examples/wasip3-http/dist/wasip3_http.wasm
+          cargo check -p wasmd-sdk --locked --target wasm32-wasip3 --no-default-features --features net
+      - name: Exercise the standalone MongoDB client on WASI Preview 2 and 3
+        run: |
+          cargo test --locked --workspace --manifest-path examples/mongodb/Cargo.toml
+          cargo build --locked --release --manifest-path examples/mongodb/Cargo.toml --target wasm32-wasip2
+          cargo +1.100.1 build --locked --release --manifest-path examples/mongodb/Cargo.toml --target wasm32-wasip3
+          for target in wasm32-wasip2 wasm32-wasip3; do
+            python3 examples/mongodb/test-guest.py target/debug/wasmd "examples/mongodb/target/$target/release/wasmd-mongodb-example.wasm"
+          done
+      - name: Verify Preview 3 persistent HTTP workers and MongoDB client pools
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/preview3
+          CARGO_TARGET_WASM32_WASIP3_RUNNER: ${{ github.workspace }}/target/debug/wasmd run --timeout-ms 60000
+        run: |
+          cargo build -p wasmd-http --locked --release --target wasm32-wasip3 --example async_counter
+          python3 scripts/test-async-counter.py target/debug/wasmd "$CARGO_TARGET_DIR/wasm32-wasip3/release/examples/async_counter.wasm"
+          cargo test -p wasmd-sdk --locked --target wasm32-wasip3 --release --all-features --test client_pool -- -- --test-threads=1
+          cargo test -p wasmd-mongodb-driver --locked --target wasm32-wasip3 --release --lib -- -- --test-threads=1
+          python3 examples/mongodb-official/test-shutdown.py target/debug/wasmd --target wasm32-wasip3
+          target/debug/wasmd build -f examples/mongodb-http/wasmd.yaml
       - name: Verify SDK component metadata and concurrent HTTP requests
         run: |
-          cargo run --manifest-path bindings/rust/component-types/Cargo.toml --locked -- --check
-          cargo build --manifest-path bindings/rust/wasmd-http/Cargo.toml --locked --release --target wasm32-wasip2 --example async_counter
-          python3 scripts/test-async-counter.py target/debug/wasmd bindings/rust/wasmd-http/target/wasm32-wasip2/release/examples/async_counter.wasm
+          cargo run -p wasmd-meta --locked -- --check
+          cargo build -p wasmd-http --locked --release --target wasm32-wasip2 --example async_counter
+          python3 scripts/test-async-counter.py target/debug/wasmd target/wasm32-wasip2/release/examples/async_counter.wasm
       - name: Check MongoDB shutdown in a single-threaded WASI guest
-        run: python3 examples/mongodb-official/test-shutdown.py target/debug/wasmd
-      - name: Verify the Rust SDK and its WASI client pool
-        working-directory: bindings/rust/wasmd-sdk
-        run: |
-          cargo fmt -- --check
-          cargo test --locked --all-features
-          cargo test --locked --target wasm32-wasip2 --release --all-features --test client_pool --no-run
-          ../../../target/debug/wasmd run --timeout-ms 60000 target/wasm32-wasip2/release/deps/client_pool-*.wasm -- --test-threads=1
+        run: python3 examples/mongodb-official/test-shutdown.py target/debug/wasmd --target wasm32-wasip2
+      - name: Verify the Preview 2 SDK client pool
+        env:
+          CARGO_TARGET_WASM32_WASIP2_RUNNER: ${{ github.workspace }}/target/debug/wasmd run --timeout-ms 60000
+        run: cargo test -p wasmd-sdk --locked --target wasm32-wasip2 --release --all-features --test client_pool -- -- --test-threads=1
 
   artifacts:
     permissions:
@@ -100,10 +127,9 @@ jobs:
       - name: Stage release files
         run: |
           set -euo pipefail
-          mkdir -p dist/licenses/tiny-http
+          mkdir -p dist
           install -m 755 "target/$TARGET/release/wasmd" dist/wasmd
           cp LICENSE Cargo.lock spec/wasi-02-inventory.json dist/
-          cp vendor/tiny_http/{LICENSE-MIT,LICENSE-APACHE,WASMD_PATCH.md} dist/licenses/tiny-http/
           bash scripts/generate-sbom.sh --target "$TARGET" --package wasmd-cli --output dist/wasmd.spdx.json
           rustc -vV > dist/toolchain.txt
       - name: Archive the exact release subject on its builder

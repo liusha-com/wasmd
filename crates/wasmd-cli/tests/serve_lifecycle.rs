@@ -1,9 +1,10 @@
-//! Real HTTP processes: isolation, bounded admission, snapshot fallback and start deadlines.
+//! Real HTTP processes: isolation, concurrent admission, snapshot fallback and start deadlines.
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
-    sync::{Arc, Barrier, mpsc},
+    sync::{Barrier, mpsc},
     time::{Duration, Instant},
 };
 
@@ -27,12 +28,6 @@ impl Drop for Service {
 }
 
 impl Service {
-    // Sessions and reactor counters belong to a worker. Even sequential
-    // requests can reach different workers with the default elastic pool.
-    fn start_single_worker(source: &str, arguments: &[&str]) -> Self {
-        Self::start(source, &[arguments, &["--workers", "1"]].concat())
-    }
-
     fn start(source: &str, arguments: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let module = root.path().join("service.wasm");
@@ -84,15 +79,19 @@ impl Service {
     fn event(&self, name: &str) -> serde_json::Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let line = self
-                .lines
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let event = self.next_event(deadline);
             if event["event"] == name {
                 return event;
             }
         }
+    }
+
+    fn next_event(&self, deadline: Instant) -> serde_json::Value {
+        let line = self
+            .lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
     }
 }
 
@@ -155,32 +154,111 @@ const REACTOR: &str = r#"(module
         end))"#;
 
 #[test]
-fn default_dispatch_starts_another_worker_while_one_is_reading_a_body() {
-    use std::{io::Write as _, net::TcpStream};
+fn keep_alive_burst_never_strands_an_accepted_connection() {
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpStream,
+    };
 
     let service = Service::start(REACTOR, &["--lifecycle", "persistent"]);
     let addr = service.url.strip_prefix("http://").unwrap();
-    let mut slow = TcpStream::connect(addr).unwrap();
-    slow.set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    slow.write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").unwrap();
-    // tiny_http sends 100 only when a worker actually starts reading the body.
-    let mut reader = BufReader::new(&slow);
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert!(line.contains(" 100 "), "{line}");
+    let connections: Vec<_> = (0..16)
+        .map(|_| {
+            let stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream
+        })
+        .collect();
+    // Leave every connection open. Previously the last request could stall
+    // indefinitely until an earlier keep-alive connection was closed.
+    let mut calls = HashMap::new();
+    for _ in 0..2 {
+        for mut stream in &connections {
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+        }
+        let mut counters = Vec::new();
+        for stream in &connections {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("HTTP/1.1 200 "), "{line}");
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut byte = [0];
+            reader.read_exact(&mut byte).unwrap();
+            counters.push(byte[0]);
+        }
+        // The pool grows on demand. Each persistent instance must still
+        // advance its own counter for every response across both rounds.
+        let mut expected = Vec::new();
+        for _ in &connections {
+            let metrics = service.metrics();
+            let reactor = &metrics["reactor"];
+            assert_eq!(metrics["status"], 200);
+            assert_eq!(reactor["starts"], 1);
+            let count = calls
+                .entry(reactor["worker"].as_u64().unwrap())
+                .or_insert(0u8);
+            assert_eq!(reactor["reused"], *count);
+            expected.push(41 + *count);
+            *count += 1;
+        }
+        counters.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(counters, expected);
+    }
+}
+
+#[test]
+fn parallel_uploads_do_not_reserve_an_instance_or_block_ready_requests() {
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpStream,
+    };
+    let service = Service::start(REACTOR, &["--lifecycle", "persistent"]);
+    let addr = service.url.strip_prefix("http://").unwrap();
+    let mut uploads = Vec::new();
+    for _ in 0..4 {
+        let mut slow = TcpStream::connect(addr).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        slow.write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reader = BufReader::new(slow);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains(" 100 "), "{line}");
+        uploads.push(reader);
+    }
     let response = client().post(&service.url).body("fast").send().unwrap();
     assert_eq!(response.text().unwrap(), ")fast");
-    assert_eq!(service.metrics()["reactor"]["worker"], 1);
-    slow.write_all(b"a").unwrap();
-    assert_eq!(service.metrics()["reactor"]["worker"], 0);
+    let first = service.metrics();
+    // Finish one upload at a time. The same persistent instance should
+    // handle each request in order, including the earlier fast response.
+    for (index, mut upload) in uploads.into_iter().enumerate() {
+        upload.get_mut().write_all(b"a").unwrap();
+        let mut response = Vec::new();
+        upload.read_to_end(&mut response).unwrap();
+        assert!(response.ends_with(&[42 + u8::try_from(index).unwrap(), b'a']));
+        let metrics = service.metrics();
+        assert_eq!(metrics["reactor"]["worker"], first["reactor"]["worker"]);
+        assert_eq!(metrics["reactor"]["reused"], index + 1);
+    }
 }
 
 #[test]
 fn only_persistent_reactors_retain_guest_state_across_requests() {
     let client = client();
     for policy in ["fresh", "pool", "snapshot", "persistent"] {
-        let service = Service::start_single_worker(REACTOR, &["--lifecycle", policy]);
+        let service = Service::start(REACTOR, &["--lifecycle", policy]);
         for (index, body) in [b"abc\0\xff".as_slice(), b"", b"z"].into_iter().enumerate() {
             let response = client
                 .post(&service.url)
@@ -201,15 +279,15 @@ fn only_persistent_reactors_retain_guest_state_across_requests() {
 
 #[test]
 fn failed_handlers_discard_state_and_any_staged_response() {
-    let service = Service::start_single_worker(
+    let service = Service::start(
         REACTOR,
         &[
             "--lifecycle",
             "persistent",
             "--max-body-bytes",
             "8",
-            "--fuel",
-            "2000",
+            "--timeout-ms",
+            "300",
         ],
     );
     let client = client();
@@ -230,7 +308,7 @@ fn failed_handlers_discard_state_and_any_staged_response() {
 
 #[test]
 fn request_metadata_is_scoped_to_the_current_call() {
-    let service = Service::start_single_worker(
+    let service = Service::start(
         r#"(module
             (import "wasmd_http_v1" "request_head" (func $head (param i32 i32) (result i32)))
             (import "wasmd_http_v1" "respond" (func $send (param i32 i32 i32 i32) (result i32)))
@@ -266,16 +344,9 @@ fn request_metadata_is_scoped_to_the_current_call() {
 
 #[test]
 fn execution_timeout_replaces_only_the_interrupted_session() {
-    let service = Service::start_single_worker(
+    let service = Service::start(
         REACTOR,
-        &[
-            "--lifecycle",
-            "persistent",
-            "--timeout-ms",
-            "300",
-            "--fuel",
-            "18446744073709551615",
-        ],
+        &["--lifecycle", "persistent", "--timeout-ms", "300"],
     );
     let client = client();
     let post = |body: &'static str| client.post(&service.url).body(body).send().unwrap();
@@ -332,10 +403,10 @@ const ASYNC_REACTOR: &str = r#"(module
             global.get $starts i32.const 1 i32.eq if i32.const 60000 return end
             unreachable
         end
-        ;; F: each poll fits the fuel budget individually, but the sum exceeds it.
+        ;; F: two 300ms waits exceed a 500ms deadline only when counted together.
         local.get $tag i32.const 70 i32.eq if
             global.get $polls i32.const 1 i32.add global.set $polls
-            global.get $polls i32.const 64 i32.lt_u if i32.const 1 return end
+            global.get $polls i32.const 3 i32.lt_u if i32.const 300 return end
         end
         i32.const 1024 global.get $starts i32.const 48 i32.add i32.store8
         i32.const 0 i32.const 14 i32.const 1024 local.get $len i32.const 1 i32.add call $send drop
@@ -357,6 +428,51 @@ fn overlapping_posts(
 }
 
 #[test]
+fn cooperative_requests_can_cross_the_old_upload_and_task_limit() {
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpStream,
+    };
+    // No request can finish until the last one enters the same guest.
+    let service = Service::start(
+        r#"(module
+            (import "wasmd_http_v1" "respond" (func $send (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "{\22status\22:200}")
+            (global $arrived (mut i32) (i32.const 0))
+            (func (export "wasmd_http_poll") (param i32) (param $op i32) (result i32)
+                local.get $op i32.const 2 i32.eq if i32.const 0 return end
+                local.get $op i32.eqz if
+                    global.get $arrived i32.const 1 i32.add global.set $arrived
+                end
+                global.get $arrived i32.const 65 i32.lt_u if i32.const 10 return end
+                i32.const 0 i32.const 14 i32.const 0 i32.const 0 call $send))"#,
+        &[],
+    );
+    let addr = service.url.strip_prefix("http://").unwrap();
+    let mut uploads = Vec::new();
+    for _ in 0..65 {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n").unwrap();
+        let mut status = [0; 25];
+        stream.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 100 Continue\r\n\r\n");
+        uploads.push(stream);
+    }
+    for stream in &mut uploads {
+        stream.write_all(b"x").unwrap();
+    }
+    for mut stream in uploads {
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    }
+}
+
+#[test]
 fn async_requests_share_one_instance_and_keep_their_own_bodies() {
     let service = Service::start(ASYNC_REACTOR, &[]);
     let [first, second] = overlapping_posts(&service, "Wone", "Wtwo");
@@ -366,26 +482,25 @@ fn async_requests_share_one_instance_and_keep_their_own_bodies() {
 
 #[test]
 fn async_pending_timeout_drops_only_the_expired_task() {
-    let service = Service::start_single_worker(ASYNC_REACTOR, &["--timeout-ms", "500"]);
     let client = client();
-    let response = client.post(&service.url).body("P").send().unwrap();
-    assert_eq!(response.status(), 500);
-    let body: serde_json::Value = response.json().unwrap();
-    assert_eq!(body["error"]["code"], "WASMD_SERVE_TRAP");
-    let error = service.event("wasmd.serve.error");
-    assert_eq!(error["execution"]["worker"], 0);
-    assert_eq!(error["execution"]["timeout_ms"], 500);
-    assert_eq!(error["execution"]["client_closed"], false);
-    let next = client.post(&service.url).body("ok").send().unwrap();
-    assert_eq!(next.text().unwrap(), "7ok");
+    for tag in ["P", "F"] {
+        let service = Service::start(ASYNC_REACTOR, &["--timeout-ms", "500"]);
+        let response = client.post(&service.url).body(tag).send().unwrap();
+        assert_eq!(response.status(), 500);
+        let body: serde_json::Value = response.json().unwrap();
+        assert_eq!(body["error"]["code"], "WASMD_SERVE_TRAP");
+        let error = service.event("wasmd.serve.error");
+        assert_eq!(error["execution"]["worker"], 0);
+        assert_eq!(error["execution"]["timeout_ms"], 500);
+        assert_eq!(error["execution"]["client_closed"], false);
+        let next = client.post(&service.url).body("ok").send().unwrap();
+        assert_eq!(next.text().unwrap(), "7ok");
+    }
 }
 
 #[test]
 fn async_runaway_turn_discards_the_instance_and_restores_capacity() {
-    let service = Service::start(
-        ASYNC_REACTOR,
-        &["--timeout-ms", "300", "--fuel", "18446744073709551615"],
-    );
+    let service = Service::start(ASYNC_REACTOR, &["--timeout-ms", "300"]);
     let client = client();
     let response = client.post(&service.url).body("L").send().unwrap();
     assert_eq!(response.status(), 500);
@@ -429,7 +544,7 @@ fn async_ingress_rejects_oversize_before_reading_and_serves_during_upload() {
 
 #[test]
 fn async_trap_fails_suspended_peers_and_restarts_the_instance() {
-    let service = Service::start_single_worker(ASYNC_REACTOR, &[]);
+    let service = Service::start(ASYNC_REACTOR, &[]);
     for response in overlapping_posts(&service, "T", "T") {
         assert_eq!(response.status(), 500);
     }
@@ -438,34 +553,30 @@ fn async_trap_fails_suspended_peers_and_restarts_the_instance() {
 }
 
 #[test]
-fn async_turns_share_a_fuel_budget_and_cannot_yield_after_responding() {
-    let service = Service::start_single_worker(ASYNC_REACTOR, &["--fuel", "1000"]);
+fn async_turns_have_no_default_deadline_and_cannot_yield_after_responding() {
+    let service = Service::start(ASYNC_REACTOR, &[]);
     let client = client();
     let post = |body: &'static str| client.post(&service.url).body(body).send().unwrap();
-    assert_eq!(post("F").status(), 500);
-    let error = service.event("wasmd.serve.error");
-    assert!(
-        error["message"].as_str().unwrap().contains("fuel"),
-        "{error}"
-    );
+    assert_eq!(post("F").text().unwrap(), "1F");
     assert_eq!(post("S").status(), 500);
+    let error = service.event("wasmd.serve.error");
+    assert_eq!(
+        error["execution"].get("timeout_ms"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid async HTTP poll result")
+    );
     assert_eq!(post("ok").text().unwrap(), "1ok");
 }
 
 #[test]
 fn concurrent_core_requests_echo_independent_exchange_bodies_in_every_policy() {
     for mode in ["fresh", "pool", "snapshot"] {
-        let service = Service::start(
-            &echo_source(),
-            &[
-                "--lifecycle",
-                mode,
-                "--workers",
-                "4",
-                "--queue-capacity",
-                "32",
-            ],
-        );
+        let service = Service::start(&echo_source(), &["--lifecycle", mode]);
         let client = client();
         std::thread::scope(|scope| {
             for i in 0..16 {
@@ -577,59 +688,54 @@ fn capacity_rejection_is_503_and_does_not_poison_following_requests() {
 }
 
 #[test]
-fn start_deadline_and_full_queue_are_bounded_and_recover_capacity() {
+fn simultaneous_start_deadlines_cancel_each_request_and_recover_capacity() {
+    const REQUESTS: usize = 12;
     let service = Service::start(
         r#"(module
         (func $start (loop $forever br $forever)) (start $start)
         (func (export "_start")))"#,
-        &[
-            "--lifecycle",
-            "snapshot",
-            "--workers",
-            "1",
-            "--queue-capacity",
-            "1",
-            "--timeout-ms",
-            "300",
-            "--fuel",
-            "18446744073709551615",
-        ],
+        &["--lifecycle", "snapshot", "--timeout-ms", "300"],
     );
-    let barrier = Arc::new(Barrier::new(12));
-    let statuses = std::thread::scope(|scope| {
-        let mut threads = Vec::new();
-        for _ in 0..12 {
-            let (barrier, url) = (&barrier, &service.url);
-            threads.push(scope.spawn(move || {
-                let client = client();
+    let barrier = Barrier::new(REQUESTS);
+    let client = client();
+    let url = &service.url;
+    std::thread::scope(|scope| {
+        for _ in 0..REQUESTS {
+            scope.spawn(|| {
                 barrier.wait();
                 let response = client.get(url).send().unwrap();
-                let status = response.status().as_u16();
+                assert_eq!(response.status(), 500);
                 let body: serde_json::Value = response.json().unwrap();
-                if status == 500 {
-                    assert_eq!(body["error"]["code"], "WASMD_SERVE_LINK");
-                } else {
-                    assert_eq!(body["error"]["code"], "WASMD_SERVE_BUSY");
-                }
-                status
-            }));
+                assert_eq!(body["error"]["code"], "WASMD_SERVE_LINK");
+            });
         }
-        threads
-            .into_iter()
-            .map(|thread| thread.join().unwrap())
-            .collect::<Vec<_>>()
     });
-    assert!(statuses.contains(&503));
-    assert!(statuses.contains(&500));
-    for _ in statuses.iter().filter(|status| **status == 500) {
-        let event = service.event("wasmd.serve.error");
-        assert!(
-            event["message"].as_str().unwrap().contains("cancel"),
-            "{event}"
-        );
-        assert_eq!(service.metrics()["pool"]["in_use"], 0);
+    // Concurrent starts can interleave their error and lifecycle events.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut cancelled = 0;
+    let mut completed = 0;
+    let mut released = false;
+    for _ in 0..2 * REQUESTS {
+        let event = service.next_event(deadline);
+        match event["event"].as_str() {
+            Some("wasmd.serve.error") => {
+                assert!(
+                    event["message"].as_str().unwrap().contains("cancel"),
+                    "{event}"
+                );
+                cancelled += 1;
+            }
+            Some("wasmd.serve.lifecycle") => {
+                assert_eq!(event["status"], 500);
+                released |= event["pool"]["in_use"] == 0;
+                completed += 1;
+            }
+            _ => panic!("unexpected event: {event}"),
+        }
     }
-    let next = client().get(&service.url).send().unwrap();
+    assert_eq!((cancelled, completed), (REQUESTS, REQUESTS));
+    assert!(released);
+    let next = client.get(url).send().unwrap();
     assert_eq!(next.status(), 500);
     assert_eq!(service.metrics()["pool"]["in_use"], 0);
 }
@@ -650,9 +756,6 @@ fn invalid_lifecycle_options_are_rejected_before_opening_a_service() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("wasmd_http_handle"));
     for arguments in [
         vec!["--lifecycle", "reuse-live"],
-        vec!["--workers", "0"],
-        vec!["--workers", "257"],
-        vec!["--queue-capacity", "0"],
         vec!["--pool-max-bytes", "1"],
         vec!["--lifecycle", "pool", "--snapshot-max-bytes", "1"],
         vec!["--lifecycle", "snapshot", "--snapshot-max-bytes", "-1"],

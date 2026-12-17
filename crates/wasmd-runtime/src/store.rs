@@ -55,7 +55,6 @@ pub struct Store {
     backtrace: crate::backtrace::BacktraceState,
     identity: StoreIdentity,
     config: RuntimeConfig,
-    fuel: Option<u64>,
     call_depth: u32,
     gc_objects: Vec<Weak<GcObject>>,
     gc_accounting: crate::gc::GcAccounting,
@@ -174,7 +173,7 @@ impl Store {
         self.backtrace.last.as_ref()
     }
 
-    /// Takes the last diagnostic without retaining guest values or changing fuel.
+    /// Takes the last diagnostic without retaining guest values.
     pub fn take_backtrace(&mut self) -> Option<crate::WasmBacktrace> {
         self.backtrace.last.take()
     }
@@ -183,7 +182,7 @@ impl Store {
         self.backtrace.last = trace;
     }
 
-    /// Creates a store without a fuel limit.
+    /// Creates a store with the supplied resource limits.
     #[must_use]
     pub fn new(config: RuntimeConfig) -> Self {
         Self::with_epoch(config, EpochHandle::default())
@@ -216,7 +215,6 @@ impl Store {
             identity: StoreIdentity::default(),
             backtrace: crate::backtrace::BacktraceState::default(),
             config,
-            fuel: None,
             call_depth: 0,
             gc_objects,
             gc_accounting: crate::gc::GcAccounting::default(),
@@ -246,22 +244,6 @@ impl Store {
     #[must_use]
     pub const fn instance_admission_rejected(&self) -> bool {
         self.admission_rejected
-    }
-
-    /// Replaces the remaining execution fuel.
-    pub const fn set_fuel(&mut self, fuel: u64) {
-        self.fuel = Some(fuel);
-    }
-
-    /// Removes the fuel limit.
-    pub const fn clear_fuel(&mut self) {
-        self.fuel = None;
-    }
-
-    /// Returns remaining fuel, or `None` when unlimited.
-    #[must_use]
-    pub const fn fuel(&self) -> Option<u64> {
-        self.fuel
     }
 
     /// Returns a thread-safe handle that may cancel this store's execution.
@@ -339,14 +321,8 @@ impl Store {
         self.config
     }
 
-    pub(crate) fn consume_fuel(&mut self) -> Result<(), Trap> {
+    pub(crate) fn checkpoint(&mut self) -> Result<(), Trap> {
         self.check_interrupt()?;
-        if let Some(fuel) = &mut self.fuel {
-            if *fuel == 0 {
-                return Err(Trap::OutOfFuel);
-            }
-            *fuel -= 1;
-        }
         if let Some(interval) = self.cooperative_yield_interval {
             self.checkpoints_since_yield = self.checkpoints_since_yield.saturating_add(1);
             if self.checkpoints_since_yield >= interval.get() {
@@ -361,28 +337,16 @@ impl Store {
     /// Performs the same instruction checkpoint used by the interpreter for a native backend.
     ///
     /// # Errors
-    /// Returns the active cancellation, epoch, or fuel trap before the instruction executes.
+    /// Returns a cancellation or epoch-deadline trap before the instruction executes.
     pub fn native_checkpoint(&mut self) -> Result<(), Trap> {
-        self.consume_fuel()
+        self.checkpoint()
     }
 
     pub(crate) const fn native_execution_allowed(&self) -> bool {
         self.cooperative_yield_interval.is_none()
     }
 
-    pub(crate) fn consume_fuel_batch(&mut self, amount: u64) -> Result<(), Trap> {
-        self.check_interrupt()?;
-        if let Some(fuel) = &mut self.fuel {
-            if *fuel < amount {
-                *fuel = 0;
-                return Err(Trap::OutOfFuel);
-            }
-            *fuel -= amount;
-        }
-        Ok(())
-    }
-
-    /// Checks cancellation and epoch deadlines without consuming guest fuel.
+    /// Checks cancellation and epoch deadlines without yielding.
     ///
     /// Host-side schedulers must call this while waiting outside the interpreter.
     ///
@@ -521,7 +485,7 @@ impl Store {
 
     /// Returns lifetime and collector statistics for this allocation domain.
     /// Store clones share the ledger; fresh Stores (including pooled Stores) do not.
-    /// This does not collect or scan the heap, and does not consume fuel.
+    /// This does not collect or scan the heap.
     #[must_use]
     pub fn gc_stats(&self) -> GcStats {
         self.gc_accounting.snapshot()
@@ -541,7 +505,7 @@ impl Store {
     ///
     /// # Errors
     /// Returns cancellation/epoch traps at entry, preserving progress and pending ownership.
-    /// Guest fuel is not consumed; cancellation arriving during a batch is observed next call.
+    /// Cancellation arriving during a batch is observed next call.
     pub fn collect_gc_step(
         &mut self,
         budget: crate::GcWorkBudget,
@@ -589,7 +553,7 @@ impl Store {
     }
 
     /// Restarts bounded enumeration at the next step. Does not drop a pending batch,
-    /// run destructors, collect or consume fuel; pending pins still require release.
+    /// run destructors or collect. Pending pins still require release.
     pub fn restart_gc_pass(&mut self) {
         self.gc_step.reset_cursor();
     }

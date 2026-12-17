@@ -704,7 +704,7 @@ impl InstancePool {
 
     /// Creates a fresh Store using this pool's reusable GC tracking arena.
     ///
-    /// The Store's execution state, identity, fuel, cancellation handle and epoch deadline are
+    /// The Store's execution state, identity, cancellation handle and epoch deadline are
     /// always fresh. Dropping the wrapper collects unreachable cycles, releases failed instances,
     /// scrubs tracking entries, and returns only the empty arena allocation to the pool.
     #[must_use]

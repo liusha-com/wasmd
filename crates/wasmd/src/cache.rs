@@ -3,27 +3,18 @@ use sha2::{Digest, Sha256};
 
 const MAGIC: [u8; 8] = *b"WDCACHE\0";
 const COMPONENT_MAGIC: [u8; 8] = *b"WCCACHE\0";
-const FORMAT_VERSION: u16 = 2;
+const FORMAT_VERSION: u16 = 3;
 const DIGEST_LENGTH: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Compatibility {
     features: WasmFeatures,
     backend: BackendMetadata,
-    metering_version: u32,
 }
 
 impl Compatibility {
-    pub(crate) const fn new(
-        features: WasmFeatures,
-        backend: BackendMetadata,
-        metering_version: u32,
-    ) -> Self {
-        Self {
-            features,
-            backend,
-            metering_version,
-        }
+    pub(crate) const fn new(features: WasmFeatures, backend: BackendMetadata) -> Self {
+        Self { features, backend }
     }
 }
 
@@ -42,7 +33,6 @@ fn encode_with_magic(magic: [u8; 8], wasm: &[u8], compatibility: Compatibility) 
     header.extend_from_slice(&compatibility.features.bits().to_le_bytes());
     header.push(compatibility.backend.backend().id());
     header.extend_from_slice(&compatibility.backend.version().to_le_bytes());
-    header.extend_from_slice(&compatibility.metering_version.to_le_bytes());
     header.extend_from_slice(&u64::try_from(wasm.len()).unwrap_or(u64::MAX).to_le_bytes());
 
     let mut output = Vec::with_capacity(MAGIC.len() + 6 + header.len() + wasm.len() + 32);
@@ -103,9 +93,6 @@ fn decode_with_magic(magic: [u8; 8], cache: &[u8], expected: Compatibility) -> R
     }
     if header.u32("invalid backend version")? != expected.backend.version() {
         return Err(Error::cache("backend version mismatch"));
-    }
-    if header.u32("invalid metering version")? != expected.metering_version {
-        return Err(Error::cache("metering version mismatch"));
     }
     let payload_length = usize::try_from(header.u64("invalid payload length")?)
         .map_err(|_| Error::cache("cache payload is too large"))?;
@@ -209,8 +196,8 @@ mod tests {
     use crate::{ErrorKind, ExecutionBackend, WasmFeature, WasmFeatures};
     use sha2::{Digest, Sha256};
 
-    fn compatibility(features: WasmFeatures, metering: u32) -> Compatibility {
-        Compatibility::new(features, ExecutionBackend::Interpreter.metadata(), metering)
+    fn compatibility(features: WasmFeatures) -> Compatibility {
+        Compatibility::new(features, ExecutionBackend::Interpreter.metadata())
     }
 
     fn backend_offsets(cache: &[u8]) -> (usize, usize) {
@@ -232,35 +219,31 @@ mod tests {
     }
 
     #[test]
-    fn cache_rejects_incompatible_feature_and_metering_identity() {
-        let baseline = compatibility(WasmFeatures::CORE_3, 1);
+    fn cache_rejects_incompatible_feature_profile() {
+        let baseline = compatibility(WasmFeatures::CORE_3);
         let wasm = b"\0asm\x01\0\0\0";
 
         let restricted = WasmFeatures::CORE_3.without(WasmFeature::Simd);
-        let cache = encode(wasm, compatibility(restricted, 1));
+        let cache = encode(wasm, compatibility(restricted));
         assert_eq!(
             decode(&cache, baseline).unwrap_err().message(),
             "feature profile mismatch"
-        );
-
-        let cache = encode(wasm, compatibility(WasmFeatures::CORE_3, 2));
-        assert_eq!(
-            decode(&cache, baseline).unwrap_err().message(),
-            "metering version mismatch"
         );
     }
 
     #[test]
     fn cache_rejects_incompatible_format_backend_and_backend_version() {
-        let baseline = compatibility(WasmFeatures::CORE_3, 1);
+        let baseline = compatibility(WasmFeatures::CORE_3);
         let wasm = b"\0asm\x01\0\0\0";
 
-        let mut cache = encode(wasm, baseline);
-        cache[8..10].copy_from_slice(&1_u16.to_le_bytes());
-        resign(&mut cache);
-        let error = decode(&cache, baseline).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Cache);
-        assert_eq!(error.message(), "unsupported cache format version");
+        for version in [1_u16, 2] {
+            let mut cache = encode(wasm, baseline);
+            cache[8..10].copy_from_slice(&version.to_le_bytes());
+            resign(&mut cache);
+            let error = decode(&cache, baseline).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Cache);
+            assert_eq!(error.message(), "unsupported cache format version");
+        }
 
         let mut cache = encode(wasm, baseline);
         let (backend, _) = backend_offsets(&cache);
@@ -283,7 +266,7 @@ mod tests {
 
     #[test]
     fn cache_parser_rejects_every_truncation_and_oversized_header() {
-        let baseline = compatibility(WasmFeatures::CORE_3, 1);
+        let baseline = compatibility(WasmFeatures::CORE_3);
         let cache = encode(b"\0asm\x01\0\0\0", baseline);
         for length in 0..cache.len() {
             assert!(

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance gates shared by the M16–M25 release checks.
+# Acceptance gates shared by the M16–M24 release checks.
 # Sourced by check-m*.sh with errexit and pipefail enabled.
 # shellcheck disable=SC2034 # Option values are consumed by the entry point.
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -32,7 +32,6 @@ milestone_init() {
             -SkipWorkspace|--skip-workspace) key=skip-workspace ;;
             -SkipCore|--skip-core) key=skip-core ;;
             -SkipReproducible|--skip-reproducible) key=skip-reproducible ;;
-            -PythonExecutable|--python-executable) key='python-executable' ;;
             -Checkpoint|--checkpoint) key=checkpoint ;;
             *) die "Unknown option: $option" ;;
         esac
@@ -49,7 +48,6 @@ milestone_init() {
             threads-spec-root) threads=$1 ;;
             component-model-root) component=$1 ;;
             stress-rounds) rounds=$1 ;;
-            python-executable) python=$1 ;;
             checkpoint)
                 case "$1" in
                     M22.1|M22.2|M22.3|M22.5) checkpoint=m22-${1##*.} ;;
@@ -67,13 +65,8 @@ milestone_init() {
     out=$root/target/$checkpoint-acceptance
     if [[ $checkpoint == m16-7 ]]; then
         out=$root/target
-        mkdir -p "$out"
-    elif [[ $checkpoint == m25-4 ]]; then
-        mkdir -p "$root/target"
-        out=$(mktemp -d "$root/target/m25-4-XXXXXXXX")
-    else
-        mkdir -p "$out"
     fi
+    mkdir -p "$out"
 }
 
 gate() {
@@ -119,13 +112,12 @@ workspace_gates() {
     case "$checkpoint" in
         m23-*) lint_packages=(-p wasmd) ;;
         m24-[45]) test_packages+=(-p wasmd-observability); lint_packages+=(-p wasmd-observability) ;;
-        m25-*) test_packages+=(-p wasmd-observability -p wasmd-c-api); lint_packages=(-p wasmd-c-api) ;;
     esac
     gate workspace cargo test --workspace --all-features --locked -j 1
     gate interpreter-only cargo test "${test_packages[@]}" --no-default-features --locked -j 1
     gate clippy cargo clippy --workspace --all-targets --all-features --locked -j 1 -- -D warnings
     gate interpreter-clippy cargo clippy "${lint_packages[@]}" --all-targets --no-default-features --locked -j 1 -- -D warnings
-    gate format cargo fmt --all -- --check
+    gate format cargo fmt --check
     if [[ $checkpoint == m23-* ]]; then gate fuzz-format cargo fmt --manifest-path fuzz/Cargo.toml -- --check; fi
     gate diff-check git diff --check
 }
@@ -171,25 +163,3 @@ require_example() {
 }
 
 milestone_done() { printf '%s acceptance passed. Reports: %s\n' "$checkpoint" "$out"; }
-
-c_api_acceptance() {
-    local native_check=$1 mode features round
-    bash "$scripts/check-spec.sh" --spec-root "$core"
-    threads_baseline clean
-    dwarf_fixture
-    workspace_gates
-    if [[ $native_check == linkage ]]; then
-        gate abi-check cargo run -p wasmd-c-api-tools --locked -j 1 -- check
-    fi
-    gate c-api-doc cargo doc -p wasmd-c-api --no-deps --all-features --locked -j 1
-    for mode in interpreter all; do
-        if [[ $mode == all ]]; then features=--all-features; else features=--no-default-features; fi
-        for ((round=1; round<=rounds; round++)); do
-            stress_test "c-api-$mode" -p wasmd-c-api "$features"
-        done
-        gate "build-$mode" cargo build -p wasmd-c-api "$features" --locked -j 1
-        gate "native-$mode" bash "$scripts/check-c-api-$native_check.sh" --output-directory "$out/native-$mode"
-    done
-    conformance
-    milestone_done
-}

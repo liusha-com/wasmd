@@ -17,7 +17,7 @@ output=$(realpath -- "$output")
 python=$(command -v -- "$python")
 python=$(realpath -e -- "$python")
 cd -- "$project_root"
-gate format cargo fmt --all -- --check
+gate format cargo fmt --check
 gate clippy cargo clippy --locked -p wasmd-bench --bin wasmd-governance-probe -- -D warnings
 gate statistics "$python" -m unittest discover -s scripts -p test_performance_gate.py -v
 gate calibration "$python" -m unittest discover -s scripts -p test_performance_calibrate.py -v

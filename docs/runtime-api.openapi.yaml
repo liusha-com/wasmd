@@ -236,9 +236,6 @@ components:
         cpus: {type: string}
         mem_limit: {type: string}
         lifecycle: {type: string}
-        workers: {$ref: '#/components/schemas/PositiveInteger'}
-        queue_capacity: {$ref: '#/components/schemas/PositiveInteger'}
-        fuel: {$ref: '#/components/schemas/PositiveInteger'}
         timeout_ms: {$ref: '#/components/schemas/PositiveInteger'}
     Workload:
       type: object

@@ -18,7 +18,7 @@ Wasmd 1.0 implements parsing, validation, instantiation, and interpretation for 
 
 ## 2. Baseline and confirmed gaps
 
-The 2026-08-27 table is a historical starting snapshot, not the current complete support inventory. See [M17](M17_ASYNC_WASI_03.md) for later WASI 0.3.0 acceptance. [M28: WASI 0.3.1](M28_WASI_031.md) was added on 2026-09-07 and prioritized by the user without waiving M25.5 or platform acceptance.
+The 2026-08-27 table is a historical starting snapshot, not the current complete support inventory. See [M17](M17_ASYNC_WASI_03.md) for later WASI 0.3.0 acceptance. [M28: WASI 0.3.1](M28_WASI_031.md) was added on 2026-09-07 and prioritized independently of platform acceptance.
 
 Executed against the worktree on 2026-08-27:
 
@@ -43,7 +43,6 @@ Result: **105 passed, 0 failed**. 1.0 release evidence remains 258 Core WAST fil
 | Async embedding | Synchronous hosts | Async Stores/hosts, cooperative yield | P1 |
 | Debugging | Structured stage errors | name/DWARF, backtraces, dumps, source maps | P2 |
 | Observability | WASI audit events | Hooks, low-cardinality metrics, tracing/OTel | P2 |
-| Multilanguage embedding | Rust API | Stable C ABI for language bindings | P2 |
 
 ## 3. Optimization inventory
 
@@ -122,7 +121,7 @@ Status markers: `[ ]`, `[~]`, `[x]`.
   - M20.3 complete: bounded memory/table/locals/operand/GC-payload/tracing-slot reuse; zero bytes/clear references on release, exported handles/continuations prevent early reclamation. Pool Stores receive fresh identity/fuel/cancellation/deadline, cancel waits/clean failed instances/unreachable cycles at destruction. No live-instance/GC-object reuse.
   - M20.4 provides in-process snapshots tied to original plans/backends, excluding imports/start/GC-constructing initializers. Checks payload budgets/Store policies; whole-buffer COW, index-rebound functions, independent globals/tables/passive segments.
   - M20.5 adds `serve --lifecycle fresh|pool|snapshot`, shared cross-request/nested-component admission, bounded image caches. Context/imports/Stores/live instances remain per-request. Bounded workers/queues, 503 capacity, initialization-to-handler cancellation timing, JSON metrics; real HTTP/cold/warm/concurrency/p95/p99/first-write COW benchmarks. Platform CI configured/unrun; parent unchecked. Local evidence: `docs/M20_INSTANCE_LIFECYCLE.md`.
-  - Final M20.5 code passes standard ThinLTO release CLI, 15,600 warm Core requests, 306 real Registry HTTP checks, 50 release regressions. HTTP fix uses exact `wasmd-tiny-http 0.12.0-wasmd.1`; manifests/licenses/scheduling/unpacked archive builds pass, replacing workspace-only Cargo patches. Crate unpublished; remote platform evidence requires actual post-push runs.
+  - M20.5 passed the standard ThinLTO release CLI, 15,600 warm Core requests, 306 real Registry HTTP checks and 50 release regressions using the former vendored transport. The current CLI shares a Hyper server across guest interfaces. See `scripts/check-http-transport.sh` for dependency and keep-alive regression checks.
 - [x] **M21: Independently gated Threads, atomics, and future Core proposals (local acceptance)**
   - [Plan/contracts](M21_THREADS_AND_ATOMICS.md). M21.1 complete: default-off `shared-memory`, memory32/64 declarations/validation, synchronized reads/writes/growth, import typing, ownership. 387 workspace, 12 targeted × 20 rounds pass; both backends 65,294 Core, 0 failed/skip. No atomics/wait/notify at this checkpoint, not full Threads; no commits/CI.
   - M21.2 default-off `atomics`: 63 memory opcodes/fence, exact natural alignment, narrow CAS truncation, 65-bit effective addresses, cross-Engine/memory SC domains. Hybrid uses the same transactions, not direct native atomic lowering. 400 workspace, 11 tests × 20, both Core 65,294 pass; 8-thread counter=8,000, strict Clippy; no commits/CI.
@@ -162,37 +161,15 @@ Status markers: `[ ]`, `[~]`, `[x]`.
   - [x] M24.2: Store/Core calls, host dispatch, and terminal trap/fuel events are integrated. Pending is not counted repeatedly; no per-instruction events or callbacks inside Drop. Workspace: 584 passed / 2 ignored; interpreter: 320 passed; 46 focused checks × 20 rounds, both Clippy configurations, formatting, and examples passed. Each backend passed 65,294 Core and 551 Threads directives, with failed/disputed/deferred/skipped all 0. Next: M24.3.
   - [x] M24.3: GC collect/step/release and pool admission/cumulative-state snapshots are integrated. Final resource refunds are counted separately from lease Drop; observers are not called in destructors or under internal locks. Workspace: 597 passed / 2 ignored; interpreter: 333 passed; (91 embedding checks + 2 lock probes) × 20 rounds, Clippy, formatting, and examples passed. Each backend passed 65,294 Core and 551 Threads directives, with failed/disputed/deferred/skipped all 0.
   - [x] M24.4: separate `wasmd-observability` crate, 66 fixed-label groups, 10 latency buckets, bounded lossy snapshots, and explicit tracing logs / OpenTelemetry Gauge bridge. No default upload or repeated summation of cumulative resource values. With the final lockfile, workspace: 612 passed / 2 ignored; minimal configuration: 346 passed; individual export features: 14 passed each; (15 adapter + 91 embedding checks + 2 lock probes) × 20 rounds, Clippy/formatting/rustdoc/examples passed. Each backend passed 65,294 Core and 551 Threads directives. Existing dependency versions and relationships are unchanged. See [metrics adapter](M24_METRICS_ADAPTER.md).
-  - [x] M24.5: explicit bounded JSON snapshots for run/Core/Component, an embedding example with budget windows, and final audit. Workspace: 622 passed / 2 ignored; minimal configuration: 346 passed; (91 embedding + 15 adapter + 7 CLI checks + 2 lock probes) × 20 rounds, strict Clippy/formatting/docs/examples passed. Each backend passed all 65,294 Core and 551 Threads directives; 180 release cells and 10 validator negative tests passed. No default uploads, periodic serve collection, network SDK pipeline, or zero-overhead claim. [Final acceptance](M24_FINAL_ACCEPTANCE.md) / [cost evidence](M24_OBSERVABILITY_COST_EVIDENCE.md). M24 is complete; no commit, push, or remote CI run. Next: M25.
-  - Hooks for compilation, instantiation, calls, host calls, traps, fuel, GC, and pool state.
+  - [x] M24.5: explicit bounded JSON snapshots for run/Core/Component, an embedding example with budget windows, and final audit. Workspace: 622 passed / 2 ignored; minimal configuration: 346 passed; (91 embedding + 15 adapter + 7 CLI checks + 2 lock probes) × 20 rounds, strict Clippy/formatting/docs/examples passed. Each backend passed all 65,294 Core and 551 Threads directives; 180 release cells and 10 validator negative tests passed. No default uploads, periodic serve collection, network SDK pipeline, or zero-overhead claim. [Final acceptance](M24_FINAL_ACCEPTANCE.md) / [cost evidence](M24_OBSERVABILITY_COST_EVIDENCE.md). M24 is complete; no commit, push, or remote CI run.
+  - Hooks for compilation, instantiation, calls, host calls, traps, GC, and pool state.
   - Provide an observer trait without third-party dependencies; keep tracing/OpenTelemetry in adapter crates.
   - Metric labels must be bounded. By default, do not record arguments, environment values, path contents, or guest data.
-- [ ] **M25: Stable C API and foundations for language bindings**
-  - Staged plan and safety contracts: [M25_C_API_AND_BINDINGS.md](M25_C_API_AND_BINDINGS.md).
-  - [x] **M25.1: Versioned C ABI foundation**. Separate `wasmd-c-api`, 10 v1 entry points, thread-bound integer handles, explicit ownership, fixed statuses/bounded error copies, Core numeric calls, and panic quarantine. Empty Linker and finite fuel by default; real Windows C11/C++17 DLL calls print `answer=42`. Workspace: 634 passed / 2 existing ignored; interpreter-only combination: 358 passed; both C API configurations: 20 × 12 each; strict Clippy/formatting passed. Each backend passed 65,294 Core / 551 Threads directives, with failed/disputed/deferred/skipped all 0. See [M25.1 acceptance](M25_1_ACCEPTANCE.md). No commit, push, or remote CI run. Continue with M25.2; parent M25 remains incomplete.
-  - [x] **M25.2: Explicit configuration, signature queries, controlled host imports, and memory-copy interfaces**. ABI 1.1 has 18 symbols, preserving default denial in older entry points. Store-level callback/context lifetimes, BUSY reentry rejection, bounded copy/grow policies, and budget tests on both backends passed. Workspace: 640 passed / 2 existing ignored; interpreter-only combination: 364 passed; both configurations: 20 × 18 C API tests each. Real C/C++ DLL calls print `host=42 memory=ok`. Each backend passed 65,294 Core / 551 Threads directives, with failed/disputed/deferred/skipped all 0. [Safety contracts](M25_2_CONTROLLED_EMBEDDING.md) / [acceptance](M25_2_ACCEPTANCE.md). No commit, push, or remote CI run. Continue with M25.3.
-  - [ ] **M25.3: Generated headers, ABI guards, and cross-platform dynamic/static library acceptance**.
-    - [x] Rust AST header generation, independent ABI 1.1 inventory, rejection of signature/status/version drift, and layout assertions.
-    - [x] Windows x86_64: workspace 647 passed / 2 existing ignored; interpreter-only combination 365 passed; both C API configurations 20 × 19 each; strict Clippy/docs/formatting passed. Each backend passed 65,294 Core / 551 Threads directives, with failed/disputed/deferred/skipped all 0.
-    - [x] Windows/Linux x86_64: C11/C++17 dynamic/static linking and 18-symbol checks passed for both library configurations. Linux additionally passed 19 C API + 6 tool tests per configuration; this does not establish full-workspace Linux or MSRV acceptance.
-    - [x] Native SDK candidate packages, per-file SHA-256 verification, and a three-platform/six-configuration CI workflow are implemented. Candidates are unsigned/unpublished; third-party license collections, SBOMs, and provenance for formal releases still need review.
-    - [ ] Actual macOS hardware/runner acceptance. CI is configured only, with no commit/push/trigger; three-platform acceptance cannot be claimed.
-    - The user confirmed that the Actions quota was exhausted: continue M25.4 locally without commits, pushes, or CI runs; macOS acceptance remains pending. Binding development can continue, but M25.3 stays open until real evidence is supplied; parent M25 is incomplete. [Implementation contracts](M25_3_ABI_AND_DISTRIBUTION.md) / [local evidence and remaining work](M25_3_ACCEPTANCE.md).
-  - [x] **M25.4: First Python binding over the C ABI and Go/.NET integration contracts**. `bindings/python` provides a separate pure-Python development package with no third-party runtime dependencies. It explicitly loads trusted native libraries and checks versions/layouts/18 entry points, with deterministic close/with, thread/process restrictions, numeric bit patterns, host-callback lifetime and exception isolation, and memory copy/grow. No native GC finalizer or implicit WASI permissions. Windows CPython 3.12 / Linux CPython 3.11 each passed 3 configurations × 20 rounds × 26 tests. Windows offline wheel building/installation, examples on both platforms, and focused Rust C API tests in both configurations passed. Go/.NET are design contracts only; macOS, free-threaded Python, extended fuzzing, and cost evaluation are outside this stage's completion claim. [Usage](../bindings/python/README.md) / [integration contracts](M25_4_LANGUAGE_BINDINGS.md) / [acceptance](M25_4_ACCEPTANCE.md). No commit, push, or remote CI run. Next: M25.5. M25.4 follow-up hardening adds startup layout/missing-symbol diagnostics, six loader negative cases, and real process-isolation probes. Windows/Linux each passed 3 configurations × 20 rounds × 32 tests; spawn on both platforms and Linux fork rejection passed. [Follow-up acceptance](M25_4_FOLLOWUP_ACCEPTANCE.md) is archived separately, preserving the initial 26-test evidence.
-  - [ ] M25.5: ABI freeze, extended fuzzing/lifetime/cost testing, and final acceptance.
-    - [x] ABI 1.1 / 18-entry-point candidate audit and version/ownership/error compatibility policies.
-    - [x] Lifetime/host-error replay, independent churn on 4 threads, and capacity recovery after failed compilation.
-    - [x] Full Windows suite: 649 passed / 2 existing ignored; both C API configurations: 20 rounds × 21 tests each.
-    - [x] Bounded Linux x86_64 ASan run: 601 seconds / 76,746 executions, no reported faults; not presented as extended testing evidence.
-    - [x] Real Release C DLL consumer cost baseline: 9 cases × 30 batches × 2 backends, plus malformed-report rejection.
-    - [ ] Multi-seed, hours-long/overnight fuzzing, actual macOS testing, and final ABI freeze sign-off.
-    See [audit](M25_5_ABI_AUDIT.md), [cost](M25_5_C_API_COST_EVIDENCE.md), and [local acceptance and remaining work](M25_5_ACCEPTANCE.md). No commit, push, or Actions run; parent M25 remains open.
-  - Opaque handles, explicit ownership, stable error objects, and ABI version negotiation.
-  - C header generation, thread-safety rules, panic isolation, and cross-platform dynamic-library tests.
-  - Python/Go/.NET bindings must use the C API or stable component interfaces.
+- **M25 retired.** See the [historical embedding reports](M25_C_API_AND_BINDINGS.md).
 - [ ] **M26: Multiple platforms and defense-in-depth hardening**
   - [x] M26.1: i686 / ARM64 / s390x-QEMU platform matrix and 256 MiB low-memory gates implemented.
   - [x] M26.2: bounded generated properties, little-endian/cache/out-of-bounds atomicity, resource-failure recovery, and concurrency stress tests.
-  - [x] M26.3: structure-aware fuzzing, extended ASan workflow with 7 targets × 3 seeds, and evidence-retention scripts.
+  - [x] M26.3: structure-aware fuzzing, AddressSanitizer runs and evidence retention for the [eight fuzz targets](../fuzz/Cargo.toml).
   - [x] M26.4: provenance/SBOM signing for final release archives, pinned Action SHAs, consumer identity verification, and local rejection drills.
   - [ ] M26.5: full platform CI, actual extended fuzzing, real release-signature verification, and maintainer sign-off on security-response drills.
     See [design and boundaries](M26_HARDENING.md), [local acceptance](M26_ACCEPTANCE.md), and [response drill](M26_SECURITY_DRILL.md). Implementation readiness does not replace external acceptance; parent M26 remains open.
@@ -229,7 +206,6 @@ M13 Engine/feature/backend boundary
 
 M15 ─> M22 GC evolution
 M13 ─> M23 diagnostics ─> M24 observability
-M13 ─> M25 C API
 all milestones ─> M26 hardening + M27 continuous governance
 ```
 

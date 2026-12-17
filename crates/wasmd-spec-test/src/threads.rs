@@ -356,11 +356,7 @@ impl Runner {
             .ok_or("expected an execution trap")?;
         if matches!(
             trap,
-            Trap::Host(_)
-                | Trap::Cancelled
-                | Trap::EpochDeadlineReached
-                | Trap::OutOfFuel
-                | Trap::AsyncRequired
+            Trap::Host(_) | Trap::Cancelled | Trap::EpochDeadlineReached | Trap::AsyncRequired
         ) {
             return Err(format!(
                 "harness/host failure is not a conformance trap: {trap}"

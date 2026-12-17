@@ -1,4 +1,4 @@
-//! Stable WASI 0.2 filesystem host interfaces.
+//! Stable WASI 0.2 and 0.3 filesystem host interfaces.
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -261,6 +261,7 @@ fn add_descriptor_io(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>, int
 
 #[allow(clippy::too_many_lines)]
 fn add_descriptor_metadata(linker: &mut ComponentLinker, interface: &str) {
+    let preview3 = is_preview3(interface);
     define_resource(
         linker,
         interface,
@@ -277,13 +278,14 @@ fn add_descriptor_metadata(linker: &mut ComponentLinker, interface: &str) {
         linker,
         interface,
         "[method]descriptor.get-type",
-        |_store, host, values| {
+        move |_store, host, values| {
             let [descriptor] = values else {
                 return Err(host_error("descriptor.get-type expects self"));
             };
             let descriptor = host.resource::<FsDescriptor>(descriptor)?;
-            Ok(Some(fs_ok(Some(CanonicalValue::Enum(
-                descriptor_type(&descriptor).into(),
+            Ok(Some(fs_ok(Some(descriptor_type_value(
+                descriptor_type(&descriptor),
+                preview3,
             )))))
         },
     );
@@ -291,13 +293,13 @@ fn add_descriptor_metadata(linker: &mut ComponentLinker, interface: &str) {
         linker,
         interface,
         "[method]descriptor.stat",
-        |_store, host, values| {
+        move |_store, host, values| {
             let [descriptor] = values else {
                 return Err(host_error("descriptor.stat expects self"));
             };
             let descriptor = host.resource::<FsDescriptor>(descriptor)?;
             Ok(Some(match descriptor_metadata(&descriptor) {
-                Ok(metadata) => fs_ok(Some(stat_value(&metadata))),
+                Ok(metadata) => fs_ok(Some(stat_value(&metadata, preview3))),
                 Err(code) => fs_err(code),
             }))
         },
@@ -607,11 +609,12 @@ fn add_open_at(linker: &mut ComponentLinker, interface: &str) {
 }
 
 fn add_stat_at(linker: &mut ComponentLinker, interface: &str) {
+    let preview3 = is_preview3(interface);
     define_resource(
         linker,
         interface,
         "[method]descriptor.stat-at",
-        |_store, host, values| {
+        move |_store, host, values| {
             let [
                 base,
                 CanonicalValue::Flags(path_flags),
@@ -633,7 +636,7 @@ fn add_stat_at(linker: &mut ComponentLinker, interface: &str) {
                 directory.symlink_metadata(path)
             };
             Ok(Some(match metadata {
-                Ok(metadata) => fs_ok(Some(stat_value(&metadata))),
+                Ok(metadata) => fs_ok(Some(stat_value(&metadata, preview3))),
                 Err(error) => fs_err(io_code(&error)),
             }))
         },
@@ -825,6 +828,24 @@ fn descriptor_type(descriptor: &FsDescriptor) -> &'static str {
     }
 }
 
+// Preview 3 uses a variant with an extensible `other(option<string>)` case.
+fn descriptor_type_value(kind: &str, preview3: bool) -> CanonicalValue {
+    if !preview3 {
+        return CanonicalValue::Enum(kind.into());
+    }
+    if kind == "unknown" {
+        CanonicalValue::Variant {
+            case: "other".into(),
+            payload: Some(Box::new(CanonicalValue::Option(None))),
+        }
+    } else {
+        CanonicalValue::Variant {
+            case: kind.into(),
+            payload: None,
+        }
+    }
+}
+
 fn descriptor_flags(descriptor: &FsDescriptor) -> CanonicalValue {
     let mut flags = Vec::new();
     if descriptor.readable {
@@ -847,29 +868,31 @@ fn timestamp_spec(value: &CanonicalValue) -> Result<Option<SystemTimeSpec>, ()> 
         ("no-change", None) => Ok(None),
         ("now", None) => Ok(Some(SystemTimeSpec::SymbolicNow)),
         ("timestamp", Some(CanonicalValue::Record(fields))) => {
-            let seconds = record_u64(fields, "seconds")?;
             let nanoseconds = record_u32(fields, "nanoseconds")?;
             if nanoseconds >= 1_000_000_000 {
                 return Err(());
             }
-            let time = UNIX_EPOCH
-                .checked_add(Duration::new(seconds, nanoseconds))
+            let time = fields
+                .iter()
+                .find(|(field, _)| field == "seconds")
+                .and_then(|(_, value)| match value {
+                    CanonicalValue::U64(seconds) => {
+                        UNIX_EPOCH.checked_add(Duration::from_secs(*seconds))
+                    }
+                    CanonicalValue::S64(seconds) if *seconds < 0 => {
+                        UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))
+                    }
+                    CanonicalValue::S64(seconds) => {
+                        UNIX_EPOCH.checked_add(Duration::from_secs(seconds.unsigned_abs()))
+                    }
+                    _ => None,
+                })
+                .and_then(|time| time.checked_add(Duration::from_nanos(u64::from(nanoseconds))))
                 .ok_or(())?;
             Ok(Some(SystemTimeSpec::Absolute(time)))
         }
         _ => Err(()),
     }
-}
-
-fn record_u64(fields: &[(String, CanonicalValue)], name: &str) -> Result<u64, ()> {
-    fields
-        .iter()
-        .find_map(|(field, value)| (field == name).then_some(value))
-        .and_then(|value| match value {
-            CanonicalValue::U64(value) => Some(*value),
-            _ => None,
-        })
-        .ok_or(())
 }
 
 fn record_u32(fields: &[(String, CanonicalValue)], name: &str) -> Result<u32, ()> {
@@ -917,11 +940,11 @@ fn create_symlink(directory: &Dir, target: &str, link: &Path) -> std::io::Result
     }
 }
 
-fn stat_value(metadata: &cap_std::fs::Metadata) -> CanonicalValue {
+fn stat_value(metadata: &cap_std::fs::Metadata, preview3: bool) -> CanonicalValue {
     CanonicalValue::Record(vec![
         (
             "type".into(),
-            CanonicalValue::Enum(file_type_name(metadata.file_type()).into()),
+            descriptor_type_value(file_type_name(metadata.file_type()), preview3),
         ),
         ("link-count".into(), CanonicalValue::U64(1)),
         ("size".into(), CanonicalValue::U64(metadata.len())),
@@ -932,6 +955,7 @@ fn stat_value(metadata: &cap_std::fs::Metadata) -> CanonicalValue {
                     .accessed()
                     .ok()
                     .map(cap_std::time::SystemTime::into_std),
+                preview3,
             ),
         ),
         (
@@ -941,6 +965,7 @@ fn stat_value(metadata: &cap_std::fs::Metadata) -> CanonicalValue {
                     .modified()
                     .ok()
                     .map(cap_std::time::SystemTime::into_std),
+                preview3,
             ),
         ),
         (
@@ -950,12 +975,23 @@ fn stat_value(metadata: &cap_std::fs::Metadata) -> CanonicalValue {
     ])
 }
 
-fn system_time_option(time: Option<SystemTime>) -> CanonicalValue {
+fn system_time_option(time: Option<SystemTime>, preview3: bool) -> CanonicalValue {
     CanonicalValue::Option(time.and_then(|time| {
-        time.duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|duration| datetime_value(duration.as_nanos()).ok())
-            .map(Box::new)
+        let duration = time.duration_since(UNIX_EPOCH);
+        if !preview3 {
+            return datetime_value(duration.ok()?.as_nanos()).ok().map(Box::new);
+        }
+        let nanos = match duration {
+            Ok(value) => i128::try_from(value.as_nanos()).ok()?,
+            Err(before) => -i128::try_from(before.duration().as_nanos()).ok()?,
+        };
+        // A negative instant still carries a positive subsecond fraction.
+        let seconds = i64::try_from(nanos.div_euclid(1_000_000_000)).ok()?;
+        let nanos = u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?;
+        Some(Box::new(CanonicalValue::Record(vec![
+            ("seconds".into(), CanonicalValue::S64(seconds)),
+            ("nanoseconds".into(), CanonicalValue::U32(nanos)),
+        ])))
     }))
 }
 
@@ -1063,14 +1099,13 @@ fn byte_list(bytes: Vec<u8>) -> CanonicalValue {
     CanonicalValue::List(bytes.into_iter().map(CanonicalValue::U8).collect())
 }
 
-// The original 0.3.0 host and Preview 2 use enum errors.
-fn uses_variant_errors(interface: &str) -> bool {
-    interface.rsplit_once('@').is_some_and(|(_, version)| {
-        version != "0.3.0" && WASI_03_SUPPORTED_VERSIONS.contains(&version)
-    })
+fn is_preview3(interface: &str) -> bool {
+    interface
+        .rsplit_once('@')
+        .is_some_and(|(_, version)| WASI_03_SUPPORTED_VERSIONS.contains(&version))
 }
 
-fn normalize_031_error(mut value: CanonicalValue, variant: bool) -> CanonicalValue {
+fn normalize_error(mut value: CanonicalValue, variant: bool) -> CanonicalValue {
     if variant {
         if let CanonicalValue::Result {
             ok: false,
@@ -1079,7 +1114,11 @@ fn normalize_031_error(mut value: CanonicalValue, variant: bool) -> CanonicalVal
         {
             if let CanonicalValue::Enum(case) = payload.as_ref() {
                 **payload = CanonicalValue::Variant {
-                    case: case.clone(),
+                    case: if case == "would-block" {
+                        "io".into()
+                    } else {
+                        case.clone()
+                    },
                     payload: None,
                 };
             }
@@ -1101,9 +1140,86 @@ fn define_resource(
     + Sync
     + 'static,
 ) {
-    let variant = uses_variant_errors(interface.as_ref());
+    let variant = is_preview3(interface.as_ref());
     linker.define_instance_resource_func(interface.as_ref(), name, move |store, host, values| {
         callback(store, host, values)
-            .map(|result| result.map(|value| normalize_031_error(value, variant)))
+            .map(|result| result.map(|value| normalize_error(value, variant)))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filesystem_values_follow_the_imported_wasi_version() {
+        for (version, preview3) in [("0.2.3", false), ("0.3.0", true), ("0.3.3", true)] {
+            let interface = format!("wasi:filesystem/types@{version}");
+            assert_eq!(is_preview3(&interface), preview3);
+            let kind = |name: &str| {
+                if preview3 {
+                    CanonicalValue::Variant {
+                        case: name.into(),
+                        payload: None,
+                    }
+                } else {
+                    CanonicalValue::Enum(name.into())
+                }
+            };
+            assert_eq!(
+                descriptor_type_value("directory", preview3),
+                kind("directory")
+            );
+            assert_eq!(
+                normalize_error(fs_err("no-entry"), preview3),
+                CanonicalValue::Result {
+                    ok: false,
+                    payload: Some(Box::new(kind("no-entry")))
+                },
+            );
+        }
+        assert_eq!(
+            descriptor_type_value("unknown", true),
+            CanonicalValue::Variant {
+                case: "other".into(),
+                payload: Some(Box::new(CanonicalValue::Option(None))),
+            }
+        );
+    }
+
+    #[test]
+    fn stat_and_set_times_round_trip_signed_and_unsigned_seconds() {
+        // Windows SystemTime has a 100 ns resolution.
+        let after = UNIX_EPOCH + Duration::new(13, 2_500);
+        let before = UNIX_EPOCH - Duration::from_nanos(100);
+        for (time, preview3, seconds, nanos) in [
+            (after, false, CanonicalValue::U64(13), 2_500),
+            (after, true, CanonicalValue::S64(13), 2_500),
+            (before, true, CanonicalValue::S64(-1), 999_999_900),
+        ] {
+            let CanonicalValue::Option(Some(instant)) = system_time_option(Some(time), preview3)
+            else {
+                panic!("expected a timestamp");
+            };
+            assert_eq!(
+                *instant,
+                CanonicalValue::Record(vec![
+                    ("seconds".into(), seconds),
+                    ("nanoseconds".into(), CanonicalValue::U32(nanos)),
+                ])
+            );
+            let input = CanonicalValue::Variant {
+                case: "timestamp".into(),
+                payload: Some(instant),
+            };
+            let Some(SystemTimeSpec::Absolute(value)) = timestamp_spec(&input).unwrap() else {
+                panic!("expected an absolute timestamp");
+            };
+            assert_eq!(value, time);
+        }
+        assert_eq!(
+            system_time_option(Some(before), false),
+            CanonicalValue::Option(None)
+        );
+    }
 }

@@ -1,4 +1,4 @@
-#![cfg(all(target_os = "wasi", target_env = "p2"))]
+#![cfg(all(target_os = "wasi", not(target_env = "p1")))]
 
 use mongodb::{
     Client,

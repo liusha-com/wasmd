@@ -39,9 +39,14 @@ struct Spec {
     cpus: Option<String>,
     mem_limit: Option<String>,
     lifecycle: Option<String>,
-    workers: Option<u32>,
-    queue_capacity: Option<u32>,
-    fuel: Option<u64>,
+    // Serialization is used solely to hash the immutable spec. Keep the
+    // old null slots so retries for unchanged workloads still match on upgrade.
+    #[serde(skip_deserializing, rename = "workers")]
+    legacy_workers: (),
+    #[serde(skip_deserializing, rename = "queue_capacity")]
+    legacy_queue: (),
+    #[serde(skip_deserializing, rename = "fuel")]
+    legacy_fuel: (),
     timeout_ms: Option<u64>,
 }
 
@@ -81,28 +86,30 @@ impl Spec {
                 .iter()
                 .chain(spec.environment.values())
                 .any(|v| v.contains('\0'))
-            || spec.fuel == Some(0)
             || spec.timeout_ms == Some(0)
-            || spec.queue_capacity == Some(0)
-            || spec.workers == Some(0)
         {
             return Err(INVALID);
         }
         Ok(spec)
     }
 
+    fn digest(&self) -> ResultApi<String> {
+        Ok(hex::encode(Sha256::digest(
+            serde_json::to_vec(self).map_err(|_| INVALID)?,
+        )))
+    }
+
     fn manifest(&self, id: &str) -> String {
-        let service = json!({
+        let mut service = json!({
             "source":"module.wasm", "on_failure":"isolate",
             "environment":self.environment, "args":self.args, "ports":self.ports,
             "allow_http":self.allow_http, "allow_tcp":self.allow_tcp,
             "allow_tls":self.allow_tls, "allow_dns":self.allow_dns,
             "cpus":self.cpus, "mem_limit":self.mem_limit, "lifecycle":self.lifecycle,
-            "workers":self.workers.map(|v|v.to_string()),
-            "queue_capacity":self.queue_capacity.map(|v|v.to_string()),
-            "fuel":self.fuel.map(|v|v.to_string()),
-            "timeout_ms":self.timeout_ms.map(|v|v.to_string()),
         });
+        if let Some(timeout) = self.timeout_ms {
+            service["timeout_ms"] = Value::String(timeout.to_string());
+        }
         // JSON is valid YAML. Escape every dollar before Compose interpolation
         // so a guest cannot read the daemon's environment through its spec.
         json!({"name":format!("node-{id}"), "services":{(id):service}})
@@ -137,6 +144,24 @@ impl Spec {
         }
         Ok(digest)
     }
+}
+
+#[test]
+fn process_limits_keep_the_same_workload_identity_across_upgrades() {
+    let Ok(spec) = Spec::parse(br#"{"source":"backend.wasm","cpus":"1.5","mem_limit":"512m"}"#)
+    else {
+        panic!("valid process limits must be accepted");
+    };
+    // Digest of the same workload before the retired options were removed.
+    assert_eq!(
+        spec.digest().ok().as_deref(),
+        Some("715e3ff2b5f062e539ecb057af4fdc2441aa0f17fa591139bb3439fc59c66660")
+    );
+    let manifest: Value = serde_json::from_str(&spec.manifest("web")).unwrap();
+    let service = &manifest["services"]["web"];
+    assert_eq!(service["cpus"], "1.5");
+    assert_eq!(service["mem_limit"], "512m");
+    assert!(service.get("timeout_ms").is_none());
 }
 
 pub(super) struct Workload<'a> {
@@ -219,9 +244,7 @@ impl Workload<'_> {
 
     pub(super) fn create(&self, modules: &Path, body: &[u8]) -> ResultApi<(u16, Value)> {
         let spec = Spec::parse(body)?;
-        let spec_hash = hex::encode(Sha256::digest(
-            serde_json::to_vec(&spec).map_err(|_| INVALID)?,
-        ));
+        let spec_hash = spec.digest()?;
         if self.dir.try_exists()? {
             if self.record()?.spec_hash != spec_hash {
                 return Err(Error(
@@ -299,11 +322,36 @@ impl Workload<'_> {
         }))
     }
 
+    // Older daemons always wrote these keys, even for the default settings.
+    // Only migrate this daemon's generated JSON, never a user's Compose file.
+    fn upgrade_manifest(&self) -> ResultApi<()> {
+        let path = self.manifest();
+        let mut doc: Value =
+            serde_json::from_reader(File::open(&path)?).map_err(|_| UNAVAILABLE)?;
+        let service = doc
+            .get_mut("services")
+            .and_then(|services| services.get_mut(self.id))
+            .and_then(Value::as_object_mut)
+            .ok_or(UNAVAILABLE)?;
+        let fields = service.len();
+        service.retain(|key, _| !matches!(key.as_str(), "workers" | "queue_capacity" | "fuel"));
+        if service.len() != fields {
+            let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
+            serde_json::to_writer(temp.as_file_mut(), &doc).map_err(|_| UNAVAILABLE)?;
+            temp.persist(path).map_err(|e| e.error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn start(&self) -> ResultApi<Value> {
         self.record()?;
+        let started = self.dir.join("started");
+        if !started.try_exists()? {
+            self.upgrade_manifest()?;
+        }
         // Claim the attempt before spawning. A lost response, a supervisor
         // crash or a daemon restart must never replay a completed command.
-        match File::create_new(self.dir.join("started")) {
+        match File::create_new(started) {
             Ok(file) => file.sync_all()?,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return self.status(),
             Err(e) => return Err(e.into()),

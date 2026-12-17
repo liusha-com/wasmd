@@ -13,7 +13,7 @@ mkdir -p -- "$output"
 output=$(realpath -- "$output")
 cd -- "$project_root"
 gate toolchain rustc -vV
-gate format cargo fmt --all -- --check
+gate format cargo fmt --check
 gate clippy cargo clippy --locked -p wasmd --test hardening -- -D warnings
 gate properties cargo test --locked -p wasmd --test hardening
 gate regressions cargo test --locked -p wasmd --test instance_pool --test shared_memory --test atomic_waits --test gc_policy

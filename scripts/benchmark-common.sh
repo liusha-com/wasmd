@@ -34,7 +34,7 @@ bench_options() {
             shift
         fi
         case $key in
-            workers|excludemetrics)
+            concurrency|excludemetrics)
                 while (($#)) && [[ $1 != -* ]]; do value+=",$1"; shift; done
                 ;;
         esac

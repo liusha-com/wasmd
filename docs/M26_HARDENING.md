@@ -2,8 +2,7 @@
 
 This milestone turns platform assumptions, resource failures, and release provenance into executable gates.
 Implementation and actual testing are recorded separately: workflow files are not successful Actions runs,
-and emulators do not replace native ARM64 acceptance. Outstanding M25 requirements for extended C ABI fuzzing,
-macOS, and freeze sign-off remain in effect.
+and emulators do not replace native ARM64 acceptance.
 
 ## Platforms and resources
 
@@ -20,8 +19,9 @@ are retained. Compilation is outside this limit; this does not promise recovery 
 - 128 fixed PRNG seeds plus empty/all-255 boundary inputs, with at most 64 operations per program. Independent
   Rust wrapping/rotate calculations produce expected results, compared with freshly compiled and deserialized-cache execution.
 - Checks for little-endian bytes at unaligned and last-valid addresses, and unchanged trailing bytes after out-of-bounds stores.
-- Capacity recovery after 256 instance resource rejections/start traps; continued calls after 64 fuel exhaustion
-  and memory.grow rejection cycles; 8 threads × 64 synchronized contention rounds with capacity 4 and exact admission/rejection counts.
+- Capacity recovery after 256 instance resource rejections or start traps and continued calls after 64 cancellation
+  and memory.grow rejection cycles. Eight threads run 64 synchronized contention rounds with capacity 4
+  and exact admission and rejection counts.
 
 Resource faults are deterministic policy rejections/guest trap injections. The global allocator is unchanged,
 and malloc-failure coverage is not claimed. Existing GC, host-panic, shared-memory, and wait tests run as regressions.
@@ -31,11 +31,14 @@ and malloc-failure coverage is not claimed. Existing GC, host-panic, shared-memo
 `structured_runtime` directly reuses this bounded driver, forming a valid executable program from every input
 instead of stopping at random-binary parsing failures. It covers the interpreter, not JIT differential testing,
 all instructions, or Component Model generation. The random `runtime` target adds memory/table/GC/stack budgets.
+A process-wide watchdog advances the epoch every 5 ms. Each input gets two ticks across instantiation
+and the exported command, so an infinite loop in either entry point can be interrupted. This deadline
+applies only to the fuzz harness.
 
-`fuzz-long.yml` runs 7 targets × 3 seeds for two ASan hours each. Each job has a three-hour timeout and uploads
-logs, corpus, artifacts, toolchain, and source/lockfile/binary hashes even on failure. The total budget is about
-42 runner-hours plus builds, scheduled weekly rather than as a PR gate; PRs retain smoke tests.
-`scripts/fuzz-hardening.sh` runs in an independent source snapshot that remains unchanged during execution:
+The [fuzz workspace](../fuzz/Cargo.toml) covers binary decoding, validation, WAT, WAST, runtime execution,
+structured programs, component maps and component annotations. Run [the hardening script](../scripts/fuzz-hardening.sh)
+from a fixed source snapshot. It runs one target with AddressSanitizer and records the seed, time budget,
+logs, corpus and hashes in a fresh directory.
 
 ```bash
 RUSTUP_TOOLCHAIN=nightly-2026-08-25 bash scripts/fuzz-hardening.sh structured_runtime 7200 2601 /absolute/new-evidence
@@ -43,8 +46,7 @@ RUSTUP_TOOLCHAIN=nightly-2026-08-25 bash scripts/fuzz-hardening.sh structured_ru
 
 Every nonzero exit, sanitizer report, timeout, or OOM requires reduction and regression coverage; a successful
 seed cannot overwrite a failure. Execution counts, actual duration, and RSS come from logs. Short local smoke
-runs do not satisfy extended-run exit criteria. The C API campaign defaults to the interpreter; M25 dual-backend
-and extended ABI acceptance remain separate requirements.
+runs do not satisfy extended-run exit criteria.
 
 ## Release identity and dependencies
 

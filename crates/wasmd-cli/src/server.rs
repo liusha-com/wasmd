@@ -16,9 +16,9 @@ use std::{
 };
 
 use deadline::RequestTimer;
+use hyper::Request;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tiny_http::{Header, Response, Server, StatusCode};
 use wasmd::{
     ComponentLinker, Config, Engine, InstanceAllocator, Linker, PoolConfig, PoolReuseConfig,
     PoolStore, SnapshotCacheConfig, Store, Trap, WasiCtx, add_wasi_to_linker,
@@ -40,13 +40,10 @@ struct ServeOptions {
     arguments: Vec<String>,
     max_body_bytes: u64,
     max_header_bytes: u64,
-    fuel: u64,
-    timeout_ms: u64,
+    timeout_ms: Option<u64>,
     allowed_http_authorities: Vec<String>,
     lifecycle: Lifecycle,
     allocator: Option<InstanceAllocator>,
-    workers: Option<usize>,
-    queue_capacity: Option<usize>,
     lifecycle_metrics: bool,
 }
 
@@ -102,6 +99,12 @@ impl std::ops::DerefMut for RequestStore {
 }
 
 impl ServeOptions {
+    fn deadline(&self, start: Instant) -> Option<Instant> {
+        // A duration beyond the host clock's range cannot expire in this process.
+        self.timeout_ms
+            .and_then(|ms| start.checked_add(Duration::from_millis(ms)))
+    }
+
     fn core_context(&self, exchange: Option<&Path>) -> Result<Arc<WasiCtx>, CliError> {
         let mut builder = self
             .network
@@ -137,8 +140,10 @@ impl ServeOptions {
             .max_stream_bytes(self.max_body_bytes)
             .max_http_header_bytes(self.max_header_bytes)
             .wall_clock()
-            .monotonic_clock()
-            .http_timeout(Duration::from_millis(self.timeout_ms));
+            .monotonic_clock();
+        if let Some(ms) = self.timeout_ms {
+            builder = builder.http_timeout(Duration::from_millis(ms));
+        }
         for argument in &self.arguments {
             builder = builder.argument(argument);
         }
@@ -186,6 +191,27 @@ struct GuestRequest {
     body_file: Option<&'static str>,
 }
 
+fn guest_head(parts: &hyper::http::request::Parts, exchange: bool) -> Result<Vec<u8>, CliError> {
+    let envelope = GuestRequest {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_owned(),
+        query: parts.uri.query().unwrap_or_default().to_owned(),
+        headers: parts
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect(),
+        body_file: exchange.then_some("/exchange/request.body"),
+    };
+    serde_json::to_vec(&envelope)
+        .map_err(|error| CliError::input(format!("cannot encode request: {error}")))
+}
+
 #[derive(Deserialize)]
 struct GuestResponse {
     status: u16,
@@ -193,23 +219,6 @@ struct GuestResponse {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     body_file: Option<String>,
-}
-
-fn server_shutdown(
-    server: &Arc<Server>,
-    private: Option<&Arc<Server>>,
-) -> Arc<dyn Fn() + Send + Sync> {
-    let public = Arc::downgrade(server);
-    let internal = private.map(Arc::downgrade);
-    Arc::new(move || {
-        // Stop accepting requests while the worker queue drains.
-        if let Some(server) = public.upgrade() {
-            server.unblock();
-        }
-        if let Some(server) = internal.as_ref().and_then(std::sync::Weak::upgrade) {
-            server.unblock();
-        }
-    })
 }
 
 pub(crate) fn service_engine(runtime: wasmd::RuntimeConfig) -> Engine {
@@ -365,10 +374,14 @@ pub(crate) fn run_service(
                 .build()
                 .map_err(|e| CliError::input(e.to_string()))?;
         }
-        ServiceArtifact::Component(_) => {
+        ServiceArtifact::Component(component) => {
+            let sdk_network = crate::sdk::uses_network(component);
+            if sdk_network {
+                crate::sdk::network_context(&options.network)?;
+            }
             options
                 .network
-                .component(Wasi02Ctx::builder(), false)?
+                .component(Wasi02Ctx::builder(), sdk_network)?
                 .build()
                 .map_err(|e| CliError::input(e.to_string()))?;
         }
@@ -399,26 +412,7 @@ pub(crate) fn run_service(
     if let ServiceArtifact::Reactor(module) | ServiceArtifact::AsyncReactor(module) = &artifact {
         reactor::check_imports(&engine, module, &options)?;
     }
-    if let ServiceArtifact::AsyncReactor(module) = &artifact {
-        async_http::serve(&engine, module, options, detached, listeners)?;
-        return Ok(json!({"ok":true,"command":"run"}).to_string());
-    }
-    let wrap = |socket| {
-        Server::from_listener(socket, None)
-            .map(Arc::new)
-            .map_err(|err| CliError::input(err.to_string()))
-    };
-    let server = wrap(listeners.public)?;
-    let private = listeners.private.map(wrap).transpose()?;
-    let public = server.server_addr().to_ip().expect("TCP listener");
-    let internal = private
-        .as_ref()
-        .map_or(public, |s| s.server_addr().to_ip().expect("TCP listener"));
-    let shutdown = Some(server_shutdown(&server, private.as_ref()));
-    let _instance = announce(&options, detached, public, internal, shutdown)?;
-    dispatch::serve_requests(&engine, &artifact, &options, &server, private);
-    // Close the listener before the instance lease is released.
-    drop(server);
+    async_http::serve(&engine, &artifact, &options, detached, listeners)?;
     Ok(json!({"ok":true,"command":"run"}).to_string())
 }
 
@@ -490,19 +484,15 @@ fn respond_request(
     artifact: &ServiceArtifact,
     options: &ServeOptions,
     worker: &mut reactor::Worker,
-    mut request: tiny_http::Request,
-) {
-    let started = Instant::now();
-    let response = handle_request(engine, artifact, options, worker, &mut request)
-        .unwrap_or_else(|error| request_error(&error));
+    request: Result<Request<Vec<u8>>, GuestResponseData>,
+    started: Instant,
+) -> GuestResponseData {
+    let response = match request {
+        Ok(request) => handle_request(engine, artifact, options, worker, request)
+            .unwrap_or_else(|error| request_error(&error)),
+        Err(response) => response,
+    };
     let status = response.status;
-    let mut outgoing =
-        Response::from_data(response.body).with_status_code(StatusCode(response.status));
-    for (name, value) in response.headers {
-        if let Ok(header) = Header::from_bytes(name.as_bytes(), value) {
-            outgoing.add_header(header);
-        }
-    }
     if options.lifecycle_metrics {
         let pool = options
             .allocator
@@ -524,7 +514,7 @@ fn respond_request(
                 "snapshots":{"hits":snapshots.hits,"captures":snapshots.captures,"fallbacks":snapshots.fallbacks,"entries":snapshots.entries,"bytes":snapshots.bytes}})
         );
     }
-    let _ = request.respond(outgoing);
+    response
 }
 
 struct GuestResponseData {
@@ -583,60 +573,45 @@ fn guest_error(error: &impl std::fmt::Display, stderr: &[u8]) -> CliError {
     result
 }
 
-#[allow(clippy::too_many_lines)]
 fn handle_component_request(
     engine: &Engine,
     component: &wasmd::Component,
     options: &ServeOptions,
-    request: &mut tiny_http::Request,
+    request: Request<Vec<u8>>,
 ) -> Result<GuestResponseData, CliError> {
-    let mut body = Vec::new();
-    request
-        .as_reader()
-        .take(options.max_body_bytes.saturating_add(1))
-        .read_to_end(&mut body)
-        .map_err(|error| CliError::input(format!("cannot read HTTP body: {error}")))?;
-    let headers = request
-        .headers()
+    let (parts, body) = request.into_parts();
+    let headers = parts
+        .headers
         .iter()
-        .map(|header| {
-            (
-                header.field.as_str().to_ascii_lowercase().to_string(),
-                header.value.as_str().as_bytes().to_vec(),
-            )
-        })
+        .map(|(name, value)| (name.to_string(), value.as_bytes().to_vec()))
         .collect::<Vec<_>>();
-    if let Some(response) = ingress_limit_response(body.len(), header_bytes(&headers), options) {
-        return Ok(response);
-    }
     let authority = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("host"))
         .and_then(|(_, value)| String::from_utf8(value.clone()).ok())
         .or_else(|| Some(options.listen.clone()));
     let incoming = IncomingHttpRequest {
-        method: request.method().as_str().to_owned(),
-        path_with_query: Some(request.url().to_owned()),
+        method: parts.method.to_string(),
+        path_with_query: parts.uri.path_and_query().map(ToString::to_string),
         scheme: Some("http".to_owned()),
         authority,
         headers,
         body,
     };
 
-    let context = options.component_context(false)?;
+    let sdk_network = crate::sdk::uses_network(component);
+    let context = options.component_context(sdk_network)?;
     let mut linker = ComponentLinker::new();
     let wasi_03 = wasmd_wasi_03::handler_export_name(component).is_some();
+    add_wasi_02_to_linker(&mut linker, &context);
     if wasi_03 {
         add_wasi_03_to_linker(&mut linker, &context);
-        // Rust reactors can import WASI 0.2 alongside a 0.3 handler. Reuse the
-        // same explicit request capabilities for both interface families.
-        add_wasi_02_to_linker(&mut linker, &context);
-    } else {
-        add_wasi_02_to_linker(&mut linker, &context);
+    }
+    if sdk_network {
+        crate::sdk::add_network_to_linker(&mut linker, &options.network)?;
     }
     let mut store = options.new_store(engine);
-    store.set_fuel(options.fuel);
-    let timer = RequestTimer::start(&store, options.timeout_ms)?;
+    let timer = RequestTimer::until(&store, options.deadline(Instant::now()))?;
     let run = |store: &mut Store| {
         let instance = engine
             .instantiate_component(component, &linker, store)
@@ -647,7 +622,7 @@ fn handle_component_request(
             handle_incoming(&instance, store, &context, incoming)
         })
     };
-    let invocation = if options.network.asynchronous {
+    let invocation = if options.network.asynchronous || sdk_network {
         store.with_async_support(run)?
     } else {
         run(&mut store)?
@@ -667,46 +642,13 @@ fn handle_request(
     artifact: &ServiceArtifact,
     options: &ServeOptions,
     worker: &mut reactor::Worker,
-    request: &mut tiny_http::Request,
+    request: Request<Vec<u8>>,
 ) -> Result<GuestResponseData, CliError> {
     if let ServiceArtifact::Component(component) = artifact {
         return handle_component_request(engine, component, options, request);
     }
-    let mut body = Vec::new();
-    request
-        .as_reader()
-        .take(options.max_body_bytes.saturating_add(1))
-        .read_to_end(&mut body)
-        .map_err(|error| CliError::input(format!("cannot read HTTP body: {error}")))?;
-    let request_header_bytes = request.headers().iter().fold(0_u64, |total, header| {
-        total.saturating_add(
-            u64::try_from(header.field.as_str().len() + header.value.as_str().len())
-                .unwrap_or(u64::MAX),
-        )
-    });
-    if let Some(response) = ingress_limit_response(body.len(), request_header_bytes, options) {
-        return Ok(response);
-    }
-    let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
-    let headers = request
-        .headers()
-        .iter()
-        .map(|header| {
-            (
-                header.field.as_str().to_ascii_lowercase().to_string(),
-                header.value.as_str().to_owned(),
-            )
-        })
-        .collect();
-    let envelope = GuestRequest {
-        method: request.method().as_str().to_owned(),
-        path: path.to_owned(),
-        query: query.to_owned(),
-        headers,
-        body_file: matches!(artifact, ServiceArtifact::Core(_)).then_some("/exchange/request.body"),
-    };
-    let head = serde_json::to_vec(&envelope)
-        .map_err(|error| CliError::input(format!("cannot encode request: {error}")))?;
+    let (parts, body) = request.into_parts();
+    let head = guest_head(&parts, matches!(artifact, ServiceArtifact::Core(_)))?;
     if let ServiceArtifact::Reactor(module) = artifact {
         return worker.handle(engine, module, options, head, body);
     }
@@ -739,8 +681,7 @@ fn handle_request_in_exchange(
         add_wasi_to_linker(&mut linker, &context);
     }
     let mut store = options.new_store(engine);
-    store.set_fuel(options.fuel);
-    let timer = RequestTimer::start(&store, options.timeout_ms)?;
+    let timer = RequestTimer::until(&store, options.deadline(Instant::now()))?;
     let run = |store: &mut Store| {
         let instance = engine
             .instantiate(module, &linker, store)
@@ -839,9 +780,7 @@ fn link_error(store: &Store, error: &impl std::fmt::Display) -> CliError {
 pub(crate) fn is_service_option(flag: &str) -> bool {
     matches!(
         flag,
-        "--workers"
-            | "--queue-capacity"
-            | "--max-body-bytes"
+        "--max-body-bytes"
             | "--max-header-bytes"
             | "--lifecycle"
             | "--lifecycle-metrics"
@@ -855,9 +794,6 @@ pub(crate) fn is_service_option(flag: &str) -> bool {
 }
 
 fn parse_options(run: crate::launch::Options) -> Result<ServeOptions, CliError> {
-    if run.fuel == Some(0) {
-        return Err(CliError::usage("--fuel must be a positive integer"));
-    }
     let (listen, guest_port) = run.publish.unwrap_or_else(|| {
         if crate::deployment::is_child() {
             ("127.0.0.1:0".to_owned(), 8080)
@@ -875,13 +811,10 @@ fn parse_options(run: crate::launch::Options) -> Result<ServeOptions, CliError> 
         arguments: run.arguments,
         max_body_bytes: 512 * 1024 * 1024,
         max_header_bytes: 64 * 1024,
-        fuel: run.fuel.unwrap_or(100_000_000),
-        timeout_ms: run.timeout_ms.unwrap_or(30_000),
+        timeout_ms: run.timeout_ms,
         allowed_http_authorities: Vec::new(),
         lifecycle: Lifecycle::Fresh,
         allocator: None,
-        workers: None,
-        queue_capacity: None,
         lifecycle_metrics: false,
     };
     apply_http_options(&mut options, &run.extra)?;
@@ -914,8 +847,6 @@ fn apply_http_options(
             .to_string_lossy();
         match option.as_ref() {
             "--lifecycle" => options.lifecycle = Lifecycle::parse(&value)?,
-            "--workers" => options.workers = Some(parse_workers(&value)?),
-            "--queue-capacity" => options.queue_capacity = Some(parse_queue_capacity(&value)?),
             "--lifecycle-metrics" => {
                 options.lifecycle_metrics = match value.as_ref() {
                     "on" => true,
@@ -1008,14 +939,6 @@ fn parse_bytes(name: &str, value: &str) -> Result<u64, CliError> {
         .map_err(|_| CliError::usage(format!("{name} must be a nonnegative byte count")))
 }
 
-pub(crate) fn parse_workers(value: &str) -> Result<usize, CliError> {
-    parse_count("--workers", value, 256)
-}
-
-pub(crate) fn parse_queue_capacity(value: &str) -> Result<usize, CliError> {
-    parse_count("--queue-capacity", value, 65_536)
-}
-
 fn parse_count(name: &str, value: &str, maximum: usize) -> Result<usize, CliError> {
     usize::try_from(parse_positive(name, value)?)
         .ok()
@@ -1104,20 +1027,26 @@ mod tests {
     }
 
     #[test]
+    fn execution_deadlines_are_opt_in_across_lifecycles() {
+        let start = std::time::Instant::now();
+        for lifecycle in ["fresh", "persistent", "pool", "snapshot"] {
+            let mut args = vec!["http.wasm".into(), "--lifecycle".into(), lifecycle.into()];
+            let unlimited = parse_options(&args).unwrap();
+            assert_eq!(unlimited.deadline(start), None);
+            args.extend(["--timeout-ms".into(), "125".into()]);
+            let limited = parse_options(&args).unwrap();
+            assert_eq!(
+                limited.deadline(start),
+                Some(start + std::time::Duration::from_millis(125))
+            );
+        }
+    }
+
+    #[test]
     fn serve_routes_031_to_the_typed_async_handler() {
-        use std::io::Write as _;
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let address = server.server_addr().to_ip().unwrap();
-        let sender = std::thread::spawn(move || {
-            let mut stream = std::net::TcpStream::connect(address).unwrap();
-            stream
-                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                .unwrap();
-            stream
-        });
-        let mut request = server
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap()
+        let request = hyper::Request::builder()
+            .header("host", "localhost")
+            .body(Vec::new())
             .unwrap();
         let engine = wasmd::Engine::default();
         let component = engine
@@ -1126,6 +1055,8 @@ mod tests {
                     r#"(component
             (import "wasi:cli/environment@0.2.9" (instance
               (export "get-environment" (func (result (list (tuple string string)))))))
+            (import "wasmd:guest/net-v1@1.0.0" (instance
+              (export "fd-close" (func (param "fd" u32) (result u32)))))
             (core module $m (func (export "handle") unreachable))
             (core instance $i (instantiate $m))
             (func $handle (canon lift (core func $i "handle")))
@@ -1137,11 +1068,13 @@ mod tests {
             .unwrap();
         let options = parse_options(&[
             OsString::from("service.wat"),
+            OsString::from("--allow-dns"),
+            OsString::from("localhost"),
             OsString::from("-v"),
             OsString::from(format!("{}:/data", std::env::temp_dir().display())),
         ])
         .unwrap();
-        let error = super::handle_component_request(&engine, &component, &options, &mut request)
+        let error = super::handle_component_request(&engine, &component, &options, request)
             .err()
             .unwrap();
         assert!(
@@ -1150,7 +1083,6 @@ mod tests {
             error.message
         );
         // Signature rejection proves discovery reached the 0.3 handler before guest unreachable.
-        drop(sender.join().unwrap());
     }
 
     #[test]

@@ -620,7 +620,6 @@ mod tests {
             )
             .unwrap();
         let mut store = engine.new_store();
-        store.set_fuel(100_000);
         let instance = engine
             .instantiate_component(&component, &ComponentLinker::new(), &mut store)
             .unwrap();

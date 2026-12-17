@@ -178,7 +178,7 @@ fn retained_function_providers_survive_linker_plan_and_source_instance_drops() {
 }
 
 #[test]
-fn policy_start_fuel_and_failure_effects_match_each_instantiation_attempt() {
+fn policy_start_and_failure_effects_match_each_instantiation_attempt() {
     let engine = Engine::default();
     let module = engine
         .compile_text(
@@ -188,38 +188,36 @@ fn policy_start_fuel_and_failure_effects_match_each_instantiation_attempt() {
         (start $start))"#,
         )
         .unwrap();
-    for fuel in 0..10 {
-        let mut outcomes = Vec::new();
-        for prelinked in [false, true] {
-            let mut linker = Linker::new();
-            // A provider supplies a mutable global using the ordinary validated path.
-            let provider = engine
-                .compile_text("(module (global (export \"g\") (mut i32) (i32.const 0)))")
-                .unwrap();
-            let mut store = engine.new_store();
-            let provider = engine.instantiate(&provider, &linker, &mut store).unwrap();
-            let external = provider.export("g").unwrap();
-            let Extern::Global(global) = external.clone() else {
-                panic!("global");
-            };
-            linker.define("h", "g", external);
-            let plan = engine.preinstantiate(&module, &linker).unwrap();
-            store.set_fuel(fuel);
-            let error = if prelinked {
-                plan.instantiate(&mut store).unwrap_err().to_string()
-            } else {
-                engine
-                    .instantiate(&module, &linker, &mut store)
-                    .unwrap_err()
-                    .to_string()
-            };
-            outcomes.push((error, store.fuel(), global.get().unwrap()));
-            // A trapping start does not poison the reusable plan or roll back imported effects.
-            store.set_fuel(100);
-            assert!(plan.instantiate(&mut store).is_err());
-        }
-        assert_eq!(outcomes[0], outcomes[1], "fuel={fuel}");
+    let mut outcomes = Vec::new();
+    for prelinked in [false, true] {
+        let mut linker = Linker::new();
+        // A provider supplies a mutable global using the ordinary validated path.
+        let provider = engine
+            .compile_text("(module (global (export \"g\") (mut i32) (i32.const 0)))")
+            .unwrap();
+        let mut store = engine.new_store();
+        let provider = engine.instantiate(&provider, &linker, &mut store).unwrap();
+        let external = provider.export("g").unwrap();
+        let Extern::Global(global) = external.clone() else {
+            panic!("global");
+        };
+        linker.define("h", "g", external);
+        let plan = engine.preinstantiate(&module, &linker).unwrap();
+        let error = if prelinked {
+            plan.instantiate(&mut store).unwrap_err().to_string()
+        } else {
+            engine
+                .instantiate(&module, &linker, &mut store)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(global.get().unwrap(), Value::I32(1));
+        outcomes.push(error);
+        // A trapping start does not poison the reusable plan or roll back imported effects.
+        assert!(plan.instantiate(&mut store).is_err());
+        assert_eq!(global.get().unwrap(), Value::I32(2));
     }
+    assert_eq!(outcomes[0], outcomes[1]);
     let standalone = engine.compile_text("(module (memory 1))").unwrap();
     let plan = engine.preinstantiate(&standalone, &Linker::new()).unwrap();
     let limited = Engine::new(&Config::new().with_runtime_config(RuntimeConfig {
@@ -269,14 +267,6 @@ fn prelinked_instantiation_retains_native_backend_after_engine_and_module_drop()
     drop(engine);
     let instance = plan.instantiate(&mut store).unwrap();
     drop(plan);
-    for fuel in 0..6 {
-        store.set_fuel(fuel);
-        let result = instance.invoke(&mut store, "add", &[Value::I32(19), Value::I32(23)]);
-        if fuel < 4 {
-            assert_eq!(result, Err(wasmd::Trap::OutOfFuel));
-        } else {
-            assert_eq!(result.unwrap(), vec![Value::I32(42)]);
-        }
-        assert_eq!(store.fuel(), Some(fuel.saturating_sub(4)));
-    }
+    let result = instance.invoke(&mut store, "add", &[Value::I32(19), Value::I32(23)]);
+    assert_eq!(result.unwrap(), vec![Value::I32(42)]);
 }

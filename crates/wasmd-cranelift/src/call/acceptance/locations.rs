@@ -48,7 +48,6 @@ fn signed_cache_rebuilds_locations_without_changing_native_coverage_or_identity_
     );
     let mut store = mapped.new_store();
     let instance = mapped.instantiate(&cached, &linker, &mut store).unwrap();
-    store.set_fuel(100);
     let mut native = CoreContinuation::new(instance.function(1).unwrap(), vec![]).unwrap();
     assert_eq!(native.location().unwrap().instruction_index(), None);
     assert_eq!(
@@ -69,12 +68,10 @@ fn signed_cache_rebuilds_locations_without_changing_native_coverage_or_identity_
         hybrid.resume(&mut store),
         Poll::Ready(Ok(vec![Value::I32(42)]))
     );
-    // Native: entry + 3 cells. Hybrid: entry + 6 cells + one host entry.
-    assert_eq!(store.fuel(), Some(88));
 }
 
 #[test]
-fn signed_native_trap_backtraces_are_function_only_and_preserve_metering() {
+fn signed_native_cancellation_before_entry_has_no_instruction_offset() {
     use wasmd::{BacktraceConfig, BacktraceFrameKind, Trap};
     let e = Engine::new(
         &Config::new()
@@ -92,16 +89,16 @@ fn signed_native_trap_backtraces_are_function_only_and_preserve_metering() {
         let mut store = e.new_store();
         let instance = e.instantiate(module, &Linker::new(), &mut store).unwrap();
         store.set_backtrace_config(Some(BacktraceConfig::default()));
-        store.set_fuel(1); // Entry succeeds; the metered native function's first cell cannot run.
+        // Cancellation at entry must not claim native instructions ran.
+        store.cancellation_handle().cancel();
         assert_eq!(
             instance.invoke(&mut store, "run", &[]),
-            Err(Trap::OutOfFuel)
+            Err(Trap::Cancelled)
         );
-        assert_eq!(store.fuel(), Some(0));
         let trace = store.last_backtrace().unwrap();
         assert_eq!(trace.frames().len(), 1);
         let frame = &trace.frames()[0];
-        assert_eq!(frame.kind(), BacktraceFrameKind::Native);
+        assert_eq!(frame.kind(), BacktraceFrameKind::Wasm);
         assert!(module.contains_location(frame.location().unwrap()));
         assert!(
             module

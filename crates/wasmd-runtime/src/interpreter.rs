@@ -106,7 +106,7 @@ fn invoke_entered(
     let mut current = function.clone();
     let mut arguments = arguments.to_vec();
     loop {
-        store.consume_fuel()?;
+        store.checkpoint()?;
         match current.kind() {
             FunctionKind::Host(callback) => {
                 let results =
@@ -278,7 +278,7 @@ fn execute_sequence(
     frame: &mut Frame,
 ) -> Result<Flow, Trap> {
     for instruction in instructions {
-        store.consume_fuel()?;
+        store.checkpoint()?;
         let flow = execute_instruction(instruction, instance, store, frame)?;
         if !matches!(flow, Flow::Continue) {
             return Ok(flow);

@@ -36,14 +36,14 @@ memory64, tail calls, exceptions, typed function references and GC.
   engine afterward.
 - Decoder limits and the feature profile share the same `DecoderConfig`, preventing a
   decoder/validator configuration mismatch.
-- Portable cache v2 records the exact feature profile and rejects a loading engine with a
+- Portable cache v3 records the exact feature profile and rejects a loading engine with a
   different profile before decoding its embedded Wasm.
 
 ## Execution backend boundary
 
-M13.3 introduces `ExecutionBackend` without claiming an unimplemented compiler. The only
-available backend is `ExecutionBackend::Interpreter`, stable ID `0`. It executes the
-validated Core instruction representation directly and emits no native machine code.
+The default `ExecutionBackend::Interpreter` has stable ID `0` and executes validated
+Core instructions as compact bytecode. The optional `cranelift` feature adds
+`ExecutionBackend::Cranelift`, stable ID `1`.
 
 `Config::with_execution_backend` selects a backend. `Engine::backend_metadata` and
 `Module::backend_metadata` expose its immutable compatibility properties:
@@ -54,14 +54,12 @@ validated Core instruction representation directly and emits no native machine c
 - whether backend state is portable across native targets;
 - whether the backend produces native executable code.
 
-A module records the metadata of the engine that compiled it. Portable cache format v2
-stores the stable backend ID, backend compatibility version and deterministic metering
-version. Deserialization verifies all three before recompiling the embedded Wasm with the
-loading engine, so incompatible execution semantics cannot silently reuse a cache.
+A module records the metadata of the engine that compiled it. Portable cache format v3
+stores the stable backend ID and backend compatibility version. Deserialization verifies
+both before recompiling the embedded Wasm with the loading engine.
 
-The interpreter is target-independent, therefore its v2 cache target is `portable`. A
-future backend that emits target-specific state will instead bind the header to the native
-architecture, operating system and platform family.
+The interpreter uses the target identifier `portable`. Cranelift binds the header
+to the native architecture, operating system and platform family.
 
 ## Verification
 
@@ -85,8 +83,7 @@ module only needs MVP or one optional proposal.
 `wasmd inspect` displays both sets. Its JSON object includes:
 
 - `required_features` and `enabled_features` arrays of stable kebab-case names;
-- `backend` with `name`, `id`, `version`, `portable`, and `native_code`;
-- `metering_version`;
+- `backend` with `name`, `id`, `version`, `portable`, `native_code` and `coverage`;
 - the existing module counts, imports, and exports.
 
 Human output renders the same capability information as a concise module summary rather
@@ -115,5 +112,5 @@ proposal required by the decoder.
 ## Consumer migration
 
 The stable identifier matrix, embedding example, CLI JSON consumption rules, and
-portable cache v1-to-v2 regeneration procedure are defined in
+portable cache v3 regeneration procedure are defined in
 [M13 Engine Compatibility and Upgrade Guide](M13_ENGINE_COMPATIBILITY.md).

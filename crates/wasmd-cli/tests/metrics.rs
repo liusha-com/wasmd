@@ -40,7 +40,7 @@ impl Fixture {
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["schema"], "wasmd.metrics.v1");
         assert_eq!(value["complete"], true);
-        assert!(value["points"].as_array().unwrap().len() <= 683);
+        assert!(value["points"].as_array().unwrap().len() <= 675);
         assert!(!String::from_utf8(bytes).unwrap().contains("PRIVATE"));
         value
     }
@@ -126,18 +126,25 @@ fn errors_and_timeouts_export_without_replacing_exit_or_error_envelope() {
     }
 }
 #[test]
-fn fuel_zero_budget_and_budget_exhaustion_are_visible() {
-    for (budget, attempted, suppressed) in [("0", 0, 4), ("1", 1, 3), ("100", 4, 0)] {
+fn metrics_zero_budget_and_budget_exhaustion_are_visible() {
+    for (budget, attempted, suppressed) in [("0", 0, 3), ("1", 1, 2), ("100", 3, 0)] {
         let fixture = Fixture::new();
         assert!(
             fixture
-                .run(OK, &["--metrics-events", budget, "--fuel", "100"], true)
+                .run(OK, &["--metrics-events", budget], true)
                 .status
                 .success()
         );
         let report = fixture.report();
         assert_eq!(gauge(&report, "delivery.attempted"), attempted);
         assert_eq!(gauge(&report, "delivery.suppressed"), suppressed);
+        assert!(
+            report["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|point| point["name"] != "wasmd.snapshot.fuel.remaining")
+        );
     }
 }
 #[test]

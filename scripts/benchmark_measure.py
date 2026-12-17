@@ -149,22 +149,21 @@ def http_samples(url, count, iterations, expected):
                 **{f"p{p}_ms": samples[math.ceil(len(samples) * p / 100) - 1] for p in (50, 95, 99)})
 
 
-def serve(module, wasmd, report, iterations, request_path, label, *workers):
+def serve(module, wasmd, report, iterations, request_path, label, *concurrency):
     module, wasmd = Path(module).resolve(strict=True), Path(wasmd).resolve(strict=True)
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     logs = Path(tempfile.mkdtemp(prefix="m20-5-http-", dir=target))
     results = []
     expected = None
-    for count in map(int, workers):
+    for count in map(int, concurrency):
         for policy in ("fresh", "pool", "snapshot"):
             prefix = logs / f"{policy}-{count}"
             log = prefix.with_suffix(".stderr.log")
             data = Path(str(prefix) + "-data")
             data.mkdir(exist_ok=True)
             cmd = [wasmd, "run", module, "-p", "127.0.0.1:0:8080", "-v", f"{data}:/data",
-                   "--lifecycle", policy, "--workers", str(count), "--queue-capacity", "1024",
-                   "--lifecycle-metrics", "on", "--fuel", "2000000000", "--timeout-ms", "180000"]
+                   "--lifecycle", policy, "--lifecycle-metrics", "on", "--timeout-ms", "180000"]
             if policy != "fresh":
                 cmd += ["--pool-max-bytes", str(count * 2**30)]
             with log.open("wb") as err, prefix.with_suffix(".stdout.log").open("wb") as out:
@@ -174,12 +173,12 @@ def serve(module, wasmd, report, iterations, request_path, label, *workers):
                                                 int(iterations), expected)
                     expected = measurements["response_sha256"]
                     metrics = last_metrics(log, measurements["warm_requests"] + 1)
-                    results.append(dict(policy=policy, workers=count, **measurements, last_observed_metrics=metrics))
+                    results.append(dict(policy=policy, concurrency=count, **measurements, last_observed_metrics=metrics))
                 finally:
                     if proc.poll() is None:
                         proc.kill()
                     proc.wait()
-    save(report, dict(schema_version=1, module=str(module), module_sha256=digest(module).upper(),
+    save(report, dict(schema_version=2, module=str(module), module_sha256=digest(module).upper(),
                       wasmd=str(wasmd), wasmd_sha256=digest(wasmd).upper(), request_path=request_path,
                       build_label=label, logs=str(logs), measurements=results,
                       notes="Loopback HTTP with isolated data per process. Compilation is excluded from "

@@ -63,7 +63,6 @@ fn native_instruction_bridge_executes_once_and_contains_bad_callbacks() {
         let prepared = prepared.clone().with_native_instructions(instructions);
         assert_eq!(prepared.native_instruction_counts(), [1]);
         let mut store = Store::default();
-        store.set_fuel(4);
         store.set_cooperative_yield_interval(NonZeroU64::new(1));
         let instance =
             Instance::instantiate_prepared(prepared, &Linker::new(), &mut store).unwrap();
@@ -73,7 +72,6 @@ fn native_instruction_bridge_executes_once_and_contains_bad_callbacks() {
         } else {
             assert!(matches!(result, Err(Trap::Host(_))));
         }
-        assert_eq!(store.fuel(), Some(0));
         assert_eq!(store.cooperative_yield_count(), 4);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
@@ -668,15 +666,13 @@ fn scalar_stores_preserve_low_bytes_and_nan_payloads_and_trap_before_mutation() 
             instance.invoke(store, "write", &[Value::I32(address), value.clone()])
         };
         let mut bytes = [0; 9];
-        store.set_fuel(3);
-        assert_eq!(invoke(&mut store, start), Err(Trap::OutOfFuel));
-        store.set_fuel(4);
+        store.cancellation_handle().cancel();
+        assert_eq!(invoke(&mut store, start), Err(Trap::Cancelled));
+        store.reset_cancellation();
         assert_eq!(invoke(&mut store, start + 1), Err(Trap::MemoryOutOfBounds));
         memory.read(65_527, &mut bytes).unwrap();
         assert_eq!(bytes, [0; 9]);
-        store.set_fuel(4);
         assert_eq!(invoke(&mut store, start), Ok(vec![]));
-        assert_eq!(store.fuel(), Some(0));
         memory.read(65_527, &mut bytes).unwrap();
         let mut expected = [0; 9];
         expected[9 - width..].copy_from_slice(&bits64.to_le_bytes()[..width]);
@@ -881,7 +877,7 @@ fn globals_start_and_host_boundary_are_type_safe() {
 }
 
 #[test]
-fn limits_fuel_and_recursion_and_catches_host_panics() {
+fn limits_recursion_and_catches_host_panics() {
     let mut recursive = Module {
         types: vec![function_type(&[], &[])],
         functions: vec![function(0, vec![Instruction::Call(FunctionIndex::new(0))])],
@@ -914,10 +910,10 @@ fn limits_fuel_and_recursion_and_catches_host_panics() {
     };
     exported_function(&mut constant, "constant", 0);
     let instance = instantiate(constant, &mut store);
-    store.set_fuel(0);
+    store.set_epoch_deadline(0);
     assert_eq!(
         instance.invoke(&mut store, "constant", &[]),
-        Err(Trap::OutOfFuel)
+        Err(Trap::EpochDeadlineReached)
     );
 }
 
@@ -1618,21 +1614,14 @@ fn compact_bytecode_matches_the_ast_reference_for_randomized_numeric_vectors_and
 
     for input in 0..256_u32 {
         let mut compact_store = Store::default();
-        compact_store.set_fuel(1_000);
         let compact = mix_function.call(&mut compact_store, &[Value::I32(input)]);
         let mut reference_store = Store::default();
-        reference_store.set_fuel(1_000);
         let reference = crate::interpreter::invoke_function_ast(
             &mix_function,
             &mut reference_store,
             &[Value::I32(input)],
         );
         assert_eq!(compact, reference, "input {input}");
-        assert_eq!(
-            compact_store.fuel(),
-            reference_store.fuel(),
-            "input {input}"
-        );
     }
 
     let mut trap_module = Module {
@@ -1939,19 +1928,20 @@ fn explicit_continuation_preserves_deep_calls_without_replay_or_store_copies() {
         max_call_depth: 12_000,
         ..RuntimeConfig::default()
     });
-    store.set_fuel(500_000);
+    store.set_cooperative_yield_interval(NonZeroU64::new(1_000));
     let instance =
         Instance::instantiate(ValidatedModule::new(module).unwrap(), &linker, &mut store).unwrap();
     let mut call =
         crate::CoreContinuation::new(instance.function(1).unwrap(), vec![Value::I32(10_000)])
             .unwrap();
     assert!(call.resume(&mut store).is_pending());
-    let fuel = store.fuel();
+    let yields = store.cooperative_yield_count();
+    assert!(yields > 0);
     assert!(call.resume(&mut store).is_pending());
     assert_eq!(
-        store.fuel(),
-        fuel,
-        "pending polls do not replay metered instructions"
+        store.cooperative_yield_count(),
+        yields,
+        "pending polls must not replay the recursive calls"
     );
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     ready.store(true, Ordering::SeqCst);
@@ -2012,7 +2002,7 @@ fn explicit_continuation_cancellation_and_drop_release_host_state() {
 }
 
 #[test]
-fn explicit_continuation_rejects_a_cloned_store_budget() {
+fn explicit_continuation_rejects_a_cloned_store() {
     let function = crate::FunctionHandle::host_resumable(
         FunctionType {
             parameters: Vec::new(),
@@ -2021,14 +2011,12 @@ fn explicit_continuation_rejects_a_cloned_store_budget() {
         |_| Box::new(|_| Poll::Pending),
     );
     let mut store = Store::default();
-    store.set_fuel(10);
     let mut call = crate::CoreContinuation::new(function, Vec::new()).unwrap();
     assert!(call.resume(&mut store).is_pending());
     let mut other = store.clone();
     assert!(
         matches!(call.resume(&mut other), Poll::Ready(Err(Trap::Host(message))) if message.contains("different Store"))
     );
-    assert_eq!(other.fuel(), store.fuel());
 }
 
 #[test]

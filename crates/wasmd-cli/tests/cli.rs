@@ -85,12 +85,7 @@ fn help_and_version_are_human_readable() {
 
 #[test]
 fn serve_limit_cli_contract_rejects_zero_values() {
-    for option in [
-        "--max-body-bytes",
-        "--max-header-bytes",
-        "--fuel",
-        "--timeout-ms",
-    ] {
+    for option in ["--max-body-bytes", "--max-header-bytes", "--timeout-ms"] {
         let output = binary()
             .args([
                 "run",
@@ -146,7 +141,7 @@ fn process_validate_inspect_and_run() {
             assert_eq!(value["backend"]["coverage"]["native_functions"], 0);
             assert_eq!(value["backend"]["coverage"]["interpreted_functions"], 1);
             assert_eq!(value["backend"]["coverage"]["runtime_atomic_sites"], 0);
-            assert_eq!(value["metering_version"], 1);
+            assert!(value.get("metering_version").is_none());
         }
     }
     let output = binary()
@@ -170,6 +165,7 @@ fn process_validate_inspect_and_run() {
     );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["results"][0]["value"], 42);
+    assert!(value.get("fuel_remaining").is_none());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -683,6 +679,7 @@ fn wasi_03_component_receives_explicit_cli_arguments() {
     assert_eq!(value["kind"], "component");
     assert_eq!(value["results"][0]["type"], "list");
     assert_eq!(value["results"][0]["value"][1]["value"], "serve-p3");
+    assert!(value.get("fuel_remaining").is_none());
     fs::remove_dir_all(root).unwrap();
 }
 

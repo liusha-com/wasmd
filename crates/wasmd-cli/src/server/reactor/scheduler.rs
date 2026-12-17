@@ -6,10 +6,7 @@ use super::{
     Linker, POLL, Request, RequestTimer, ServeOptions, Session, Trap, Value, WasiCtx, Worker,
     guest_error, invalid_exchange,
 };
-use crate::server::{
-    async_http::{Inbox, Job},
-    request_error_with_context,
-};
+use crate::server::{async_http::Job, request_error_with_context};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use std::{
     cell::RefCell,
@@ -17,11 +14,8 @@ use std::{
     task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-// Limit suspended guest state independently of the inbound FIFO. Once full,
-// leave arrivals in the shared queue for another instance or backpressure.
-const MAX_ACTIVE: usize = 64;
 const START: u32 = 0;
 const RESUME: u32 = 1;
 const CANCEL: u32 = 2;
@@ -78,8 +72,7 @@ struct Scheduler<'a> {
 struct Task {
     id: u32,
     request: Option<Request>,
-    deadline: Instant,
-    fuel: u64,
+    deadline: Option<Instant>,
     signal: Arc<Signal>,
 }
 
@@ -90,17 +83,16 @@ enum Turn {
 }
 
 pub(in crate::server) async fn run(
-    id: usize,
     engine: &Engine,
     module: &Artifact,
     options: &ServeOptions,
-    receiver: Arc<Inbox>,
+    mut receiver: mpsc::UnboundedReceiver<Job>,
 ) {
     let scheduler = Scheduler {
         engine,
         module,
         options,
-        worker: RefCell::new(Worker::new(id)),
+        worker: RefCell::new(Worker::new(0)),
         invalidated: watch::channel(()).0,
     };
     let mut tasks = FuturesUnordered::new();
@@ -112,9 +104,11 @@ pub(in crate::server) async fn run(
         }
         tokio::select! {
             _ = tasks.next(), if !tasks.is_empty() => {}
-            job = receiver.recv(),
-                if tasks.len() < MAX_ACTIVE && next_id != 0 => {
+            job = receiver.recv(), if next_id != 0 => {
                 let Some(job) = job else { break };
+                if job.reply.is_closed() {
+                    continue;
+                }
                 tasks.push(scheduler.serve(next_id, job));
                 next_id = next_id.wrapping_add(1);
             }
@@ -136,13 +130,9 @@ impl Scheduler<'_> {
         }
         let start = Instant::now();
         let signal = Arc::new(Signal(Notify::new()));
-        let deadline = start
-            .checked_add(Duration::from_millis(self.options.timeout_ms))
-            .unwrap_or_else(|| start + Duration::from_secs(u64::from(u32::MAX)));
         let mut task = Task {
             id,
-            deadline,
-            fuel: self.options.fuel,
+            deadline: self.options.deadline(start),
             request: Some(Request {
                 head,
                 body,
@@ -190,7 +180,8 @@ impl Scheduler<'_> {
                 Turn::Cancelled => return Err(guest_error(&Trap::Cancelled, &[])),
                 Turn::Pending(delay) => delay,
             };
-            let wake = task.deadline.min(Instant::now() + delay);
+            let next_poll = Instant::now() + delay;
+            let wake = task.deadline.map_or(next_poll, |end| end.min(next_poll));
             tokio::select! {
                 biased;
                 _ = lost.changed() => {
@@ -208,7 +199,7 @@ impl Scheduler<'_> {
                     &[],
                 ));
             }
-            op = if reply.is_closed() || Instant::now() >= task.deadline {
+            op = if reply.is_closed() || task.deadline.is_some_and(|end| Instant::now() >= end) {
                 CANCEL
             } else {
                 RESUME
@@ -218,15 +209,16 @@ impl Scheduler<'_> {
 
     fn turn(&self, task: &mut Task, op: u32) -> Result<Turn, CliError> {
         let mut worker = self.worker.borrow_mut();
-        let (mut session, timer) = if let Some(session) = worker.live.as_mut() {
-            session.store.set_fuel(task.fuel);
-            // Cancellation runs guest destructors. Bound that work even if
-            // the original deadline has already passed.
-            let timer = if op == CANCEL {
-                RequestTimer::start(&session.store, self.options.timeout_ms.min(250))?
+        let (mut session, timer) = if let Some(session) = worker.live.as_ref() {
+            // Bound guest destructors after cancellation, including disconnects
+            // on requests without an execution deadline.
+            let deadline = if op == CANCEL {
+                let grace_ms = self.options.timeout_ms.map_or(250, |ms| ms.min(250));
+                Instant::now().checked_add(Duration::from_millis(grace_ms))
             } else {
-                RequestTimer::until(&session.store, task.deadline)?
+                task.deadline
             };
+            let timer = RequestTimer::until(&session.store, deadline)?;
             if op == START {
                 worker.reused += 1;
             }
@@ -234,7 +226,7 @@ impl Scheduler<'_> {
         } else {
             debug_assert_eq!(op, START);
             worker.starts += 1;
-            Session::start(self.engine, self.module, self.options, Some(task.deadline))?
+            Session::start(self.engine, self.module, self.options, task.deadline)?
         };
         let result = task.poll_guest(&mut session, op);
         drop(timer);
@@ -269,7 +261,6 @@ impl Task {
                 .invoke(store, POLL, &[Value::I32(self.id), Value::I32(op)])
         });
         session.context.set_nonblocking_waker(None);
-        self.fuel = session.store.fuel().unwrap_or(0);
         let mut request = session
             .exchange
             .lock()

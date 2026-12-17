@@ -42,11 +42,5 @@ pub use pool::{
 pub use store::{CancellationHandle, EpochHandle, RuntimeConfig, Store};
 pub use value::{ExceptionReference, ExternReference, GcKind, GcReference, Value};
 
-/// Compatibility version of Wasmd's deterministic fuel-accounting semantics.
-///
-/// Increment this when the placement or cost of metering points changes in a
-/// way that can affect cached execution behavior.
-pub const METERING_VERSION: u32 = 1;
-
 #[cfg(test)]
 mod tests;

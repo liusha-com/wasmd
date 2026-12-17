@@ -1,12 +1,12 @@
 # Building Rust services with Wasmd
 
-Install Rust 1.88 or newer and add the WASI Preview 2 target on the build
-machine. Wasmd invokes Cargo directly, so build only trusted projects.
+The default target is `wasm32-wasip3`. Use Rust 1.100 or newer in the guest
+package. Wasmd invokes Cargo directly, so build only trusted projects.
 Cargo can execute native build scripts and procedural macros. Runtime
 network grants and filesystem mounts do not sandbox the compiler.
 
 ```sh
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip3
 wasmd build
 wasmd compose up -d
 ```
@@ -14,19 +14,63 @@ wasmd compose up -d
 From a directory containing a single Rust package and no `wasmd.yaml`,
 `wasmd build` compiles the release target and copies the only Wasm artifact
 to `dist/`. For an HTTP library, set `crate-type = ["cdylib"]` in
-`[lib]`. See the [Rust SDK](../bindings/rust/wasmd-sdk/README.md) for
+`[lib]`. See the [Rust SDK](../crates/wasmd-sdk/README.md) for
 HTTP, MongoDB and TCP/TLS examples.
 
 ## Component output
 
-Rust's [wasm32-wasip2 target](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip2.html)
-uses the Component Model linker. Keep its default linker and rebuild any
-existing SDK guests with the matching SDK. Run `wasmd inspect FILE --json`
-to check that `kind` is `component`. Commands export `wasi:cli/run`, while
+Both Rust targets produce components. Keep Rust's default linker and run
+`wasmd inspect FILE --json` to check that `kind` is `component`.
+Commands export `wasi:cli/run`. Start them with `wasmd run FILE`.
+
+### WASI Preview 3
+
+The [Rust Preview 3 target](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip3.html)
+supports async components. For a standalone package, select the target on the
+command line. Cargo uses the toolchain active in the package directory.
+
+```sh
+rustup target add wasm32-wasip3 --toolchain stable
+wasmd build --target wasm32-wasip3
+```
+
+For Compose, put the target in the service's build mapping. From
+[`examples/wasip3-http`](../examples/wasip3-http/), run
+`wasmd compose up -d --build` to try this configuration.
+
+```yaml
+services:
+  echo:
+    source: ./dist/wasip3_http.wasm
+    build: {target: wasm32-wasip3, lib: true, locked: true}
+    ports: ["127.0.0.1:8080:8080"]
+```
+
+The example selects stable Rust in its own `rust-toolchain.toml`. It uses
+`wasip3::http::service::export!` to export `wasi:http/handler@0.3.x`.
+Each request runs in a fresh instance. The guest can read and write body
+streams asynchronously. Wasmd buffers bounded HTTP bodies at the host boundary.
+Inbound HTTP requires no SDK or outbound network grants. To send HTTP
+requests from a service, use `wasip3::http::client::send` and start the
+service with `wasmd run -p 8080:8080 --allow-http HOST:PORT FILE`. The
+SDK's optional `net` feature provides lower-level operations such as
+TLS connections and MongoDB SRV and TXT lookups.
+
+### Stateful services and WASI Preview 2 compatibility
+
+Both targets support the SDK's persistent HTTP workers and MongoDB client pools.
+See the [MongoDB service](../examples/mongodb-http/) for a complete build.
 SDK services export `wasmd-http-handle` or `wasmd-http-poll`. The SDK uses
-Wasmd's [versioned WIT interfaces](../bindings/rust/component-types/guest.wit)
-alongside standard WASI 0.2 imports. These services require a runtime that
+Wasmd's [versioned WIT interfaces](../crates/wasmd-meta/guest.wit)
+alongside standard WASI imports. These services require a runtime that
 provides the Wasmd extensions.
+
+To keep a guest on [Preview 2](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip2.html),
+use Rust 1.88 or newer and set `target: wasm32-wasip2` under `build`.
+For a standalone package run `wasmd build --target wasm32-wasip2`.
+When switching to Preview 3, update any hard-coded Cargo paths such as
+`target/wasm32-wasip2/release/` and rebuild the guest. Existing prebuilt
+components still run with their original interfaces.
 
 ## Building multiple services
 
@@ -55,13 +99,17 @@ services:
 | Setting | Meaning |
 | --- | --- |
 | `context` | Directory containing the package's Cargo.toml, relative to the YAML file. Defaults to the manifest directory. For a Cargo workspace, point to the member package. |
+| `target` | Rust target for this service. Accepts `wasm32-wasip3` (default) or `wasm32-wasip2`. |
 | `lib` | Select the library target. It must produce a Wasm file. |
 | `bin` | Select a named command. Omit both `bin` and `lib` if Cargo emits exactly one Wasm artifact for the package. |
 | `features` | List of Cargo features to enable. |
 | `default_features` | Set to `false` to pass `--no-default-features`. |
 | `locked` | Pass `--locked` when true. By default Wasmd uses it when the context contains Cargo.lock. |
 
-Each build targets `wasm32-wasip2` in release mode. Wasmd reads Cargo's
+Each service builds in release mode. Pass `--target` to `wasmd build` or
+`wasmd compose build` to override the target for selected services for one
+build. `wasmd compose up --build` uses each service's configured target.
+Wasmd reads Cargo's
 artifact messages, so renamed libraries and a custom `CARGO_TARGET_DIR`
 work. Cargo runs in the package directory with the invoking environment.
 Service `environment` and `env_file` values are not injected into Cargo.

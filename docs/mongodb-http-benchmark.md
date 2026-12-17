@@ -16,66 +16,51 @@ Use a release build, Python 3.11+, OpenSSL and Docker with Linux containers.
 From the repository root, run
 
 ```sh
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip3 --toolchain stable
 cargo build --release --locked -p wasmd-cli
-cargo build --release --locked --target wasm32-wasip2 --manifest-path examples/mongodb-http/Cargo.toml
-guest=examples/mongodb-http/target/wasm32-wasip2/release/wasmd_mongodb_http.wasm
+cargo +stable build --release --locked --target wasm32-wasip3 --features async-http --manifest-path examples/mongodb-http/Cargo.toml
+guest=examples/mongodb-http/target/wasm32-wasip3/release/wasmd_mongodb_http.wasm
 
 python3 scripts/bench-mongodb-http.py target/release/wasmd "$guest" \
-  --workers 1 --concurrency 4 --requests 20 --output target/mongodb-http.json
+  --concurrency 4 --requests 20 --output target/mongodb-http.json
 ```
 
 The runner writes a JSON report to stdout and sends progress to stderr.
-`--output` also writes the report to the specified path. To measure the
-effect of adding workers, repeat with `--workers 2`, leaving the clients,
-request count, host binary and guest binary unchanged. Each worker has
-its own Wasm instance, Tokio runtime and driver client. Authentication and
-connection setup can take tens of seconds per worker in the interpreter.
+`--output` also writes the report to the specified path. Set `--concurrency`
+to vary the number of simultaneous HTTP clients. Wasmd handles scheduling
+automatically. The async handler shares one Tokio runtime and MongoDB client
+across concurrent requests. A synchronous service can start more instances
+on demand. The report records the observed client count in `database_clients`.
+Authentication and connection setup can take tens of seconds per instance
+in the interpreter.
 
-To exercise overload handling, reduce the queue and increase concurrency.
+Before measuring queries, the runner issues one simultaneous listing per
+client. This lets a pool opened by a single ping grow to the requested
+concurrency. The report records this batch separately under `pool_warmup`.
+The connection IDs must remain identical across the measured query phase.
 
-```sh
-python3 scripts/bench-mongodb-http.py target/release/wasmd "$guest" \
-  --workers 1 --concurrency 16 --requests 100 --queue-capacity 1 --allow-busy
-```
-
-By default queue capacity equals client concurrency and any failure fails the
-run. `--allow-busy` permits only HTTP 503 responses carrying
-`WASMD_SERVE_BUSY`. They still appear under `errors.queue_full` and do not
-increase the successful request count. A database error returning HTTP 503
-still fails the run. Each phase must have at least one successful response.
+Any failed request fails the run. The report groups errors by type, and
+only successful requests contribute to the latency percentiles.
 
 ## Windows sample from 2026-12-13
 
 We ran the release binaries on Windows with a temporary local Docker
-`mongo:8.0` server, TLS, SCRAM-SHA-256 and zlib. Both runs used four clients,
-a queue capacity of four and two documents. Only the host had build overrides.
-The original WASI Preview 1 guest used `opt-level="s"` and `strip=true`. To measure the
-current WASI Preview 2 component with the same settings, install the target
-above and run these PowerShell commands.
+`mongo:8.0` server, TLS, SCRAM-SHA-256 and zlib. Both runs used four clients
+and two documents. The original WASI Preview 1 guest used `opt-level="s"`
+and `strip=true`. The host used `lto=false`, `codegen-units=16` and
+`opt-level=2`. This historical benchmark used fixed instance counts.
 
-```powershell
-cargo build --release --locked -p wasmd-cli `
-  --config profile.release.lto=false --config profile.release.codegen-units=16 --config profile.release.opt-level=2
-cargo build --release --locked --target wasm32-wasip2 --manifest-path examples/mongodb-http/Cargo.toml
-$guest = "examples/mongodb-http/target/wasm32-wasip2/release/wasmd_mongodb_http.wasm"
-python scripts/bench-mongodb-http.py target/release/wasmd.exe $guest `
-  --workers 2 --requests 100 --concurrency 4 --output target/mongodb-http2-final.json
-python scripts/bench-mongodb-http.py target/release/wasmd.exe $guest `
-  --workers 1 --requests 100 --concurrency 4 --output target/mongodb-http1-final.json
-```
-
-Both runs retained one client per worker. The server reported the same
+Both runs retained one client per instance. The server reported the same
 connection IDs before and after each load phase, including monitoring
 sockets. SCRAM runs inside the Wasm interpreter, so the first authenticated
-request has a separate startup cost. The runner warms workers sequentially.
+request had a separate startup cost. The runner warmed instances sequentially.
 
-| Workers | Warm-up | Retained connections | zlib bytes into MongoDB | zlib bytes out |
+| Instances | Warm-up | Retained connections | zlib bytes into MongoDB | zlib bytes out |
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 45.57 s | 3/3 | 29,600 | 28,900 |
 | 2 | 90.69 s | 6/6 | 29,800 | 28,900 |
 
-| Route | Workers | Successful calls | Requests/s | p50 (ms) | p95 (ms) | p99 (ms) |
+| Route | Instances | Successful calls | Requests/s | p50 (ms) | p95 (ms) | p99 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `/health` | 1 | 100/100 | 173.27 | 21.890 | 39.387 | 43.907 |
 | `/health` | 2 | 100/100 | 181.43 | 14.781 | 34.968 | 39.684 |
@@ -88,8 +73,8 @@ sustained production traffic.
 
 ## What the runner checks
 
-1. Call `/health`, then warm all worker clients with `/ping`. Report the
-   elapsed time for the ping loop separately as `warmup_ms`.
+1. Call `/health`, then connect to the database with `/ping`. Report the
+   elapsed time for the first ping separately as `warmup_ms`.
 2. Create and check the category index. Insert two jobs, fetch and update
    each one, then verify pagination, counts, distinct categories and aggregate
    results. A separate `mongosh` query checks the index and document count.
@@ -97,10 +82,10 @@ sustained production traffic.
    `mongodb_http`. The second route performs a sorted query and a count.
    The runner checks every response against the expected records.
 4. Check unique request sequence numbers for each instance and one stable
-   client identifier for each worker. Compare connection IDs for the test
+   client identifier per instance that queries MongoDB. Compare connection IDs for the test
    application in [MongoDB's `$currentOp`](https://www.mongodb.com/docs/v8.0/reference/operator/aggregation/currentop/)
    before and after the database phase. The two sets of connection IDs must
-   match and contain at least as many IDs as workers. These IDs include
+   match and contain at least as many IDs as observed clients. These IDs include
    driver monitoring sockets. The snapshots do not observe additional
    connections opened and closed entirely within the measured phase.
 5. Check that both directions of the

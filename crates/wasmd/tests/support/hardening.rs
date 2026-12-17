@@ -49,7 +49,6 @@ pub fn exercise(data: &[u8]) {
             max_memory_pages: 1,
             ..RuntimeConfig::default()
         });
-        store.set_fuel(4096);
         let instance = engine
             .instantiate(compiled, &Linker::new(), &mut store)
             .unwrap();

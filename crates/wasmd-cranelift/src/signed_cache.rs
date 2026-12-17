@@ -1,8 +1,8 @@
 //! Authenticated relocation-free native artifacts. No trust key is read from the artifact.
 use crate::{
     BACKEND_ID, BACKEND_VERSION, CRANELIFT_VERSION, NativeCacheTrust, NativeError, NativeFunction,
-    WasmIntegerType, WasmJitCoverage, WasmJitFunction, WasmJitModule, lower_wasm_function, metered,
-    native_error,
+    WasmIntegerType, WasmJitCoverage, WasmJitFunction, WasmJitModule, checkpointed,
+    lower_wasm_function, native_error,
 };
 use ring::{
     rand::SystemRandom,
@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-const MAGIC: &[u8; 8] = b"WDNATV01";
+const MAGIC: &[u8; 8] = b"WDNATV02";
+const FORMAT_VERSION: u32 = 2;
 const MAX_CACHE: usize = 64 * 1024 * 1024;
 const MAX_CODE: usize = 1024 * 1024;
 
@@ -63,9 +64,8 @@ struct Artifact {
     compiler: String,
     backend: u8,
     backend_version: u32,
-    metering: u32,
     features: u64,
-    target: metered::Target,
+    target: checkpointed::Target,
     source: String,
     #[serde(deserialize_with = "read_functions")]
     functions: Vec<Option<Code>>,
@@ -141,7 +141,6 @@ pub fn compile_signed_module(
     module: &wasmd_types::Module,
     source: &[u8],
     features: u64,
-    metering: u32,
     key: &CacheSigningKey,
 ) -> Result<Vec<u8>, NativeError> {
     if module.functions.len() > 100_000 {
@@ -154,7 +153,7 @@ pub fn compile_signed_module(
             functions.push(None);
             continue;
         };
-        let (_, bytes) = metered::compile(&spec)?;
+        let (_, bytes) = checkpointed::compile(&spec)?;
         code_size += bytes.len();
         if code_size > MAX_CACHE / 5 {
             return Err(NativeError::new(
@@ -177,14 +176,13 @@ pub fn compile_signed_module(
         }));
     }
     let artifact = Artifact {
-        format: 1,
+        format: FORMAT_VERSION,
         runtime: env!("CARGO_PKG_VERSION").into(),
         compiler: CRANELIFT_VERSION.into(),
         backend: BACKEND_ID,
         backend_version: BACKEND_VERSION,
-        metering,
         features,
-        target: metered::target(&metered::module()?),
+        target: checkpointed::target(&checkpointed::module()?),
         source: digest(source),
         functions,
     };
@@ -214,7 +212,6 @@ pub fn load_signed_module(
     module: &wasmd_types::Module,
     source: &[u8],
     features: u64,
-    metering: u32,
     trust: &NativeCacheTrust,
 ) -> Result<WasmJitModule, NativeError> {
     if bytes.len() < 72 || bytes.len() > MAX_CACHE {
@@ -228,12 +225,11 @@ pub fn load_signed_module(
         return Err(NativeError::new("native cache magic invalid"));
     }
     let artifact: Artifact = serde_json::from_slice(&message[8..]).map_err(native_error)?;
-    if artifact.format != 1
+    if artifact.format != FORMAT_VERSION
         || artifact.runtime != env!("CARGO_PKG_VERSION")
         || artifact.compiler != CRANELIFT_VERSION
         || artifact.backend != BACKEND_ID
         || artifact.backend_version != BACKEND_VERSION
-        || artifact.metering != metering
         || artifact.features != features
     {
         return Err(NativeError::new(
@@ -243,7 +239,7 @@ pub fn load_signed_module(
     if artifact.source != digest(source) {
         return Err(NativeError::new("native cache source mismatch"));
     }
-    if artifact.target != metered::target(&metered::module()?) {
+    if artifact.target != checkpointed::target(&checkpointed::module()?) {
         return Err(NativeError::new(
             "native cache target or CPU features mismatch",
         ));
@@ -285,7 +281,7 @@ pub fn load_signed_module(
                 } else {
                     WasmIntegerType::I64
                 },
-                function: Arc::new(metered::load(&code.bytes, code.parameters)?),
+                function: Arc::new(checkpointed::load(&code.bytes, code.parameters)?),
             })
         } else {
             None

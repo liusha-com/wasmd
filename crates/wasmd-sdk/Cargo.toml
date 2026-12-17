@@ -1,0 +1,25 @@
+[package]
+name = "wasmd-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Rust guest SDK for Wasmd HTTP, networking and MongoDB"
+
+[features]
+default = ["http"]
+http = ["dep:wasmd-http"]
+net = ["dep:wasmd-net"]
+mongodb = ["dep:wasmd-mongodb-driver", "dep:tokio"]
+
+[dependencies]
+wasmd-http = { workspace = true, optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "wasi", not(target_env = "p1")))'.dependencies]
+wasmd-net = { workspace = true, optional = true }
+wasmd-mongodb-driver = { workspace = true, optional = true }
+tokio = { version = "1", features = ["sync"], optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "wasi", not(target_env = "p1")))'.dev-dependencies]
+tokio = { version = "1", features = ["rt", "time", "macros"] }

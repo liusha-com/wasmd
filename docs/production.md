@@ -1,4 +1,4 @@
-# Running Wasmd 0.4.2 on a Linux host
+# Running Wasmd 0.5.0 on a Linux host
 
 Use one unprivileged account and a persistent `WASMD_CONFIG` directory per trust
 boundary. The directory contains deployment state, control tokens, logs, cached
@@ -19,7 +19,7 @@ policies for a single project.
    previously tested executable and application files for rollback.
 
    ```sh
-   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.4.2 "$TRUSTED_COMMIT"
+   bash scripts/verify-release.sh ./release liusha-com/wasmd refs/tags/v0.5.0 "$TRUSTED_COMMIT"
    ```
 
 2. Put the manifest and reviewed Wasm artifacts in a directory writable only
@@ -41,20 +41,21 @@ services:
     ports: ["127.0.0.1:8080:8080"]
     volumes: ["state:/data"]
     timeout_ms: 5000
-    fuel: 100000000
 volumes:
   state: {}
 ```
 
 Standalone HTTP components without `-p` listen on `0.0.0.0:8080`. Bind explicitly
 to loopback behind a TLS reverse proxy. Set request size, connection count and
-read/write timeouts at the proxy. Guest execution deadlines do not bound HTTP
-I/O. Size the host's memory and CPU limits using measured peak traffic and
+read/write timeouts at the proxy. Without `timeout_ms`, a guest can run
+indefinitely, even under a CPU quota. The example allows five seconds per
+execution. Guest deadlines do not bound HTTP transport I/O. Size the
+host's memory and CPU limits using measured peak traffic and
 leave room for request bodies, workers and the runtime.
 
-By default there is no Wasmd limit on CPU time per second, process memory,
-worker count or queued requests. See [service limits](compose.md#service-limits)
-to set these budgets independently. When using a custom systemd unit,
+Wasmd schedules requests automatically, with no fixed backlog limit.
+Use [service limits](compose.md#service-limits) to set optional CPU and
+memory quotas independently. When using a custom systemd unit,
 choose where to enforce CPU and memory quotas. Setting `CPUQuota=` and
 `MemoryMax=` on a supervisor unit covers the whole project in its cgroup.
 Per-service Compose quotas move individual processes to separate scopes.

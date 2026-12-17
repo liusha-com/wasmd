@@ -463,7 +463,6 @@ fn future_and_stream_maps_rendezvous_cancel_without_loading_and_reclaim_endpoint
                 .compile_component(wasmd_text::encode(&async_map_component(kind)).unwrap())
                 .unwrap();
             let mut store = engine.new_store();
-            store.set_fuel(100_000);
             let instance = engine
                 .instantiate_component(&component, &ComponentLinker::new(), &mut store)
                 .unwrap();
@@ -494,7 +493,6 @@ fn owned_resource_in_map_future_moves_once_and_is_destroyed_by_consumer() {
             )
             .unwrap();
         let mut store = engine.new_store();
-        store.set_fuel(100_000);
         let instance = engine
             .instantiate_component(&component, &ComponentLinker::new(), &mut store)
             .unwrap();

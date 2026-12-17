@@ -100,51 +100,44 @@ fn schema_is_fixed_and_instantaneous_events_are_not_latency_samples() {
     }
     let mut measurements = 0;
     snapshot.visit(|_| measurements += 1);
-    assert_eq!(measurements, 658);
+    assert_eq!(measurements, 651);
     let names: std::collections::BTreeSet<_> = METRIC_DEFINITIONS.iter().map(|d| d.name).collect();
     assert_eq!(names.len(), METRIC_DEFINITIONS.len());
     assert!(std::mem::size_of::<Snapshot>() < 16 * 1024);
 }
 
 #[test]
-fn trap_reasons_count_only_escaping_trap_events_and_fuel_is_a_gauge() {
+fn trap_reasons_count_only_escaping_trap_events() {
     let metrics = Metrics::new(10);
     let mut e = event();
     e.outcome = Outcome::Failure;
-    e.trap = Some(ObservedTrap::FuelExhausted);
+    e.trap = Some(ObservedTrap::Cancelled);
     for op in [Operation::HostCall, Operation::Call, Operation::Trap] {
         e.operation = op;
         metrics.accumulator.on_event(&e);
     }
-    e.operation = Operation::Fuel;
-    e.trap = None;
-    for value in [100, 2, 500, 0] {
-        e.fuel_remaining = Some(value);
-        metrics.accumulator.on_event(&e);
-    }
     let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.traps(ObservedTrap::FuelExhausted), Some(1));
+    assert_eq!(snapshot.traps(ObservedTrap::Cancelled), Some(1));
     assert_eq!(snapshot.traps(ObservedTrap::Fault), Some(0));
-    assert_eq!(snapshot.fuel_remaining, Some(0));
 }
 
 #[test]
 fn malformed_payload_is_rejected_without_partial_counting() {
     let metrics = Metrics::new(10);
-    let mut e = event();
-    e.fuel_remaining = Some(7); // Fuel data on Call is not a valid resource gauge.
-    metrics.accumulator.on_event(&e);
     let recorder = Arc::new(Recorder::default());
     let mut store = wasmd_runtime::Store::default();
     store.set_observer(Some(ObserverHandle::new(recorder.clone(), 10)));
     store.collect_gc();
     let mut e = recorder.0.lock().unwrap().unwrap();
+    e.artifact = Artifact::Core;
+    metrics.accumulator.on_event(&e);
+    e.artifact = Artifact::Runtime;
     e.operation = Operation::Compile;
     metrics.accumulator.on_event(&e);
     let snapshot = metrics.snapshot();
     assert_eq!(snapshot.rejected, 2);
     assert_eq!(total(&snapshot), 0);
-    assert!(snapshot.gc.is_none() && snapshot.fuel_remaining.is_none());
+    assert!(snapshot.gc.is_none());
 }
 
 #[test]
@@ -288,16 +281,12 @@ fn extreme_resource_values_remain_measurements_with_bounded_cardinality() {
     for _ in 0..10 {
         metrics.accumulator.on_event(&pool_event);
     }
-    let mut fuel = event();
-    fuel.operation = Operation::Fuel;
-    fuel.fuel_remaining = Some(u64::MAX);
-    metrics.accumulator.on_event(&fuel);
     let snapshot = metrics.snapshot();
     assert_eq!(snapshot.pool.unwrap().metrics.released, u64::MAX);
     assert!(!snapshot.saturated); // sampled gauges are not summed and cannot overflow.
     let mut points = Vec::new();
     snapshot.visit(|point| points.push(point));
-    assert_eq!(points.len(), 683);
+    assert_eq!(points.len(), 675);
     assert!(points.iter().any(|p| p.value == u64::MAX));
     assert!(points.iter().all(|p| {
         ![p.operation, p.artifact, p.outcome, p.le, p.reason].contains(&"18446744073709551615")

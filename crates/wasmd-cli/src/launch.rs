@@ -29,8 +29,7 @@ MODULE can be a local file or a NAME:VERSION published with 'wasmd module publis
       --arg TYPE:VALUE           Pass a typed argument to an export
       --cpus COUNT               Process CPU quota in cores, e.g. 1.5 (default: unlimited)
   -m, --memory SIZE              Process memory limit, e.g. 512m (default: unlimited)
-      --fuel N                   Instruction budget per command or HTTP request
-      --timeout-ms N             Execution deadline per command or HTTP request
+      --timeout-ms N             Command or HTTP request execution timeout (default: none)
       --max-memory-pages N       Maximum pages per linear memory
       --json                     Use machine-readable output
   -h, --help                     Show this help
@@ -64,8 +63,6 @@ Command diagnostics:
 HTTP tuning:
   --max-body-bytes N         Maximum HTTP request/response body
   --max-header-bytes N       Maximum aggregate HTTP header bytes
-  --workers N                HTTP workers 1..256 (async reactor: 1, others: on demand)
-  --queue-capacity N         Cap queued requests at 1..65536 (default: unlimited, full: 503)
   --lifecycle MODE           fresh (default), pool, snapshot, or persistent
                              wasmd_http_poll uses persistent mode automatically
   --pool-max-instances N     Live Core reservations, including Component internals (128)
@@ -75,7 +72,7 @@ HTTP tuning:
   --snapshot-max-entries N   Cached module identities, including fallbacks (128)
   --lifecycle-metrics on|off Per-completed-request JSON counters to stderr (off)
 
-HTTP services get a persistent /data volume by default. The HTTP deadline covers
+HTTP services get a persistent /data volume by default. An HTTP deadline covers
 guest initialization and execution, excluding host HTTP I/O.";
 
 pub(crate) fn is_flag(option: &str) -> bool {
@@ -152,7 +149,6 @@ pub(crate) struct Options {
     pub(crate) arguments: Vec<String>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) mounts: Vec<(String, PathBuf)>,
-    pub(crate) fuel: Option<u64>,
     pub(crate) timeout_ms: Option<u64>,
     pub(crate) invoke: Option<String>,
     pub(crate) publish: Option<(String, u16)>,
@@ -245,13 +241,6 @@ impl Options {
             "--cpus" => self.limits.cpu_millis = Some(crate::limits::parse_cpus(&value)?),
             "-m" | "--memory" | "--mem-limit" => {
                 self.limits.memory_bytes = Some(crate::limits::parse_memory(&value)?);
-            }
-            "--fuel" => {
-                self.fuel = Some(
-                    value
-                        .parse()
-                        .map_err(|_| CliError::usage("fuel must be an unsigned integer"))?,
-                );
             }
             "--timeout-ms" => self.timeout_ms = Some(parse_positive_u64("timeout-ms", &value)?),
             "--max-memory-pages" => {

@@ -65,7 +65,7 @@ pub(crate) fn config_dir() -> Result<PathBuf, CliError> {
 }
 
 fn main() {
-    let (arguments, json_output) = cli_arguments(std::env::args_os().skip(1));
+    let (arguments, json_output) = cli_arguments(std::env::args_os().skip(1), |_| true);
     match execute_on_worker(arguments, json_output) {
         Ok(output) if output.is_empty() => {}
         Ok(output) => {
@@ -176,7 +176,10 @@ impl CliError {
 }
 
 // Keep option values and the guest's argument tail byte-for-byte intact.
-fn cli_arguments(mut input: impl Iterator<Item = OsString>) -> (Vec<OsString>, bool) {
+fn cli_arguments(
+    mut input: impl Iterator<Item = OsString>,
+    keep_option: impl Fn(&str) -> bool,
+) -> (Vec<OsString>, bool) {
     let mut output = Vec::new();
     let mut json = false;
     let mut run = false;
@@ -227,6 +230,10 @@ fn cli_arguments(mut input: impl Iterator<Item = OsString>) -> (Vec<OsString>, b
                     text.as_ref(),
                     "--async" | "-d" | "--detach" | "--remove" | "--external" | "--build"
                 );
+            if takes_value && !keep_option(&text) {
+                let _ = input.next();
+                continue;
+            }
             output.push(argument);
             if takes_value {
                 output.extend(input.next());
@@ -545,11 +552,6 @@ fn write_inspect_human(value: &serde_json::Value) -> io::Result<()> {
     write_backend_coverage(value)?;
     writeln!(
         io::stdout(),
-        "Metering version: {}",
-        value["metering_version"].as_u64().unwrap_or(0)
-    )?;
-    writeln!(
-        io::stdout(),
         "Required features: {}",
         feature_list("required_features")
     )?;
@@ -697,7 +699,6 @@ fn inspect_command(arguments: &[OsString]) -> Result<String, CliError> {
                 "runtime_atomic_sites": coverage.runtime_atomic_sites(),
             },
         },
-        "metering_version": module.metering_version(),
         "types": core.types.len(),
         "functions": core.functions.len(),
         "tables": core.tables.len(),
@@ -1125,7 +1126,6 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
         environment: wasi_environment,
         mounts: mut preopens,
         network,
-        fuel,
         timeout_ms,
         invoke,
         extra: arguments,
@@ -1217,16 +1217,17 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
             }
             let component = engine.compile_component(&bytes).map_err(compile_error)?;
             let sdk_network = sdk::uses_network(&component);
-            wasi_02 |= sdk_network;
             let wasi_02_command = command_export_name(&component);
             let wasi_03_command = wasi_03_command_export_name(&component);
             let command_export = wasi_02_command.or(wasi_03_command);
             let automatic_command = invoke.is_none() && command_export.is_some();
+            // Preview 3 commands may also import Preview 2. A Preview 2 command
+            // still needs an explicit --wasi-03 to opt into Preview 3 imports.
+            wasi_02 |= automatic_command || sdk_network;
             if automatic_command {
-                // Rust 0.3 commands can also use the standard library's 0.2
-                // interfaces. Both versions share the explicitly built context.
-                wasi_02 |= wasi_02_command.is_some() || wasi_03_command.is_some();
                 wasi_03 |= wasi_03_command.is_some();
+            } else if sdk_network && command_export.is_none() {
+                wasi_03 |= sdk::imports_wasi_03(&component);
             }
             if wasi_preview1_requested && !wasi_02 && !wasi_03 {
                 return Err(CliError::usage(
@@ -1276,7 +1277,6 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                     None
                 },
                 &values,
-                fuel,
                 timeout_ms,
                 wasi_context.as_ref(),
                 wasi_02,
@@ -1301,9 +1301,6 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
         }
         let mut store = engine.new_store();
         store.set_backtrace_config(diagnostics.capture_config());
-        if let Some(fuel) = fuel {
-            store.set_fuel(fuel);
-        }
         let mut linker = Linker::new();
         let wasi_context = if wasi {
             let mut builder = network
@@ -1410,7 +1407,6 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
             "command": "run",
             "function": invoke,
             "results": results.iter().map(format_value).collect::<Vec<_>>(),
-            "fuel_remaining": store.fuel(),
             "stdout": stdout,
             "stderr": stderr,
         })
@@ -1436,7 +1432,6 @@ fn run_component(
     invoke: &str,
     command_export: Option<&str>,
     arguments: &[String],
-    fuel: Option<u64>,
     timeout_ms: Option<u64>,
     wasi_context: Option<&Arc<Wasi02Ctx>>,
     wasi_02: bool,
@@ -1448,9 +1443,6 @@ fn run_component(
         .map(|value| parse_canonical_value(value))
         .collect::<Result<Vec<_>, _>>()?;
     let mut store = engine.new_store();
-    if let Some(fuel) = fuel {
-        store.set_fuel(fuel);
-    }
     let mut linker = ComponentLinker::new();
     if let Some(context) = wasi_context {
         if wasi_02 {
@@ -1462,9 +1454,7 @@ fn run_component(
     }
     let sdk_network = sdk::uses_network(component);
     if sdk_network {
-        let mut core = Linker::new();
-        wasmd::add_wasi_to_linker_async(&mut core, &sdk::network_context(network)?);
-        sdk::link_network(&mut linker, &core);
+        sdk::add_network_to_linker(&mut linker, network)?;
     }
     let asynchronous = network.asynchronous || sdk_network;
     let timeout = timeout_ms.map(|ms| CommandDeadline::start(engine, &mut store, ms));
@@ -1501,13 +1491,12 @@ fn run_component(
         (instance, invoke)
     };
     let invocation = if asynchronous {
-        let (returned, result) = target
+        target
             .invoke_async(&wasmd::AsyncExecutor::default(), store, function, arguments)
             .map_err(|e| component_execution_error(&e.into_parts().1))?
             .wait()
-            .into_parts();
-        store = returned;
-        result
+            .into_parts()
+            .1
     } else {
         target.invoke(&mut store, function, &arguments)
     };
@@ -1564,7 +1553,6 @@ fn run_component(
         "kind": "component",
         "function": function,
         "results": results,
-        "fuel_remaining": store.fuel(),
         "stdout": stdout,
         "stderr": stderr,
     })
@@ -2098,8 +2086,8 @@ fn usage() -> String {
         "  wasmd daemon [-d|--detach] --module-dir DIR [--socket PATH | --listen IP:PORT] [--token-file FILE]\n",
         "  wasmd daemon status | stop [--json]\n",
         "  wasmd autostart enable [--external] | status | restore | disable [--json]\n",
-        "  wasmd build [-f FILE] [SERVICE...] [--json]\n",
-        "  wasmd compose [-f FILE] [up [-d] [--build] | build [SERVICE...] | down [--remove] | ps [-a|--all] [-q|--quiet] [--json] | logs [-f] [SERVICE...] | config] (default: wasmd.yaml)\n",
+        "  wasmd build [-f FILE] [--target wasm32-wasip3|wasm32-wasip2] [SERVICE...] [--json]\n",
+        "  wasmd compose [-f FILE] [up [-d] [--build] | build [--target TARGET] [SERVICE...] | down [--remove] | ps [-a|--all] [-q|--quiet] [--json] | logs [-f] [SERVICE...] | config] (default: wasmd.yaml)\n",
         "  wasmd volume create <NAME> | inspect <NAME> | ls | rm NAME [NAME...]\n",
         "  wasmd volume prune [--dry-run] [-a|--all] [-f|--force]\n",
         "  wasmd validate <module-component-or-wit> [--json]\n",

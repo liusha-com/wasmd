@@ -1,0 +1,6 @@
+name: wasip3-http
+services:
+  echo:
+    source: ./dist/wasip3_http.wasm
+    build: {lib: true, locked: true}
+    ports: ["127.0.0.1:${HTTP_PORT:-8080}:8080"]

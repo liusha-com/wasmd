@@ -3,78 +3,68 @@
 use std::{
     collections::VecDeque,
     io,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use tiny_http::{Header, Response, Server, StatusCode};
+use tokio::sync::oneshot;
 
-use super::{Engine, ServeOptions, ServiceArtifact, reactor, respond_request};
+use super::{
+    CliError, Engine, GuestResponseData, ServeOptions, ServiceArtifact, reactor, respond_request,
+};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn serve_requests(
+pub(super) struct Job {
+    pub request: Result<hyper::Request<Vec<u8>>, GuestResponseData>,
+    pub reply: oneshot::Sender<GuestResponseData>,
+    pub started: Instant,
+}
+
+pub(super) type Submit<'a> = dyn Fn(Job) -> Result<(), &'static str> + 'a;
+
+pub(super) fn with_workers(
     engine: &Engine,
     artifact: &ServiceArtifact,
     options: &ServeOptions,
-    server: &Server,
-    private: Option<Arc<Server>>,
-) {
-    let pool = Pool::new(options.workers, options.queue_capacity);
+    serve: impl FnOnce(&Submit<'_>) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let pool = Pool::<Job>::new();
     thread::scope(|scope| {
         let pool = &pool;
         let spawn = move |id| {
             thread::Builder::new()
                 .spawn_scoped(scope, move || {
                     let mut worker = reactor::Worker::new(id);
-                    pool.run(id, IDLE_TIMEOUT, |request| {
-                        respond_request(engine, artifact, options, &mut worker, request);
-                    });
+                    while let Some(job) = pool.take(id, IDLE_TIMEOUT) {
+                        if job.reply.is_closed() {
+                            pool.finish();
+                            continue;
+                        }
+                        let response = respond_request(
+                            engine,
+                            artifact,
+                            options,
+                            &mut worker,
+                            job.request,
+                            job.started,
+                        );
+                        // Publish availability before waking Hyper. A client can
+                        // issue its next request as soon as the reply is visible.
+                        pool.finish();
+                        let _ = job.reply.send(response);
+                    }
                 })
                 .map(drop)
         };
-        // Keep the fixed-size mode for deployments that warm each session
-        // before serving traffic. An elastic pool starts empty.
-        if let Some(count) = options.workers {
-            let mut state = pool.lock();
-            for _ in 0..count {
-                if state.start_worker(spawn).is_err() {
-                    // Retry on demand if the host is temporarily out of threads.
-                    break;
-                }
-            }
-        }
-        let accept = move |server: &Server| {
-            for request in server.incoming_requests() {
-                if let Err((request, message)) = pool.submit(request, spawn) {
-                    let body = serde_json::json!({
-                        "error": {"code":"WASMD_SERVE_BUSY", "message": message},
-                    });
-                    let _ = request.respond(
-                        Response::from_string(body.to_string())
-                            .with_status_code(StatusCode(503))
-                            .with_header(
-                                Header::from_bytes("content-type", "application/json")
-                                    .expect("static header"),
-                            ),
-                    );
-                }
-            }
-        };
-        let listener = private.map(|private| scope.spawn(move || accept(&private)));
-        accept(server);
-        if let Some(listener) = listener {
-            let _ = listener.join();
-        }
-        // Both producers have stopped. Workers drain the FIFO before leaving the scope.
+        let result = serve(&|job| pool.submit(job, spawn));
         pool.close();
-    });
+        result
+    })
 }
 
 struct Pool<T> {
-    max_workers: Option<usize>,
-    queue_capacity: Option<usize>,
     state: Mutex<State<T>>,
     ready: Condvar,
 }
@@ -97,10 +87,8 @@ impl<T> State<T> {
 }
 
 impl<T> Pool<T> {
-    fn new(max_workers: Option<usize>, queue_capacity: Option<usize>) -> Self {
+    fn new() -> Self {
         Self {
-            max_workers,
-            queue_capacity,
             state: Mutex::new(State {
                 pending: VecDeque::new(),
                 workers: 0,
@@ -120,52 +108,44 @@ impl<T> Pool<T> {
         &self,
         request: T,
         spawn: impl FnOnce(usize) -> io::Result<()>,
-    ) -> Result<(), (T, &'static str)> {
+    ) -> Result<(), &'static str> {
         let mut state = self.lock();
-        let pending = state.pending.len();
-        if self.queue_capacity.is_some_and(|limit| pending >= limit) {
-            return Err((request, "request queue is full"));
-        }
-
         // A starting or notified worker is available, but an earlier request
         // may already need it. Reserve each available worker only once.
-        let need_worker = pending >= state.workers - state.busy
-            && self.max_workers.is_none_or(|limit| state.workers < limit);
+        let need_worker = state.pending.len() >= state.workers - state.busy;
         // Existing workers can still drain the queue if the OS refuses a thread.
         if need_worker && state.start_worker(spawn).is_err() && state.workers == 0 {
-            return Err((request, "no worker available"));
+            return Err("no worker available");
         }
         state.pending.push_back(request);
         self.ready.notify_one();
         Ok(())
     }
 
-    fn run(&self, id: usize, idle_timeout: Duration, mut handle: impl FnMut(T)) {
-        let mut state = self.lock();
-        loop {
-            let idle = |s: &mut State<T>| s.pending.is_empty() && !s.closed;
-            // Keep the first session warm across quiet periods. An explicitly
-            // sized pool retains all its workers and their persistent sessions.
-            state = if id == 0 || self.max_workers.is_some() {
-                self.ready
-                    .wait_while(state, idle)
-                    .unwrap_or_else(PoisonError::into_inner)
-            } else {
-                self.ready
-                    .wait_timeout_while(state, idle_timeout, idle)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0
-            };
-            let Some(request) = state.pending.pop_front() else {
-                state.workers -= 1;
-                return;
-            };
+    fn take(&self, id: usize, idle_timeout: Duration) -> Option<T> {
+        let idle = |s: &mut State<T>| s.pending.is_empty() && !s.closed;
+        // Keep the first session warm across quiet periods.
+        let mut state = if id == 0 {
+            self.ready
+                .wait_while(self.lock(), idle)
+                .unwrap_or_else(PoisonError::into_inner)
+        } else {
+            self.ready
+                .wait_timeout_while(self.lock(), idle_timeout, idle)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0
+        };
+        let request = state.pending.pop_front();
+        if request.is_some() {
             state.busy += 1;
-            drop(state);
-            handle(request);
-            state = self.lock();
-            state.busy -= 1;
+        } else {
+            state.workers -= 1;
         }
+        request
+    }
+
+    fn finish(&self) {
+        self.lock().busy -= 1;
     }
 
     fn close(&self) {
@@ -180,7 +160,7 @@ mod tests {
 
     #[test]
     fn a_burst_reserves_each_available_worker_once() {
-        let pool = Pool::new(None, None);
+        let pool = Pool::new();
         // Delay all starts to model arrivals before the workers can take the lock.
         for expected in 0..2 {
             pool.submit(expected, |id| {
@@ -189,7 +169,11 @@ mod tests {
             })
             .unwrap();
         }
-        pool.run(1, Duration::ZERO, |_| {});
+        for expected in 0..2 {
+            assert_eq!(pool.take(1, Duration::ZERO), Some(expected));
+            pool.finish();
+        }
+        assert_eq!(pool.take(1, Duration::ZERO), None);
         assert_eq!(pool.lock().workers, 1);
         pool.submit(2, |_| panic!("first worker is available"))
             .unwrap();
@@ -202,47 +186,35 @@ mod tests {
     }
 
     #[test]
-    fn worker_limit_alone_allows_a_backlog_and_shutdown_drains_it_in_order() {
-        let pool = Pool::new(Some(1), None);
+    fn sequential_requests_reuse_the_available_session() {
+        let pool = Pool::new();
         pool.submit(0, |_| Ok(())).unwrap();
-        for request in 1..64 {
-            pool.submit(request, |_| panic!("worker limit exceeded"))
-                .unwrap();
+        for request in 0..100 {
+            if request != 0 {
+                pool.submit(request, |_| panic!("the previous call has returned"))
+                    .unwrap();
+            }
+            assert_eq!(pool.take(0, Duration::ZERO), Some(request));
+            pool.finish();
+        }
+        assert_eq!(pool.lock().workers, 1);
+    }
+
+    #[test]
+    fn thread_exhaustion_preserves_pending_work_and_shutdown_drains_in_order() {
+        let pool = Pool::new();
+        let fail = |_| Err(io::Error::other("thread unavailable"));
+        assert_eq!(pool.submit(0, fail), Err("no worker available"));
+        pool.submit(1, |_| Ok(())).unwrap();
+        for request in 2..=100 {
+            pool.submit(request, fail).unwrap();
         }
         pool.close();
-        let mut handled = Vec::new();
-        pool.run(0, Duration::ZERO, |request| handled.push(request));
-        assert_eq!(handled, (0..64).collect::<Vec<_>>());
+        for request in 1..=100 {
+            assert_eq!(pool.take(0, Duration::ZERO), Some(request));
+            pool.finish();
+        }
+        assert_eq!(pool.take(0, Duration::ZERO), None);
         assert_eq!(pool.lock().workers, 0);
-    }
-
-    #[test]
-    fn queue_limit_alone_counts_pending_requests_and_allows_more_workers() {
-        let pool = Pool::new(None, Some(1));
-        pool.submit(0, |_| Ok(())).unwrap();
-        assert_eq!(
-            pool.submit(1, |_| panic!("queue already full")),
-            Err((1, "request queue is full"))
-        );
-        pool.run(0, Duration::ZERO, |request| {
-            if request == 0 {
-                pool.submit(2, |_| Ok(())).unwrap();
-                assert_eq!(pool.lock().workers, 2);
-                pool.close();
-            }
-        });
-    }
-
-    #[test]
-    fn failed_thread_creation_never_strands_a_request() {
-        let pool = Pool::new(None, None);
-        let fail = |_| Err(io::Error::other("thread unavailable"));
-        assert_eq!(pool.submit(0, fail), Err((0, "no worker available")));
-        pool.submit(1, |_| Ok(())).unwrap();
-        pool.submit(2, fail).unwrap();
-        pool.close();
-        let mut handled = Vec::new();
-        pool.run(0, Duration::ZERO, |request| handled.push(request));
-        assert_eq!(handled, [1, 2]);
     }
 }

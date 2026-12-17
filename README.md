@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.4.2**. If the latest release is older, or you use
+This guide covers **0.5.0**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -33,10 +33,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.4.2 after publication, pass its tag to the installer.
+To pin v0.5.0 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.4.2/install.sh | bash -s -- v0.4.2
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.5.0/install.sh | bash -s -- v0.5.0
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -126,9 +126,30 @@ upload. The cluster then keeps its own copy. See the
 
 ### Build a Rust service
 
-Use the [Wasmd Rust SDK](bindings/rust/wasmd-sdk/) in a `wasm32-wasip2`
-guest. The `http` feature provides request and response types and handler
-macros. Enable `net` for direct network access or `mongodb` for the
+For a standard HTTP service, use Rust 1.100 or newer with
+[`wasm32-wasip3`](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip3.html).
+The [Preview 3 example](examples/wasip3-http/) exports an async handler
+using the [`wasip3` crate](https://docs.rs/wasip3/latest/wasip3/) alone.
+Wasmd detects the command or HTTP interface when it loads the component.
+
+```sh
+cd examples/wasip3-http
+rustup target add wasm32-wasip3 --toolchain stable
+wasmd compose up -d --build
+curl 'http://127.0.0.1:8080/search?q=rust'
+wasmd compose down
+```
+
+`wasmd build` and Compose builds default to `wasm32-wasip3`. To keep
+Preview 2, set `target: wasm32-wasip2` under the service's `build` key
+or use `wasmd build --target wasm32-wasip2`.
+For direct TCP, TLS or DNS access, the SDK's optional `net` feature works
+with both targets.
+
+Use the [Wasmd Rust SDK](crates/wasmd-sdk/) on either target for
+stateful HTTP handlers and MongoDB connection pools.
+The `http` feature provides request and response types and handler
+macros. Enable `mongodb` for the
 WASI port of MongoDB Rust Driver 2.8.2. Cargo builds the adapted driver
 directly from the checkout.
 
@@ -146,15 +167,14 @@ start it from the repository root. The sample expects a local MongoDB on
 `localhost:27017` and binds HTTP to loopback.
 
 ```sh
-rustup target add wasm32-wasip2
-cargo build --release --locked --target wasm32-wasip2 --manifest-path examples/mongodb-http/Cargo.toml
-wasmd compose -f examples/mongodb-http/wasmd.yaml up -d
+rustup target add wasm32-wasip3 --toolchain stable
+wasmd compose -f examples/mongodb-http/wasmd.yaml up -d --build
 curl -f http://127.0.0.1:8080/ping
 wasmd compose -f examples/mongodb-http/wasmd.yaml down
 ```
 
-The sample uses the [Rust HTTP API](bindings/rust/wasmd-http/) and the
-[WASI port of MongoDB Rust Driver 2.8.2](bindings/rust/wasmd-mongodb/).
+The sample uses the [Rust HTTP API](crates/wasmd-http/) and the
+[WASI port of MongoDB Rust Driver 2.8.2](crates/wasmd-mongodb/).
 With [`lifecycle: persistent`](docs/compose.md#persistent-http-workers),
 each worker retains one Wasm instance, Tokio runtime and MongoDB client
 across requests. The first authenticated connection can take tens of
@@ -164,12 +184,12 @@ for cold starts, connection reuse and negotiated zlib compression.
 #### Share a MongoDB client across concurrent requests
 
 Build the example with `--features async-http` to use the cooperative
-[`export_async!` handler](bindings/rust/wasmd-http/#interleave-requests-in-one-instance).
+[`export_async!` handler](crates/wasmd-http/#interleave-requests-in-one-instance).
 A single persistent instance can serve another request while a database
 operation is pending. The same Compose manifest works with both builds.
 
 ```sh
-cargo build --release --locked --target wasm32-wasip2 --features async-http \
+cargo +stable build --release --locked --target wasm32-wasip3 --features async-http \
   --manifest-path examples/mongodb-http/Cargo.toml
 ```
 
@@ -184,11 +204,11 @@ MongoDB's Rust driver into the guest. The driver runs queries, authenticates
 and manages connections inside Wasm. Wasmd supplies DNS, TCP and verified TLS.
 
 ```sh
-rustup target add wasm32-wasip2
-cargo build --manifest-path examples/mongodb-official/Cargo.toml --target wasm32-wasip2 --locked --release
+rustup target add wasm32-wasip3 --toolchain stable
+cargo +stable build --manifest-path examples/mongodb-official/Cargo.toml --target wasm32-wasip3 --locked --release
 wasmd run --async --allow-tls localhost:27017 --tls-ca ca.pem \
   --inherit-env MONGO_USERNAME --inherit-env MONGO_PASSWORD \
-  examples/mongodb-official/target/wasm32-wasip2/release/wasmd-mongodb-official.wasm
+  examples/mongodb-official/target/wasm32-wasip3/release/wasmd-mongodb-official.wasm
 ```
 
 This example expects a TLS server with a certificate for `localhost`.
@@ -296,9 +316,9 @@ wasmd volume inspect echo-demo_history
 
 ### Optional service limits
 
-By default Wasmd imposes no service CPU quota, process memory limit
-or pending request limit. To limit a service to two CPUs and
-512 MiB, add just the resources you want to manage under the service.
+Wasmd schedules HTTP requests automatically. By default it sets no CPU
+or memory quota. You can set either limit independently. This example
+allows the service two CPUs and 512 MiB of memory.
 
 ```yaml
 services:
@@ -310,10 +330,12 @@ services:
 ```
 
 The equivalent CLI options are `wasmd run --cpus 2 --memory 512m -p 127.0.0.1:8080:8080 web.wasm`.
-Async HTTP modules start with one persistent worker. Other HTTP services
-grow workers on demand. The advanced `workers` and `queue_capacity`
-settings select a fixed worker count and a pending request limit independently. See
+Both limits apply to the entire service process. See
 [service limits](docs/compose.md#service-limits) for platform requirements.
+
+Commands and HTTP requests have no execution deadline by default. Set
+`timeout_ms` in Compose or `--timeout-ms` on the command line to limit each
+execution. For example, `timeout_ms: 5000` allows five seconds per request.
 
 See the [Compose guide](docs/compose.md) for a complete manifest, service
 discovery, port mappings and log streaming. For systemd supervision, readiness
@@ -335,7 +357,7 @@ The [Bash script guide](scripts/README.md) covers Linux and WSL setup,
 release checks and benchmarks.
 
 ```sh
-cargo fmt --all -- --check
+cargo fmt --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 ```
@@ -347,12 +369,15 @@ and runs WASI Preview 1 programs
 and versioned WASI 0.2 and 0.3 components. The [WASI capability profile](spec/wasi-031-support.json)
 describes supported interfaces and limits through WASI 0.3.3.
 
+Rust applications can interrupt a guest through a Store cancellation handle
+or an epoch deadline. When upgrading, rebuild saved caches from the original Wasm.
+
 The [Core conformance matrix](docs/COMPLIANCE_MATRIX.md) records the exact
 upstream revision and how to run all 260 WAST files on both execution backends.
 
 | Topic | Documentation |
 | --- | --- |
-| Embed Wasmd | [Rust API](docs/M9_PUBLIC_API_AND_CLI.md#embedding-api) · [C ABI](docs/M25_C_API_AND_BINDINGS.md) · [Python bindings](bindings/python/README.md) |
+| Embed Wasmd | [Rust API](docs/M9_PUBLIC_API_AND_CLI.md#embedding-api) |
 | Control guest access | [WASI sandbox](docs/M10_WASI_SANDBOX.md) · [HTTP services](docs/compose.md#running-a-wasi-http-service) |
 | Explore runtime behavior | [Execution backends](docs/M19_CRANELIFT_BACKEND.md) · [Instance lifecycle](docs/M20_INSTANCE_LIFECYCLE.md) · [Metrics](docs/M24_METRICS_ADAPTER.md) |
 | Check compatibility | [Engine and cache](docs/M13_ENGINE_COMPATIBILITY.md) · [WIT sources](crates/wasmd-wasi-02/wit/README.md) · [Specification policy](docs/SPEC_UPGRADE_POLICY.md) |

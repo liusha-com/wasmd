@@ -7,7 +7,7 @@
 #![deny(unsafe_code)]
 
 mod call;
-mod metered;
+mod checkpointed;
 mod signed_cache;
 pub use call::NativeCacheTrust;
 pub use signed_cache::{CacheSigningKey, compile_signed_module, load_signed_module};
@@ -120,7 +120,7 @@ pub struct JitFunction {
     _module: Arc<Mutex<call::JitMemory>>,
     address: usize,
     parameters: u8,
-    metered: bool,
+    checkpointed: bool,
 }
 
 /// Integer representation accepted by the initial Wasm lowering subset.
@@ -215,7 +215,7 @@ pub fn compile_wasm_module(module: &wasmd_types::Module) -> Result<WasmJitModule
             functions.push(None);
             continue;
         };
-        let compiled = Arc::new(metered::compile(&specification)?.0);
+        let compiled = Arc::new(checkpointed::compile(&specification)?.0);
         functions.push(Some(WasmJitFunction {
             defined_index,
             integer_type,
@@ -308,23 +308,23 @@ impl std::fmt::Debug for JitFunction {
 impl JitFunction {
     /// Whether generated code calls a checkpoint before every guest IR instruction.
     #[must_use]
-    pub const fn is_metered(&self) -> bool {
-        self.metered
+    pub const fn is_checkpointed(&self) -> bool {
+        self.checkpointed
     }
 
     /// Invokes checkpointed code. `false` stops before the next instruction and returns `None`.
     ///
     /// # Errors
     /// Returns an error for an incompatible function, wrong arity, or callback panic.
-    pub fn call_metered(
+    pub fn call_checkpointed(
         &self,
         arguments: &[i64],
         checkpoint: &mut dyn FnMut() -> bool,
     ) -> Result<Option<i64>, NativeError> {
-        if !self.metered || arguments.len() != usize::from(self.parameters) {
-            return Err(NativeError::new("metered native signature mismatch"));
+        if !self.checkpointed || arguments.len() != usize::from(self.parameters) {
+            return Err(NativeError::new("checkpointed native signature mismatch"));
         }
-        call::invoke_metered(self.address, arguments, checkpoint)
+        call::invoke_checkpointed(self.address, arguments, checkpoint)
     }
     /// Invokes the native function after checking its dynamic arity.
     ///
@@ -335,8 +335,8 @@ impl JitFunction {
         if arguments.len() != usize::from(self.parameters) {
             return Err(NativeError::new("native argument count mismatch"));
         }
-        if self.metered {
-            self.call_metered(arguments, &mut || true)?
+        if self.checkpointed {
+            self.call_checkpointed(arguments, &mut || true)?
                 .ok_or_else(|| NativeError::new("native call stopped"))
         } else {
             call::invoke(self.address, arguments)
@@ -364,7 +364,7 @@ pub struct AotObject {
 /// Returns validation, target construction, code generation, or finalization errors.
 pub fn compile_jit(specification: &NativeFunction) -> Result<JitFunction, NativeError> {
     specification.validate()?;
-    let mut module = metered::module()?;
+    let mut module = checkpointed::module()?;
     let identifier = declare_and_define(&mut *module, specification)?;
     module.finalize_definitions().map_err(native_error)?;
     let address = module.get_finalized_function(identifier) as usize;
@@ -372,7 +372,7 @@ pub fn compile_jit(specification: &NativeFunction) -> Result<JitFunction, Native
         _module: Arc::new(Mutex::new(module)),
         address,
         parameters: specification.parameters,
-        metered: false,
+        checkpointed: false,
     })
 }
 

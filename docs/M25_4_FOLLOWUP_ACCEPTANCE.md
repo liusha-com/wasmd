@@ -1,5 +1,7 @@
 # M25.4 Follow-up Acceptance: Loading Failures and Real Process Isolation
 
+> [Archived M25 report](M25_C_API_AND_BINDINGS.md). Paths and commands apply to the historical test build.
+
 > Date: 2026-09-07. Continues local M25.4 strengthening without entering M25.5.
 > [Initial M25.4 acceptance](M25_4_ACCEPTANCE.md) and archive remain; these results supplement rather than overwrite evidence.
 > No commits, pushes, publication, or GitHub Actions; macOS pending.

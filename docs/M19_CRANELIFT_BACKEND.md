@@ -14,8 +14,8 @@ through Cranelift.
    interpreter fallback for unsupported functions, and expose truthful per-module coverage.
 3. `[x]` **M19.3 runtime semantic bridge.** Integrate calls, memories, tables, globals, host imports,
    traps, GC roots and continuations without bypassing Store ownership.
-4. `[x]` **M19.4 metering and signed native cache.** Preserve fuel/epoch/cancellation checkpoints;
-   bind cached code to target triple, CPU features, backend/compiler versions, source digest and
+4. `[x]` **M19.4 interrupt checks and signed native cache.** Preserve cancellation, epoch and
+   cooperative yield checks. Bind cached code to target triple, CPU features, backend/compiler versions, source digest and
    artifact integrity.
 5. `[ ]` **M19.5 differential and release closure.** Run interpreter/JIT/AOT differential vectors,
    Core conformance and platform CI; publish compile, cold-start and steady-state benchmarks.
@@ -53,8 +53,8 @@ pointer signatures. No Wasm-provided address or signature reaches this boundary.
 - `[x]` Native invocation unsafe is isolated and documented.
 - `[x]` Formatting, strict Clippy, unit tests and default workspace tests pass.
 
-M19.1 did not claim arbitrary Wasm execution, Store metering, host imports or native cache loading;
-those boundaries remain explicit as later checkpoints are delivered.
+M19.1 covered the small expression IR. WebAssembly, host imports and signed native
+cache loading are covered in the subsequent milestones.
 
 ## M19.2 contract
 
@@ -76,10 +76,8 @@ and coverage. `wasmd inspect` includes these three counts in both JSON and human
 
 The native adapter preserves raw `i32`/`i64` bit patterns, validates dynamic arguments and results,
 catches backend panics, and retains the JIT memory owner for the callable lifetime. Native entry
-checks cancellation and epoch state and precharges exactly the same entry-plus-compact-bytecode
-fuel that the interpreter consumes. Since eligible functions have no effects before their result,
-an out-of-fuel precharge is observably equivalent and leaves zero fuel. A Store configured for
-cooperative yields uses interpreter fallback so scheduler checkpoints are not skipped.
+checks cancellation and epoch state. M19.2 relied on interpreter fallback for cooperative
+yields. The current backend also checks for interrupts and yields inside whole-function code.
 
 Component compilation under a Cranelift-configured Engine is rejected in M19.2. Embedded Core
 modules must not silently receive interpreter execution while the containing artifact advertises a
@@ -91,15 +89,14 @@ native backend. Component lowering, calls, memories, imports, traps and GC state
 - `[x]` Unsupported functions fall back per function without rejecting the module.
 - `[x]` Public module coverage exactly identifies native and interpreted functions.
 - `[x]` Native invocation preserves integer bit semantics, result typing and panic containment.
-- `[x]` Fuel success/exhaustion matches compact-interpreter instruction cost.
-- `[x]` Cooperative-yield Stores explicitly select interpreter execution.
+- `[x]` Both execution paths honor cooperative yields.
 - `[x]` Components cannot make a false native-backend claim.
 - `[x]` Default builds remain free of Cranelift dependencies and default to the interpreter.
 - `[x]` Formatting, strict Clippy and feature-enabled tests pass.
 
-M19 remains open. M19.3 expands the semantic bridge beyond pure expressions; M19.4 adds
-instruction-level native interruption/metering and signed machine-code cache loading; M19.5 closes
-the backend with broad differential tests, conformance, platform CI and performance publication.
+M19.3 expands the semantic bridge beyond pure expressions. M19.4 adds instruction-level
+interrupts and signed machine-code cache loading. M19.5 covers differential tests,
+conformance, platform CI and performance measurements.
 
 ## M19.3 contract (supersedes M19.2 restrictions)
 
@@ -118,18 +115,14 @@ or stale memory address. GC roots remain owned `Value`s in the continuation's lo
 stack. Suspension/resumption retains the program counter; cancellation and unwinding release the
 same roots and active-call accounting used by the interpreter.
 
-Native instruction entry follows the ordinary per-instruction fuel, cancellation, epoch and
+Native instruction entry follows the ordinary per-instruction cancellation, epoch and
 cooperative-yield checkpoint. Callback panics and invalid result types become stable host traps.
 The interpreter still produces precise division, memory, table, reference and exception traps.
-Fuel exhaustion can therefore stop between native arithmetic and any visible state mutation.
 
 Whole-function JIT remains an optimization for the original pure subset, now bounded to at most
-32 instructions. It is used only when the Store's parameter/operand-stack budget and remaining fuel
-are conservatively sufficient. Otherwise execution uses the same checked instruction path. This
-fixes M19.2's bypass of custom `max_value_stack` limits and preserves stack-versus-fuel trap priority.
-Whole-function code checks interrupts at entry; injected checkpoints within generated machine code
-remain future M19.4 work. No performance improvement is claimed for per-instruction callbacks;
-their purpose is a testable semantic boundary before larger native regions are introduced.
+32 instructions. It is used only when the Store's stack limits accommodate both the parameters
+and a conservative upper bound on operand height. Otherwise execution uses the checked
+instruction path to preserve the configured `max_value_stack` limit and trap order.
 
 Component compilation now prepares each embedded Core module using the selected Engine backend.
 Instantiation clones those prepared modules instead of recompiling them. Nested definitions and
@@ -149,10 +142,12 @@ embedded and nested Core definitions, excluding imported modules and repeated in
 CLI `inspect` JSON and human output include hybrid coverage and native site counts. Default CLI
 execution still selects the interpreter; native selection is currently an embedding API feature.
 
-Cranelift backend compatibility advances to **2**. Existing checksummed source caches must match
-that version and recompile code on restoration; these caches are not signed machine-code caches.
+M19.3 used Cranelift backend compatibility version **2**. See M19.4 for the current version.
 
-## M19.3 validation
+## M19.3 validation (historical)
+
+These figures describe the original M19.3 run. The current tests exercise state changes,
+interrupts, cooperative yields and stack limits without instruction budgets.
 
 - Ten integration regressions cover every fuel boundary of a stateful guest (50 budgets),
   low stack limits and trap priority (120 combinations), 256 mixed i32/i64 bit-pattern vectors,
@@ -195,17 +190,15 @@ open under M19.4/M19.5; the parent M19 milestone remains unchecked.
 
 ## M19.4 contract (current)
 
-This section supersedes the historical whole-function metering and cache limitations above.
-Cranelift backend compatibility is now **3**. The portable interpreter remains the default.
+Cranelift backend compatibility is **3**. The portable interpreter remains the default.
 
 ### Generated instruction checkpoints
 
-Eligible whole-function Wasm code now calls a checkpoint **before every original instruction**.
-The existing function-entry checkpoint remains separate: an addition with two `local.get`s costs
-four fuel units, including entry. Each generated checkpoint invokes the active Store's ordinary
-fuel, cancellation, epoch and cooperative thread-yield checks. Failed checks return to Rust before
-executing that instruction, preserving the original Trap and remaining fuel. Callback panics are
-contained at the C ABI boundary; Rust unwinding does not cross generated machine code.
+Eligible whole-function Wasm code calls a checkpoint **before every original instruction**.
+The continuation performs a separate function-entry check. The generated callback uses
+`Store::native_checkpoint()` to check cancellation and epoch deadlines and to honor
+cooperative thread yields. A failed check returns to Rust before that instruction executes
+and preserves the original trap. The C ABI boundary contains callback panics.
 
 The relocation-free ABI passes four integer slots, an invocation-local opaque checkpoint context,
 a callback pointer and a result pointer. These pointers are not retained after return. Generated
@@ -215,8 +208,7 @@ write the result once; interrupted calls return a stopped status without a resul
 The original pure integer subset and 32-instruction whole-function bound remain. Conservative
 parameter/operand-stack checks still select interpreter fallback when necessary. The hybrid
 arithmetic kernels remain checked by the surrounding interpreter before invocation. Calls, state,
-GC roots and suspendable control flow continue to use the M19.3 bridge. This adds precise metering,
-not broader instruction coverage or a claimed throughput improvement.
+GC roots and suspendable control flow continue to use the M19.3 bridge.
 
 ### Signed Core native caches
 
@@ -233,11 +225,15 @@ functions: it defines their relocation-free bytes and finalizes executable memor
 may still compile the six fixed hybrid arithmetic kernels once. The original Wasm is supplied
 separately, never recovered by trusting native artifact metadata.
 
-The artifact is `WDNATV01` + JSON payload + a 64-byte Ed25519 signature over the entire prefix and
-payload. Authentication precedes JSON parsing. Before allocating executable code, the loader checks:
+The artifact contains the `WDNATV02` magic, a format v2 JSON payload and a 64-byte Ed25519
+signature over the entire prefix and payload. The loader authenticates the artifact before
+parsing JSON. Regenerate older artifacts from the original Wasm using the trusted compiler and
+signer. [Portable caches](M13_ENGINE_COMPATIBILITY.md#cache-migration) use a separate format.
+
+The loader checks the following before allocating executable code.
 
 - exact host target triple, detected ISA feature settings and compiler settings;
-- runtime version, Cranelift version, backend ID/version, metering version and enabled Wasm features;
+- runtime version, Cranelift version, backend ID/version and enabled Wasm features.
 - SHA-256 of the supplied original Wasm;
 - definition count, native/fallback eligibility, parameter count and integer width;
 - each validated lowered IR digest and each nonempty machine-code digest.
@@ -275,7 +271,6 @@ let trust = unsafe { NativeCacheTrust::new(signer.public_key()) };
 let runner = Engine::new(&config);
 let loaded = runner.deserialize_native(&artifact, module.bytes(), &trust)?;
 let mut store = runner.new_store();
-store.set_fuel(2); // Function entry + i32.const.
 let instance = runner.instantiate(&loaded, &Linker::new(), &mut store)?;
 assert_eq!(instance.invoke(&mut store, "answer", &[])?, vec![Value::I32(42)]);
 ```
@@ -293,10 +288,10 @@ registry trust are introduced. M19.1 AOT object emission is not a general native
   The no-default-feature normal dependency graph contains no Cranelift or native signing dependency.
 - Eight compiler/cache tests cover actual native execution and AOT emission, cached-code loading
   without code generation, every generated checkpoint boundary, panic containment, concurrent
-  invocation-local callbacks, mid-code cancellation/epoch/fuel interruption, signing-key round trips,
+  invocation-local callbacks, mid-code cancellation and epoch interruption, signing-key round trips,
   source/CPU/version/policy/IR/code mismatch rejection and bounded malformed payload handling.
 - The high-level cache round trip uses a fresh Engine and exercises both whole-native and hybrid
-  functions, exact fuel budgets and incompatible-source/backend rejection.
+  functions, cancellation, Store reuse and incompatible-source/backend rejection.
 - The ten M19.3 bridge integration regressions remain part of the all-feature workspace suite.
 - An existing HTTP test fixture now accumulates TCP fragments with a bounded buffer and timeout,
   rather than assuming one read contains the entire request body; HTTP runtime behavior is unchanged.
@@ -310,7 +305,7 @@ cargo clippy -p wasmd --no-default-features --all-targets --locked -j 1 -- -D wa
 cargo fmt --all -- --check
 ```
 
-M19.4 completes this metering and Core native-cache checkpoint. M19.5 remains open for expanded
+M19.4 completes native interrupt checks and Core native-cache loading. M19.5 remains open for expanded
 differential/native conformance, platform CI and measured compile/cold-start/steady-state results;
 the parent M19 milestone is not yet complete. The M19.3 full conformance totals above are historical
 interpreter results, not a new claim of full native conformance for M19.4.
@@ -325,6 +320,12 @@ argument, `interpreter` or `cranelift`; unsupported backend names and excess arg
 Selecting Cranelift requires the harness's explicit `cranelift` Cargo feature.
 
 ### Differential and conformance evidence
+
+The current arithmetic differential test runs the same 24 generated bodies and eight
+input vectors with cooperative yields disabled and with intervals of one and three.
+The hybrid test compares traps and visible side effects across five stack limits.
+The original M19.5 run below used the earlier instruction budget API. Its configuration
+counts describe that run only.
 
 - Local all-feature workspace regression: **329 tests passed**, zero failed; the one ignored
   release-only benchmark was executed explicitly and passed. Native compiler tests also pass in
@@ -381,9 +382,9 @@ another report path. Key generation and source/cache I/O are outside the timed r
 “Cold” measures a fresh Engine through its first result, including initialization and destruction,
 with input bytes already in RAM; it is **not** process launch time, filesystem-cold startup or an
 application-level workload. Warm cache load includes signature/compatibility checks; cold native
-load also initializes hybrid kernels. Fuel is enabled for invocation measurements, with no deadline
-or cooperative yielding. Numbers must be compared only on the same host/build and do not justify
-changing the default backend.
+load also initializes hybrid kernels. The current benchmark disables deadlines and cooperative
+yielding. The original Windows baseline used instruction budgets, so regenerate comparison
+data with the same code, build and host.
 
 The [published Windows baseline](M19_5_NATIVE_BENCHMARK.md) includes measured values and the raw
 JSON. Pure-add live JIT is faster in steady invocation on this host, while the hybrid-state workload

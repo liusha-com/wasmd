@@ -356,7 +356,7 @@ fn observer_lifetime_is_owned_by_store_but_not_modules_or_instances() {
 }
 
 #[test]
-fn observation_does_not_change_start_call_results_fuel_or_traps() {
+fn observation_does_not_change_start_call_results_or_traps() {
     let sink = Arc::new(Recording::default());
     let handle = ObserverHandle::new(sink, 10);
     let source = "(module (func $start nop) (start $start)
@@ -365,15 +365,14 @@ fn observation_does_not_change_start_call_results_fuel_or_traps() {
     let run = |engine: Engine| {
         let module = engine.compile_text(source).unwrap();
         let mut store = engine.new_store();
-        store.set_fuel(1000);
         let instance = engine
             .instantiate(&module, &Linker::new(), &mut store)
             .unwrap();
         let values = instance.invoke(&mut store, "run", &[]).unwrap();
         let trap = instance.invoke(&mut store, "trap", &[]).unwrap_err();
-        (values, trap, store.fuel())
+        (values, trap)
     };
     assert_eq!(run(configured(&handle)), run(Engine::default()));
-    // Compile + Instantiate + three metered Calls + the escaping Trap.
-    assert_eq!(handle.stats().attempted, 9);
+    // Compile + Instantiate + three Calls + the escaping Trap.
+    assert_eq!(handle.stats().attempted, 6);
 }

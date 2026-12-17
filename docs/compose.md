@@ -142,8 +142,7 @@ Later files override earlier ones, and `environment` overrides all of them.
 Relative file paths and bind mounts resolve from the manifest directory.
 
 Use either a mapping or a list of `KEY=VALUE` strings for `environment`. Pass
-guest arguments as a list under `args` or `command`. `fuel` and `timeout_ms` use
-the matching `wasmd run` limits. The short `depends_on` list waits for each
+guest arguments as a list under `args` or `command`. The short `depends_on` list waits for each
 dependency to finish instantiation or bind its HTTP socket before launching its
 dependents. A successful one-shot command leaves peers running.
 
@@ -242,7 +241,7 @@ For a foreground project, stop it with Ctrl+C before restarting it. When
 upgrading a supervisor that predates `on_failure`, plan a maintenance window
 and run `wasmd compose down` once before starting it with the new binary.
 This clears job records, so check that any one-shot tasks are safe to run
-again. The [MongoDB shutdown fix](../bindings/rust/wasmd-mongodb/README.md#client-shutdown)
+again. The [MongoDB shutdown fix](../crates/wasmd-mongodb/README.md#client-shutdown)
 also requires rebuilding the guest.
 
 ## Volumes
@@ -309,15 +308,13 @@ routing, without OS network namespaces or general TCP/UDP service discovery.
 
 ### Service limits
 
-All four controls are optional and independent. The host, container or
-parent process can still impose limits. Zero is invalid.
+Both limits are optional and independent. Wasmd sets no quota by default.
+The host, container or parent process can still impose limits. Zero is invalid.
 
 | Service field | Runtime flag | Meaning |
 | --- | --- | --- |
 | `cpus` | `--cpus` | CPU time in cores, in increments of 0.001. For example, `0.5` allows half of one CPU. |
 | `mem_limit` | `-m`, `--memory` | Memory budget for the service process. Use positive integer bytes or a binary unit such as `512m`, `512MiB` or `1g`. |
-| `workers` | `--workers` | Advanced HTTP setting. Select a fixed pool of 1 through 256 workers. |
-| `queue_capacity` | `--queue-capacity` | Advanced HTTP setting. Allow 1 through 65,536 pending requests. A full queue returns HTTP 503. |
 
 ```yaml
 services:
@@ -346,23 +343,36 @@ boot launches. A requested quota that cannot be installed fails startup.
   Rates below one unit or above host capacity are rejected. The memory
   budget limits [committed virtual memory](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information).
 
-Without `workers`, async Core HTTP services use one persistent worker.
-For other services Wasmd starts workers on demand and retires extra ones
-after 30 seconds idle. It keeps one warm after the first request. Without
-`queue_capacity` the FIFO has no configured length limit, including when
-`workers` is set. Unbounded concurrency and backlog can exhaust host
-resources. Use explicit limits for public traffic or scarce database
-connections.
+Wasmd reads request bodies asynchronously before scheduling guest work.
+For synchronous handlers it adds threads on demand, keeps one warm and
+retires the others after 30 seconds idle. There is no fixed limit on the
+number of waiting requests. Buffered requests consume process memory.
+For public services, consider limiting incoming connections at a reverse proxy.
 
-`fuel` and `timeout_ms` still govern individual guest executions. The CLI
-option `--max-memory-pages` limits each Wasm linear memory. Module maxima,
+Commands and HTTP requests have no execution deadline by default.
+Set `timeout_ms` to a positive integer to limit each execution in milliseconds.
+For example, `timeout_ms: 5000` is equivalent to `wasmd run --timeout-ms 5000`.
+The HTTP deadline covers guest initialization, execution and async suspension.
+Queueing, incoming uploads and response delivery are outside that deadline.
+Network operations have their own timeouts.
+
+The CLI option `--max-memory-pages` limits each Wasm linear memory. Module maxima,
 runtime safety checks and explicit pool or snapshot budgets still apply.
+
+### Standard WASI Preview 3 HTTP
+
+Use `build: {lib: true}` with a Rust HTTP library
+and set `ports` or `expose`. Wasmd detects `wasi:http/handler@0.3.x` and
+creates a fresh instance per request. See the [Rust example](../examples/wasip3-http/)
+for a complete project that runs with `wasmd compose up -d --build`.
 
 ### Persistent HTTP workers
 
-Set `ports` or `expose` to select HTTP execution. The [Rust HTTP bindings](../bindings/rust/wasmd-http/)
-export `wasmd-http-handle` or `wasmd-http-poll` from a `wasm32-wasip2`
-component. Existing Core modules keep their `wasmd_http_handle` and
+Set `ports` or `expose` to select HTTP execution. The [Rust HTTP bindings](../crates/wasmd-http/)
+export `wasmd-http-handle` or `wasmd-http-poll` from a `wasm32-wasip3`
+or `wasm32-wasip2` component. For the Preview 3 default, install the target
+on Rust 1.100 or newer. Set `build: {target: wasm32-wasip2, lib: true}`
+to retain a Preview 2 build. Existing Core modules keep their `wasmd_http_handle` and
 `wasmd_http_poll` exports.
 
 ```yaml
@@ -375,9 +385,9 @@ services:
 
 The `lifecycle` field maps to `--lifecycle` and accepts `fresh`, `pool`,
 `snapshot` or `persistent`. An SDK component exporting `wasmd-http-poll` or a Core module exporting `wasmd_http_poll` uses
-`persistent` automatically and rejects the other policies. It can interleave
-up to 64 active requests in one instance, then leaves additional work in
-the shared queue. A suspended request can time out independently. For
+`persistent` automatically and rejects the other policies. A single
+instance interleaves requests and shares application state across them.
+Each suspended request can time out independently. For
 graceful shutdown, stop the service first with `wasmd stop -t 10 PROJECT/api`
 using your project name. Direct `compose down` can interrupt active requests.
 See [async worker lifetimes](M20_INSTANCE_LIFECYCLE.md#asynchronous-core-http-workers).
@@ -385,13 +395,13 @@ See [async worker lifetimes](M20_INSTANCE_LIFECYCLE.md#asynchronous-core-http-wo
 With the serial handler and `persistent`, a worker handles requests serially
 in one instance. Each worker has its own memory and client pool.
 Any worker can receive any request. Keep user-specific state local to the
-request. Traps, exhausted fuel, execution timeouts and invalid responses
+request. Traps, execution timeouts and invalid responses
 discard that worker's instance. Retiring an idle worker releases its instance.
 The default `fresh` policy creates a new instance per request. Legacy
 `_start` services and WASI HTTP components reject `persistent`.
 
 See the [jobs API manifest](../examples/mongodb-http/wasmd.yaml) for a
-database example. Allow enough time and fuel for initial authentication.
+database example. Allow enough time for initial authentication when setting a deadline.
 The listener becomes ready before the first database connection. Check
 `/ping` on each worker to warm its pool and verify connectivity.
 
@@ -458,6 +468,6 @@ Manage named volumes with `wasmd volume create NAME`, `wasmd volume ls` and
 `wasmd volume inspect NAME`. `WASMD_CONFIG` overrides the default
 `~/.wasmd` directory.
 
-Each component request has an independent Store, fuel and deadline. Grant
+Each component request has an independent Store and optional deadline. Grant
 outbound HTTP access with `--allow-http AUTHORITY`. See `wasmd run --help-all`
-for request limits, worker counts and other HTTP tuning options.
+for request limits and other HTTP options.

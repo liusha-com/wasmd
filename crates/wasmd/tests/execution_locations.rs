@@ -72,7 +72,6 @@ fn nested_branches_loop_try_table_and_native_fallback_keep_call_sites() {
             .unwrap();
         for (condition, first_pc) in [(0, 6), (1, 5)] {
             let mut store = e.new_store();
-            store.set_fuel(100);
             let instance = e.instantiate(&m, &host_linker(), &mut store).unwrap();
             let mut call =
                 CoreContinuation::new(instance.function(1).unwrap(), vec![Value::I32(condition)])
@@ -84,7 +83,6 @@ fn nested_branches_loop_try_table_and_native_fallback_keep_call_sites() {
             assert!(m.instruction_offset(&entry).is_none());
             assert!(call.resume(&mut store).is_pending());
             assert_site(&call, &m, 1, first_pc, 0x10);
-            let fuel = store.fuel();
             let other = e.compile(m.bytes()).unwrap();
             assert!(!other.contains_location(&call.location().unwrap()));
             assert!(
@@ -92,7 +90,6 @@ fn nested_branches_loop_try_table_and_native_fallback_keep_call_sites() {
                     .instruction_offset(&call.location().unwrap())
                     .is_none()
             );
-            assert_eq!(store.fuel(), fuel, "inspection never charges fuel");
             assert!(call.resume(&mut store).is_pending());
             assert_site(&call, &m, 1, 10, 0x10);
             assert_eq!(
@@ -225,7 +222,7 @@ fn atomic_wait_resuspension_keeps_prefix_offset_and_store_mismatch_clears_locati
 }
 
 #[test]
-fn cache_policy_budget_failures_native_execution_results_and_fuel_are_unchanged() {
+fn cache_policy_budget_failures_native_execution_results_are_unchanged() {
     for backend in BACKENDS {
         let disabled = engine(backend, None);
         let enabled = engine(backend, Some(ExecutionLocationConfig::default()));
@@ -275,22 +272,18 @@ fn cache_policy_budget_failures_native_execution_results_and_fuel_are_unchanged(
             "instruction_limit"
         );
         for export in ["run", "trap"] {
-            for fuel in 0..=9 {
-                let mut observations = Vec::new();
-                for e in [&disabled, &enabled, &limited] {
-                    let m = e.deserialize(&bytes).unwrap();
-                    let mut store = e.new_store();
-                    let instance = e.instantiate(&m, &Linker::new(), &mut store).unwrap();
-                    store.set_fuel(fuel);
-                    observations.push((
-                        instance.invoke(&mut store, export, &[]),
-                        store.fuel(),
-                        m.backend_coverage(),
-                    ));
-                }
-                assert_eq!(observations[0], observations[1]);
-                assert_eq!(observations[0], observations[2]);
+            let mut observations = Vec::new();
+            for e in [&disabled, &enabled, &limited] {
+                let m = e.deserialize(&bytes).unwrap();
+                let mut store = e.new_store();
+                let instance = e.instantiate(&m, &Linker::new(), &mut store).unwrap();
+                observations.push((
+                    instance.invoke(&mut store, export, &[]),
+                    m.backend_coverage(),
+                ));
             }
+            assert_eq!(observations[0], observations[1]);
+            assert_eq!(observations[0], observations[2]);
         }
     }
 }

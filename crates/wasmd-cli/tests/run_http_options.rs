@@ -98,17 +98,10 @@ fn request(source: &str, options: &[&str]) -> (u16, String) {
 }
 
 #[test]
-fn published_component_runs_its_http_handler_with_worker_and_lifecycle_options() {
+fn published_component_runs_its_http_handler_with_memory_and_lifecycle_options() {
     let (status, body) = request(
         include_str!("../../../examples/server.wat"),
-        &[
-            "--workers",
-            "2",
-            "--lifecycle",
-            "pool",
-            "--max-memory-pages",
-            "2",
-        ],
+        &["--lifecycle", "pool", "--max-memory-pages", "2"],
     );
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("<title>Hello from Wasmd!</title>"), "{body}");

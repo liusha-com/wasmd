@@ -24,8 +24,6 @@ pub enum ObservedOperation {
     HostCall,
     /// A structured Trap escaping a Core continuation, including process control.
     Trap,
-    /// Remaining metered Store fuel at a Core continuation's terminal result.
-    Fuel,
     /// A full collection, explicit or requested by allocation pressure.
     GcCollect,
     /// One bounded graph step, including entry interruption and no-work statuses.
@@ -46,8 +44,6 @@ pub enum ObservedTrap {
     Fault,
     /// Stack, GC, or atomic-waiter resource exhaustion.
     ResourceLimit,
-    /// Execution fuel was exhausted.
-    FuelExhausted,
     /// Cooperative cancellation was observed by execution.
     Cancelled,
     /// An epoch deadline was reached.
@@ -74,7 +70,6 @@ impl ObservedTrap {
             | Trap::GcBytesExhausted
             | Trap::GcAllocationFailed
             | Trap::AtomicWaitersExhausted => Self::ResourceLimit,
-            Trap::OutOfFuel => Self::FuelExhausted,
             Trap::Cancelled => Self::Cancelled,
             Trap::EpochDeadlineReached => Self::EpochDeadline,
             Trap::ProcessExit(_) => Self::ProcessExit,
@@ -120,12 +115,10 @@ pub struct RuntimeEvent {
     /// Coarse result.
     pub outcome: ObservedOutcome,
     /// Monotonic elapsed nanoseconds, saturating at `u64::MAX`, excluding delivery.
-    /// Call/HostCall include suspension time. Trap/Fuel are instantaneous (zero).
+    /// Call/HostCall include suspension time. Trap is instantaneous (zero).
     pub elapsed_ns: u64,
     /// Coarse failure for Call/HostCall/Trap or a GC step interrupted at entry.
     pub trap: Option<ObservedTrap>,
-    /// Numeric gauge, never a label or consumed-fuel delta; present only for Fuel.
-    pub fuel_remaining: Option<u64>,
     /// Bounded, value-only resource measurements. Numeric fields must not be labels.
     pub resources: Option<ResourceObservation>,
 }
@@ -290,7 +283,6 @@ impl ObserverHandle {
             },
             elapsed_ns: u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX),
             trap: None,
-            fuel_remaining: None,
             resources: None,
         });
         result
@@ -358,7 +350,6 @@ impl ExecutionObservation {
                 u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
             }),
             trap: error.map(ObservedTrap::classify),
-            fuel_remaining: None,
             resources: Some(resources),
         });
     }
@@ -372,12 +363,7 @@ impl ExecutionObservation {
         })
     }
 
-    pub(crate) fn finish(
-        self,
-        operation: ObservedOperation,
-        error: Option<&crate::Trap>,
-        fuel: Option<u64>,
-    ) {
+    pub(crate) fn finish(self, operation: ObservedOperation, error: Option<&crate::Trap>) {
         let event = RuntimeEvent {
             operation,
             artifact: ObservedArtifact::Core,
@@ -390,32 +376,15 @@ impl ExecutionObservation {
                 u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
             }),
             trap: error.map(ObservedTrap::classify),
-            fuel_remaining: None,
             resources: None,
         };
         self.observer.deliver(event);
-        if operation == ObservedOperation::Call {
-            if error.is_some() {
-                self.observer.deliver(RuntimeEvent {
-                    operation: ObservedOperation::Trap,
-                    elapsed_ns: 0,
-                    ..event
-                });
-            }
-            if let Some(remaining) = fuel {
-                self.observer.deliver(RuntimeEvent {
-                    operation: ObservedOperation::Fuel,
-                    outcome: if matches!(error, Some(crate::Trap::OutOfFuel)) {
-                        ObservedOutcome::Failure
-                    } else {
-                        ObservedOutcome::Success
-                    },
-                    elapsed_ns: 0,
-                    trap: None,
-                    fuel_remaining: Some(remaining),
-                    ..event
-                });
-            }
+        if operation == ObservedOperation::Call && error.is_some() {
+            self.observer.deliver(RuntimeEvent {
+                operation: ObservedOperation::Trap,
+                elapsed_ns: 0,
+                ..event
+            });
         }
     }
 }

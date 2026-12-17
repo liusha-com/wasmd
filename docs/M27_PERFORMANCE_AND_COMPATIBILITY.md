@@ -1,7 +1,7 @@
 # M27: Continuous Performance and Compatibility Governance
 
 M27 aims to provide reproducible evidence for performance changes and cross-runtime behavioral differences
-in every PR. It changes no WebAssembly/WASI ABI and does not waive outstanding external M25/M26 acceptance.
+in every PR. It changes no WebAssembly/WASI ABI and does not waive outstanding external M26 acceptance.
 
 ## Performance gates
 

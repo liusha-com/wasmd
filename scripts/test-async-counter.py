@@ -62,8 +62,8 @@ def main():
         if info["kind"] != "component" or not any(
             export["name"] == "wasmd-http-poll" for export in info["exports"]
         ):
-            raise RuntimeError("Expected a WASI Preview 2 component with wasmd-http-poll")
-        instance = cli("run", "-d", "-p", "127.0.0.1:0:8080", "--workers", "1",
+            raise RuntimeError("Expected a WASI component with wasmd-http-poll")
+        instance = cli("run", "-d", "-p", "127.0.0.1:0:8080",
                        "--lifecycle", "persistent", "--timeout-ms", "60000", guest)
         try:
             row, = json.loads(cli("ps", "--json"))["instances"]
@@ -73,7 +73,7 @@ def main():
             check_counter(int(address.group(1)))
         finally:
             cli("rm", "-f", instance)
-    print("WASI Preview 2 async counter passed concurrent requests and state reuse")
+    print("WASI async counter passed concurrent requests and state reuse")
 
 
 if __name__ == "__main__":

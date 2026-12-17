@@ -1,5 +1,7 @@
 # M25.1 Local Acceptance: C ABI Foundation
 
+> [Archived M25 report](M25_C_API_AND_BINDINGS.md). Paths and commands apply to the historical test build.
+
 > Status: complete. Parent M25 remains in progress; next: M25.2.
 > Environment: Windows x86_64-pc-windows-msvc, Rust 1.85.1, MSVC C11/C++17.
 > Date: 2026-09-06. No commits, pushes, or remote CI runs.
@@ -14,8 +16,6 @@ No guest WASI, directory, network, or host-import permissions were added.
 Resource-table safety logic forbids unsafe; production raw-pointer access is isolated to `ffi.rs`, with caller
 contracts at each use. Null/alignment checks cannot detect dangling addresses; the library does not promise
 to catch invalid memory access or aborts. Keep the library loaded until process exit; live unload/reload is unsupported.
-See the [phase plan and safety contract](M25_C_API_AND_BINDINGS.md).
-
 ## Acceptance results
 
 Run `bash scripts/check-m25-1.sh`;

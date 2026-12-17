@@ -1,0 +1,14 @@
+[package]
+name = "wasmd-mongodb-driver"
+version = "2.8.2"
+edition.workspace = true
+rust-version = "1.85"
+license.workspace = true
+publish = false
+description = "WASI Preview 2 and 3 port of MongoDB's official Rust driver for Wasmd"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "wasi", not(target_env = "p1")))'.dependencies]
+mongodb = { path = "driver", version = "=2.8.2", features = ["zlib-compression"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "time", "macros", "test-util"] }

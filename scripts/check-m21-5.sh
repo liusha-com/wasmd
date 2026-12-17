@@ -14,7 +14,7 @@ if ! "$skip_workspace"; then
     gate workspace cargo test --workspace --all-features --locked -j 1
     gate interpreter-only cargo test -p wasmd -p wasmd-spec-test --no-default-features --locked -j 1
     gate clippy cargo clippy --workspace --all-targets --all-features --locked -j 1 -- -D warnings
-    gate format cargo fmt --all -- --check
+    gate format cargo fmt --check
     gate diff-check git diff --check
 fi
 build_runner

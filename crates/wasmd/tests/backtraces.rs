@@ -403,7 +403,7 @@ fn async_executor_returns_store_trace_and_atomic_wait_capture_uses_wait_prefix()
 }
 
 #[test]
-fn trap_capture_does_not_change_fuel_results_typed_traps_or_native_coverage() {
+fn trap_capture_does_not_change_results_typed_traps_or_native_coverage() {
     for backend in BACKENDS {
         let e = engine(backend);
         let m = e
@@ -414,32 +414,29 @@ fn trap_capture_does_not_change_fuel_results_typed_traps_or_native_coverage() {
             )
             .unwrap();
         for name in ["ok", "trap"] {
-            for fuel in 0..12 {
-                let mut outcomes = Vec::new();
-                for config in [
-                    None,
-                    Some(BacktraceConfig::default()),
-                    Some(BacktraceConfig {
-                        max_frames: 0,
-                        max_bytes: 0,
-                    }),
-                ] {
-                    let mut s = e.new_store();
-                    let i = e.instantiate(&m, &Linker::new(), &mut s).unwrap();
-                    s.set_backtrace_config(config);
-                    s.set_fuel(fuel);
-                    outcomes.push((i.invoke(&mut s, name, &[]), s.fuel()));
-                    if let Some(trace) = s.last_backtrace() {
-                        for frame in trace.frames() {
-                            if frame.kind() == Kind::Native {
-                                assert_eq!(frame.location().unwrap().instruction_index(), None);
-                            }
+            let mut outcomes = Vec::new();
+            for config in [
+                None,
+                Some(BacktraceConfig::default()),
+                Some(BacktraceConfig {
+                    max_frames: 0,
+                    max_bytes: 0,
+                }),
+            ] {
+                let mut s = e.new_store();
+                let i = e.instantiate(&m, &Linker::new(), &mut s).unwrap();
+                s.set_backtrace_config(config);
+                outcomes.push(i.invoke(&mut s, name, &[]));
+                if let Some(trace) = s.last_backtrace() {
+                    for frame in trace.frames() {
+                        if frame.kind() == Kind::Native {
+                            assert_eq!(frame.location().unwrap().instruction_index(), None);
                         }
                     }
                 }
-                assert_eq!(outcomes[0], outcomes[1]);
-                assert_eq!(outcomes[0], outcomes[2]);
             }
+            assert_eq!(outcomes[0], outcomes[1]);
+            assert_eq!(outcomes[0], outcomes[2]);
         }
     }
 }
@@ -483,7 +480,7 @@ fn imported_wasm_frames_resolve_against_each_defining_module_and_cache_identity(
 }
 
 #[test]
-fn call_depth_rejection_keeps_call_site_and_entry_fuel_reports_function_only() {
+fn call_depth_rejection_keeps_call_site_and_entry_cancellation_reports_function_only() {
     for backend in BACKENDS {
         let e = Engine::new(
             &Config::new()
@@ -504,8 +501,8 @@ fn call_depth_rejection_keeps_call_site_and_entry_fuel_reports_function_only() {
             sites(s.last_backtrace().unwrap(), &m),
             [(0, Some(0x10)), (0, Some(0x10))]
         );
-        s.set_fuel(0);
-        assert_eq!(i.invoke(&mut s, "run", &[]), Err(Trap::OutOfFuel));
+        s.cancellation_handle().cancel();
+        assert_eq!(i.invoke(&mut s, "run", &[]), Err(Trap::Cancelled));
         assert_eq!(sites(s.last_backtrace().unwrap(), &m), [(0, None)]);
     }
 }

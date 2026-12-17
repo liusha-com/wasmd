@@ -161,14 +161,12 @@ fn native_code_and_escaped_function_reservations_survive_pool_drop() {
     drop(pool);
     drop(engine);
     drop(module);
-    store.set_fuel(4);
     assert_eq!(
         instance
             .invoke(&mut store, "add", &[Value::I32(19), Value::I32(23)])
             .unwrap(),
         vec![Value::I32(42)]
     );
-    assert_eq!(store.fuel(), Some(0));
     drop(instance);
     assert_eq!(observer.metrics().in_use, 1);
     drop(function);
@@ -176,7 +174,7 @@ fn native_code_and_escaped_function_reservations_survive_pool_drop() {
 }
 
 #[test]
-fn admission_rejection_does_not_run_start_or_charge_guest_fuel() {
+fn admission_rejection_does_not_run_start() {
     let starts = Arc::new(AtomicUsize::new(0));
     let seen = starts.clone();
     let mut linker = Linker::new();
@@ -199,12 +197,10 @@ fn admission_rejection_does_not_run_start_or_charge_guest_fuel() {
         65536,
     );
     let mut store = Store::default();
-    store.set_fuel(42);
     assert_eq!(
         pool.instantiate(&mut store).unwrap_err(),
         PoolError::ReservationTooLarge
     );
-    assert_eq!(store.fuel(), Some(42));
     assert_eq!(starts.load(Ordering::SeqCst), 0);
     assert_eq!((pool.metrics().in_use, pool.metrics().rejected), (0, 1));
     let plan = Engine::default()
@@ -570,7 +566,6 @@ fn pooled_store_recycles_only_empty_gc_tracking_and_resets_execution_state() {
     );
     let mut store = engine.new_pool_store(&pool);
     let cancellation = store.cancellation_handle();
-    store.set_fuel(20);
     let lease = pool.instantiate(&mut store).unwrap();
     lease.instance().invoke(&mut store, "make", &[]).unwrap();
     assert_eq!(store.gc_object_count(), 0);
@@ -594,7 +589,6 @@ fn pooled_store_recycles_only_empty_gc_tracking_and_resets_execution_state() {
 
     let hits = idle.reuse_hits;
     let mut store = engine.new_pool_store(&pool);
-    assert_eq!(store.fuel(), None);
     assert_eq!(store.gc_stats(), wasmd::GcStats::default());
     assert!(!store.cancellation_handle().is_cancelled());
     assert_eq!(store.gc_object_count(), 0);

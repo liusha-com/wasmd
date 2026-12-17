@@ -27,7 +27,6 @@ fn main() -> wasmd::Result<()> {
         backend.backend().id(),
         backend.version()
     );
-    println!("metering version: {}", module.metering_version());
 
     let cache = module.serialize();
     let restored = engine.deserialize(&cache)?;

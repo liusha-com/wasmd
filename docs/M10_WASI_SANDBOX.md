@@ -28,7 +28,7 @@ Deterministic mode fixes the wall clock and uses a seeded pseudorandom stream fo
 
 ## Budgets, deadlines, and cancellation
 
-`WasiLimits` defaults to 128 open descriptors, 16 MiB per I/O operation, 4 KiB guest paths, 4096 retained audit events, and a 60-second limit per blocking `poll_oneoff`. The Core runtime continues to limit decoded size, call depth, value stacks, memory pages, table elements, and GC objects. Store fuel provides a deterministic instruction budget.
+`WasiLimits` defaults to 128 open descriptors, 16 MiB per I/O operation, 4 KiB guest paths, 4096 retained audit events, and a 60-second limit per blocking `poll_oneoff`. The Core runtime continues to limit decoded size, call depth, value stacks, memory pages, table elements, and GC objects. Use a Store epoch deadline or a cancellation handle to interrupt long-running guest code.
 
 Each `Engine` holds a shared monotonic epoch. Callers set an absolute deadline with `Store::set_epoch_deadline` and call `Engine::increment_epoch` from a timer thread; the interpreter returns `Trap::EpochDeadlineReached` at the next instruction boundary. `CancellationHandle` likewise produces `Trap::Cancelled` once its thread-safe flag is observed. Both are cooperative interruptions and do not terminate host threads.
 
@@ -42,10 +42,10 @@ Key protections:
 - Preopens and subdirectories retain open `cap_std::fs::Dir` capability handles. File opens, metadata, and directory mutations do not resolve host absolute paths again, so host renames cannot redirect guest capabilities to replacement directories.
 - Paths use deny-by-default capability resolution; escaping paths, symlinks outside the root, and non-preopened descriptors are rejected.
 - Environment, arguments, filesystem, and networking are never implicitly inherited. Every CLI grant is visible on the command line.
-- Resource limits, fuel, epochs, and cancellation reduce memory, descriptor, I/O, and CPU denial-of-service risk.
+- Resource limits, epochs, and cancellation reduce memory, descriptor, I/O, and CPU denial-of-service risk.
 - Audit events record only stable operation names, guest-visible paths, and errno values, excluding file contents, random bytes, environment values, and host absolute paths. Storage stops growing at the limit.
 
-Escape/fuzz audit regressions in this phase cover directory `..`, out-of-bounds linear memory, oversized paths, empty socket capabilities, socket rights, resource errno values, deterministic clock/random, stdio, and `proc_exit`. The implementation uses `forbid(unsafe_code)` throughout. Deployers must still restrict preopened directory/socket permissions and configure fuel or epoch deadlines for untrusted tenants. Unlimited budgets are an explicit embedding API policy choice.
+Escape/fuzz audit regressions in this phase cover directory `..`, out-of-bounds linear memory, oversized paths, empty socket capabilities, socket rights, resource errno values, deterministic clock/random, stdio, and `proc_exit`. The implementation uses `forbid(unsafe_code)` throughout. Deployers must still restrict preopened directory/socket permissions and configure epoch deadlines or arrange cancellation for untrusted tenants. No execution deadline applies by default.
 
 ## Usage
 
@@ -69,7 +69,7 @@ add_wasi_to_linker(&mut linker, &wasi);
 CLI example:
 
 ```powershell
-cargo run -p wasmd-cli -- run app.wasm --wasi --wasi-arg app --env MODE=batch --dir /data=./data --fuel 1000000
+cargo run -p wasmd-cli -- run app.wasm --wasi --wasi-arg app --env MODE=batch -v ./data:/data --timeout-ms 5000
 cargo run -p wasmd-cli -- run app.wasm --wasi --deterministic 7:123456
 ```
 

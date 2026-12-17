@@ -70,7 +70,7 @@ struct Checkpoint<'a> {
     panicked: bool,
 }
 
-type MeteredEntry = extern "C" fn(
+type CheckpointedEntry = extern "C" fn(
     i64,
     i64,
     i64,
@@ -81,7 +81,7 @@ type MeteredEntry = extern "C" fn(
 ) -> i32;
 
 extern "C" fn checkpoint(context: *mut core::ffi::c_void) -> i32 {
-    // SAFETY: invoke_metered passes a live, exclusive Checkpoint for this synchronous call.
+    // SAFETY: invoke_checkpointed passes a live, exclusive Checkpoint for this synchronous call.
     let state = unsafe { &mut *context.cast::<Checkpoint<'_>>() };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.callback)())) {
         Ok(true) => 0,
@@ -93,7 +93,7 @@ extern "C" fn checkpoint(context: *mut core::ffi::c_void) -> i32 {
     }
 }
 
-pub(crate) fn invoke_metered(
+pub(crate) fn invoke_checkpointed(
     address: usize,
     arguments: &[i64],
     callback: &mut dyn FnMut() -> bool,
@@ -107,11 +107,11 @@ pub(crate) fn invoke_metered(
         panicked: false,
     };
     let mut result = 0_i64;
-    // SAFETY: address comes from metered code generation or authenticated compiler-trusted
+    // SAFETY: address comes from checkpointed code generation or authenticated compiler-trusted
     // loading. Both use this fixed host ABI. JIT memory, context, and result live for the call;
     // the callback catches unwinding and code retains none of these host pointers.
     let status = unsafe {
-        let entry: MeteredEntry = std::mem::transmute(address);
+        let entry: CheckpointedEntry = std::mem::transmute(address);
         entry(
             args[0],
             args[1],
@@ -175,7 +175,7 @@ fn test_embedding_trust(public_key: [u8; 32]) -> wasmd::cranelift::NativeCacheTr
 #[cfg(test)]
 mod cache_embedding_tests {
     #[test]
-    fn embedding_round_trips_native_code_with_source_binding_and_store_metering() {
+    fn embedding_round_trips_native_code_with_source_binding_and_store_interrupts() {
         use wasmd::{Config, Engine, ExecutionBackend, Linker, Trap, Value};
         let config = Config::new().with_execution_backend(ExecutionBackend::Cranelift);
         let first = Engine::new(&config);
@@ -196,17 +196,17 @@ mod cache_embedding_tests {
         let instance = second
             .instantiate(&restored, &Linker::new(), &mut store)
             .unwrap();
-        for fuel in 0..8 {
-            store.set_fuel(fuel);
-            let result = instance.invoke(&mut store, "add", &[Value::I32(19), Value::I32(23)]);
-            if fuel < 4 {
-                assert_eq!(result, Err(Trap::OutOfFuel));
-            } else {
-                assert_eq!(result, Ok(vec![Value::I32(42)]));
-            }
-            assert_eq!(store.fuel(), Some(fuel.saturating_sub(4)));
-        }
-        store.set_fuel(100);
+        let args = [Value::I32(19), Value::I32(23)];
+        store.cancellation_handle().cancel();
+        assert_eq!(
+            instance.invoke(&mut store, "add", &args),
+            Err(Trap::Cancelled)
+        );
+        store.reset_cancellation();
+        assert_eq!(
+            instance.invoke(&mut store, "add", &args),
+            Ok(vec![Value::I32(42)])
+        );
         assert_eq!(
             instance.invoke(&mut store, "mixed", &[]),
             Ok(vec![Value::I32(42)])

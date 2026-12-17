@@ -14,7 +14,7 @@ pub struct MetricDefinition {
     pub unit: &'static str,
 }
 /// Closed metric schema. Optional exporters never create instruments from guest data.
-pub const METRIC_DEFINITIONS: [MetricDefinition; 36] = [
+pub const METRIC_DEFINITIONS: [MetricDefinition; 35] = [
     MetricDefinition {
         name: "wasmd.snapshot.events",
         unit: "{event}",
@@ -34,10 +34,6 @@ pub const METRIC_DEFINITIONS: [MetricDefinition; 36] = [
     MetricDefinition {
         name: "wasmd.snapshot.traps",
         unit: "{event}",
-    },
-    MetricDefinition {
-        name: "wasmd.snapshot.fuel.remaining",
-        unit: "{unit}",
     },
     MetricDefinition {
         name: "wasmd.snapshot.delivery.attempted",
@@ -172,10 +168,9 @@ const BUCKET_LABELS: [&str; 10] = [
     "60000000000",
     "+Inf",
 ];
-const TRAP_LABELS: [(ObservedTrap, &str); 10] = [
+const TRAP_LABELS: [(ObservedTrap, &str); 9] = [
     (ObservedTrap::Fault, "fault"),
     (ObservedTrap::ResourceLimit, "resource_limit"),
-    (ObservedTrap::FuelExhausted, "fuel_exhausted"),
     (ObservedTrap::Cancelled, "cancelled"),
     (ObservedTrap::EpochDeadline, "epoch_deadline"),
     (ObservedTrap::ProcessExit, "process_exit"),
@@ -207,7 +202,7 @@ impl Snapshot {
     /// Visit a bounded number of measurements without retaining events or allocating.
     /// All values are gauges of this detached snapshot, including cumulative counts.
     /// Histogram buckets are converted from exclusive storage to cumulative `le`
-    /// buckets. Trap/Fuel/PoolState emit no latency. Unseen resource/fuel gauges are
+    /// buckets. Trap/PoolState emit no latency. Unseen resource gauges are
     /// omitted; seen gauges can be stale after loss, budget exhaustion or scope reuse.
     /// Visitor code runs on the caller's thread, never under the accumulator lock.
     pub fn visit(&self, mut visitor: impl FnMut(Measurement)) {
@@ -273,42 +268,39 @@ impl Snapshot {
                 ..empty
             });
         };
-        if let Some(fuel) = self.fuel_remaining {
-            gauge(5, fuel);
-        }
-        gauge(6, integer(self.delivery.attempted));
-        gauge(7, integer(self.delivery.suppressed));
-        gauge(8, u64::from(self.delivery.panicked));
-        gauge(9, self.dropped);
-        gauge(10, self.rejected);
-        gauge(11, u64::from(self.saturated));
+        gauge(5, integer(self.delivery.attempted));
+        gauge(6, integer(self.delivery.suppressed));
+        gauge(7, u64::from(self.delivery.panicked));
+        gauge(8, self.dropped);
+        gauge(9, self.rejected);
+        gauge(10, u64::from(self.saturated));
         if let Some(gc) = self.gc {
-            gauge(12, integer(gc.live_objects));
-            gauge(13, integer(gc.live_bytes));
-            gauge(14, integer(gc.scanned_objects));
-            gauge(15, gc.scanned_values);
-            gauge(16, integer(gc.released_pins));
-            gauge(17, integer(gc.pending_release_objects));
-            gauge(18, u64::from(gc.pressure));
-            gauge(19, u64::from(gc.deferred));
+            gauge(11, integer(gc.live_objects));
+            gauge(12, integer(gc.live_bytes));
+            gauge(13, integer(gc.scanned_objects));
+            gauge(14, gc.scanned_values);
+            gauge(15, integer(gc.released_pins));
+            gauge(16, integer(gc.pending_release_objects));
+            gauge(17, u64::from(gc.pressure));
+            gauge(18, u64::from(gc.deferred));
         }
         if let Some(pool) = self.pool {
-            gauge(20, integer(pool.metrics.in_use));
-            gauge(21, pool.metrics.reserved_bytes);
-            gauge(22, integer(pool.metrics.peak_in_use));
-            gauge(23, pool.metrics.peak_reserved_bytes);
-            gauge(24, pool.metrics.admitted);
-            gauge(25, pool.metrics.released);
-            gauge(26, pool.metrics.rejected);
-            gauge(27, pool.metrics.failed);
-            gauge(28, pool.metrics.idle_memory_bytes);
-            gauge(29, integer(pool.metrics.idle_table_elements));
-            gauge(30, integer(pool.metrics.idle_operand_values));
-            gauge(31, integer(pool.metrics.idle_gc_slots));
-            gauge(32, integer(pool.metrics.idle_gc_payload_values));
-            gauge(33, pool.metrics.reuse_hits);
-            gauge(34, pool.metrics.reuse_misses);
-            gauge(35, pool.metrics.reuse_evictions);
+            gauge(19, integer(pool.metrics.in_use));
+            gauge(20, pool.metrics.reserved_bytes);
+            gauge(21, integer(pool.metrics.peak_in_use));
+            gauge(22, pool.metrics.peak_reserved_bytes);
+            gauge(23, pool.metrics.admitted);
+            gauge(24, pool.metrics.released);
+            gauge(25, pool.metrics.rejected);
+            gauge(26, pool.metrics.failed);
+            gauge(27, pool.metrics.idle_memory_bytes);
+            gauge(28, integer(pool.metrics.idle_table_elements));
+            gauge(29, integer(pool.metrics.idle_operand_values));
+            gauge(30, integer(pool.metrics.idle_gc_slots));
+            gauge(31, integer(pool.metrics.idle_gc_payload_values));
+            gauge(32, pool.metrics.reuse_hits);
+            gauge(33, pool.metrics.reuse_misses);
+            gauge(34, pool.metrics.reuse_evictions);
         }
     }
 
@@ -337,7 +329,6 @@ fn operation_label(op: Operation) -> &'static str {
         Operation::Call => "call",
         Operation::HostCall => "host_call",
         Operation::Trap => "trap",
-        Operation::Fuel => "fuel",
         Operation::GcCollect => "gc_collect",
         Operation::GcStep => "gc_step",
         Operation::GcRelease => "gc_release",

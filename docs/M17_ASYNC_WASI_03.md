@@ -69,11 +69,11 @@ The Future is runtime-neutral and only uses the standard `Future`/`Waker` contra
 unfinished call requests cancellation unless `AsyncConfig::cancel_on_drop` is disabled. Callers
 that need the final Store after cancelling call `AsyncCall::cancel` and continue awaiting the
 outcome. Guest execution observes cancellation at the same deterministic checkpoints used by
-fuel and epoch deadlines.
+epoch deadlines.
 
 The default cooperative interval is 10,000 interpreter checkpoints. At each interval the worker
 calls the operating-system scheduler's yield primitive and records the yield count on the Store.
-This does not alter fuel accounting, and synchronous Store execution retains its prior behavior
+Synchronous Store execution retains its prior behavior
 because cooperative yielding is disabled until the Store enters an `AsyncExecutor`.
 
 M17.1 deliberately does not make host callbacks asynchronous. Existing synchronous host
@@ -577,7 +577,7 @@ Core function invocation now uses owned function/control frames rather than recu
 calls for guest control flow. `CoreContinuation` preserves instruction positions, operands,
 locals, branches, loops, tail calls and exception handlers. A resumable host factory is called
 once; its retained operation returns `Pending` without replaying guest effects. Continuations
-are single-use and bind to one Store identity (a cloned Store is rejected). Fuel, cancellation,
+are single-use and bind to one Store identity (a cloned Store is rejected). Cancellation,
 epoch checks and call-depth policy remain in effect; parked depth is uncharged between polls.
 Dropping a continuation releases retained operations without executing them.
 

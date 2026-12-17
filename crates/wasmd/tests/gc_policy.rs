@@ -215,9 +215,7 @@ fn cycles_remain_charged_until_collected_and_pause_work_counters_are_consistent(
             },
         );
         let root = instance.invoke(&mut store, "cycle", &[]).unwrap();
-        store.set_fuel(99);
         assert_eq!(store.collect_gc(), 1);
-        assert_eq!(store.fuel(), Some(99));
         assert_eq!(store.gc_stats().scanned_values, 2);
         drop(root);
         assert_eq!(store.gc_stats().live_objects, 1);

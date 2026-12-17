@@ -10210,7 +10210,6 @@ mod tests {
             )
             .unwrap();
         let mut store = engine.new_store();
-        store.set_fuel(100_000);
         let instance = engine
             .instantiate_component(&component, &ComponentLinker::new(), &mut store)
             .unwrap();
@@ -10245,7 +10244,6 @@ mod tests {
             )
             .unwrap();
         let mut store = engine.new_store();
-        store.set_fuel(100_000);
         let instance = engine
             .instantiate_component(&component, &ComponentLinker::new(), &mut store)
             .unwrap();
@@ -11157,7 +11155,7 @@ mod tests {
         let bytes = wasmd_text::encode("(component)").unwrap();
         let component = engine.compile_component(bytes).unwrap();
         let mut store = engine.new_store();
-        store.set_fuel(77);
+        let cancellation = store.cancellation_handle();
         let instance = engine
             .instantiate_component(&component, &ComponentLinker::new(), &mut store)
             .unwrap();
@@ -11166,7 +11164,8 @@ mod tests {
             .unwrap_err()
             .into_parts();
         assert_eq!(error.kind(), ComponentExecutionErrorKind::Link);
-        assert_eq!(store.fuel(), Some(77));
+        cancellation.cancel();
+        assert!(store.cancellation_handle().is_cancelled());
     }
 
     #[test]

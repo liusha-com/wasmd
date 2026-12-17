@@ -1,15 +1,17 @@
 # M25.5: ABI Audit, Lifecycle Stress, Fuzzing, and Cost Acceptance
 
+> [Archived M25 report](M25_C_API_AND_BINDINGS.md). Paths and commands apply to the historical test build.
+
 Date: 2026-09-07. **Local engineering deliverables verified; final M25.5 exit criteria remain incomplete.** M25.3 macOS acceptance remains pending; short sanitizer campaigns are not extended fuzzing. No commits, pushes, or GitHub Actions; previous M25.1–M25.4 archives are preserved.
 
 ## Deliverables
 
-- [ABI 1.1 audit/policy](M25_5_ABI_AUDIT.md): all 18 entries, error/ownership/version policies; release freeze remains a candidate awaiting sign-off, without runtime/FFI execution changes.
-- [Lifecycle tests](../crates/wasmd-c-api/tests/lifecycle.rs): 4 OS threads × 128 replays; all 256 slots remain usable after 1,024 failed compilations and recover after release.
-- [Shared fuzz driver](../fuzz/fuzz_targets/c_api_driver.rs): numeric bits, memory bounds/growth, three release orders, explicit import success/failure/bad-result/reentry, early Store release.
-- [Linux ASan runner](../scripts/fuzz-c-api.sh): bounded duration/input/RSS/per-case timeout, isolated corpora, toolchain/lock/binary hashes; fuzz workspace adds Cranelift and an independent lock.
+- ABI 1.1 audit/policy: all 18 entries, error/ownership/version policies; release freeze remains a candidate awaiting sign-off, without runtime/FFI execution changes.
+- Lifecycle tests: 4 OS threads × 128 replays; all 256 slots remain usable after 1,024 failed compilations and recover after release.
+- Shared fuzz driver: numeric bits, memory bounds/growth, three release orders, explicit import success/failure/bad-result/reentry, early Store release.
+- Linux ASan runner: bounded duration/input/RSS/per-case timeout, isolated corpora, toolchain/lock/binary hashes; fuzz workspace adds Cranelift and an independent lock.
 - [Real C DLL cost baseline](M25_5_C_API_COST_EVIDENCE.md): 9 cases × 30 batches × 2 backends, complete-cell validation, 9 corrupt-report negatives.
-- [Full acceptance checks](../scripts/check-m25-5.sh): independent M25.5 output, preserving prior logs.
+- Full acceptance checks: independent M25.5 output, preserving prior logs.
 
 ## Windows x86_64 measurements
 

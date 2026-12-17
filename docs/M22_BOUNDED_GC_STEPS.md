@@ -10,7 +10,7 @@ a nursery or remembered sets. Object addresses and host handles retain their sem
 `wasmd` and `wasmd-runtime` export `GcWorkBudget`, `GcStepStatus` and `GcStepReport`.
 `Store::collect_gc_step(budget)` returns a report or an entry cancellation/epoch trap.
 Each call performs one consistent graph transaction; it holds no graph locks between calls.
-It neither consumes guest fuel nor checks interrupts midway through a batch. Cancellation
+It checks for interrupts at batch boundaries. Cancellation
 arriving during the batch is observed at the next call. Entry traps preserve pending
 ownership and enumeration progress and do not increment the step counters.
 

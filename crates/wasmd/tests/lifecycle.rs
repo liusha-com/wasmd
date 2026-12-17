@@ -102,11 +102,9 @@ fn snapshots_keep_reservations_for_escaped_resources_and_restore_clean_state() {
     assert_eq!(allocator.metrics().in_use, 0);
     let mut fresh = engine.new_allocator_store(&allocator);
     assert!(!fresh.instance_admission_rejected());
-    fresh.set_fuel(100);
     let second = engine
         .instantiate(&module, &Linker::new(), &mut fresh)
         .unwrap();
-    assert_eq!(fresh.fuel(), Some(100));
     assert_eq!(
         second.invoke(&mut fresh, "read", &[]).unwrap(),
         vec![Value::I32(65)]
@@ -282,7 +280,7 @@ fn concurrent_requests_share_images_without_state_leakage() {
 
 #[cfg(feature = "cranelift")]
 #[test]
-fn lifecycle_matches_interpreter_and_native_results_and_fuel() {
+fn lifecycle_matches_interpreter_and_native_results() {
     let mut outcomes = Vec::new();
     for backend in [
         wasmd::ExecutionBackend::Interpreter,
@@ -299,14 +297,10 @@ fn lifecycle_matches_interpreter_and_native_results_and_fuel() {
             let allocator = allocator(1, images);
             for _ in 0..2 {
                 let mut store = engine.new_allocator_store(&allocator);
-                store.set_fuel(100);
                 let instance = engine
                     .instantiate(&module, &Linker::new(), &mut store)
                     .unwrap();
-                outcomes.push((
-                    instance.invoke(&mut store, "run", &[]).unwrap(),
-                    store.fuel(),
-                ));
+                outcomes.push(instance.invoke(&mut store, "run", &[]).unwrap());
             }
         }
     }

@@ -207,7 +207,8 @@ pub fn measure(backend: ExecutionBackend, samples: usize, iterations: usize) -> 
             black_box(p);
             points += 1;
         });
-        assert_eq!(points, 658);
+        // 60 event rows, 48 latency rows with 12 points each, 9 traps and 6 health gauges.
+        assert_eq!(points, 651);
     }));
     cells
 }

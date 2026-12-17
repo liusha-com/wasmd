@@ -416,14 +416,9 @@ fn real_rust_source_labels_are_only_emitted_when_requested() {
 }
 
 #[test]
-fn fuel_timeout_and_exception_traces_preserve_failure_origin() {
+fn timeout_and_exception_traces_preserve_failure_origin() {
     let f = Fixture::new();
     for (source, options, origin) in [
-        (
-            r#"(module (func (export "_start") loop br 0 end))"#,
-            vec!["--fuel", "10"],
-            "trap",
-        ),
         (
             r#"(module (func (export "_start") loop br 0 end))"#,
             vec!["--timeout-ms", "1"],

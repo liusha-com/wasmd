@@ -88,7 +88,7 @@ fn main() -> Result<()> {
         warmups: 3,
         workload_depth: 32,
         fixture_bytes: fixture.len(),
-        notes: "Fixed order within each process; 3 excluded warmups. Raw timings are batch nanoseconds; percentiles are batch averages per operation, not individual invocation tail latency. Compile/cache and DWARF parse use one operation per sample; all phases include result checks, black_box and dropping temporary results. Compile/cache exclude WAT encoding; invocation excludes compile/link but includes fuel reset and diagnostic replacement. Counts are logical storage, not allocations or RSS. Backend coverage is per whole module; trap chain falls back, success can be native. No timing thresholds or universal speedup claims.",
+        notes: "Fixed order within each process; 3 excluded warmups. Raw timings are batch nanoseconds; percentiles are batch averages per operation, not individual invocation tail latency. Compile/cache and DWARF parse use one operation per sample; all phases include result checks, black_box and dropping temporary results. Compile/cache exclude WAT encoding; invocation excludes compile/link but includes diagnostic replacement. Counts are logical storage, not allocations or RSS. Backend coverage is per whole module; trap chain falls back, success can be native. No timing thresholds or universal speedup claims.",
         measurements,
     };
     std::fs::write(&options.path, serde_json::to_vec_pretty(&report)?)?;

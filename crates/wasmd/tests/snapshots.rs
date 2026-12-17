@@ -54,9 +54,7 @@ fn restore_rebinds_functions_and_isolates_memory_globals_tables_and_segments() {
     assert!(image.same(&image.clone()));
     assert!(!image.same(&capture(&engine, STATE)));
     let mut store = engine.new_store();
-    store.set_fuel(1000);
     let first = image.restore(&mut store).unwrap();
-    assert_eq!(store.fuel(), Some(1000));
     let second = image.restore(&mut store).unwrap();
     first.invoke(&mut store, "change", &[]).unwrap();
     assert_eq!(
@@ -108,14 +106,12 @@ fn capture_rejects_side_effects_and_gc_initializers_before_execution() {
     ] {
         let module = engine.compile_text(source).unwrap();
         let plan = engine.preinstantiate(&module, &Linker::new()).unwrap();
-        let mut store = engine.new_store();
-        store.set_fuel(0);
+        let store = engine.new_store();
         assert!(matches!(
             plan.snapshot(&store, SnapshotConfig { max_bytes: 1000 }),
             Err(SnapshotError::Unsupported(_))
         ));
         assert_eq!(store.gc_object_count(), 0);
-        assert_eq!(store.fuel(), Some(0));
     }
     let mut linker = Linker::new();
     linker.define_host_function(
@@ -248,7 +244,7 @@ fn concurrent_restore_and_mutation_keep_image_immutable() {
 
 #[cfg(feature = "cranelift")]
 #[test]
-fn native_image_retains_code_and_exact_fuel_after_engine_drop() {
+fn native_image_retains_code_after_engine_drop() {
     let engine = Engine::new(
         &wasmd::Config::new().with_execution_backend(wasmd::ExecutionBackend::Cranelift),
     );
@@ -258,7 +254,6 @@ fn native_image_retains_code_and_exact_fuel_after_engine_drop() {
     );
     drop(engine);
     let mut store = Store::default();
-    store.set_fuel(4);
     let instance = image.restore(&mut store).unwrap();
     drop(image);
     assert_eq!(
@@ -267,5 +262,4 @@ fn native_image_retains_code_and_exact_fuel_after_engine_drop() {
             .unwrap(),
         vec![Value::I32(42)]
     );
-    assert_eq!(store.fuel(), Some(0));
 }

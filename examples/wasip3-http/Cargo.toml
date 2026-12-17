@@ -1,0 +1,17 @@
+[package]
+name = "wasip3-http"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasip3 = { version = "0.12", features = ["async-spawn"] }
+
+[profile.release]
+strip = true
+opt-level = "s"

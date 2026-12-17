@@ -2674,7 +2674,6 @@ mod tests {
         ));
         super::add_to_linker(&mut linker, &context, WASI_02_VERSION);
         let mut store = engine.new_store();
-        store.set_fuel(10_000_000);
         let instance = engine
             .instantiate_component(&component, &linker, &mut store)
             .unwrap();

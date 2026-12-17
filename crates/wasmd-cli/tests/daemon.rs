@@ -228,6 +228,11 @@ fn authenticates_and_rejects_invalid_workload_specs() {
         json!({"source":"../outside.wasm"}),
         json!({"source":"backend:1.0.wasm"}),
         json!({"source":"backend.wasm","unknown":true}),
+        json!({"source":"backend.wasm","workers":2}),
+        json!({"source":"backend.wasm","queue_capacity":16}),
+        json!({"source":"backend.wasm","fuel":900}),
+        json!({"source":"backend.wasm","cpus":"0"}),
+        json!({"source":"backend.wasm","mem_limit":"-1"}),
         json!({"source":"backend.wasm","build":{"command":"denied"}}),
         json!({"source":"backend.wasm","env_file":"token"}),
         json!({"source":"backend.wasm","volumes":["/:/host"]}),
@@ -276,6 +281,33 @@ fn daemon_rejects_unsafe_listeners_and_unowned_state() {
     fs::write(unowned.join("data"), b"untouched").unwrap();
     node.api(Method::DELETE, "/workloads/other", None, 500);
     assert_eq!(fs::read(unowned.join("data")).unwrap(), b"untouched");
+}
+
+#[test]
+fn private_workloads_with_retired_options_still_start() {
+    let node = Node::new();
+    let mut spec = web();
+    spec["timeout_ms"] = json!(5000);
+    node.api(Method::PUT, "/workloads/web", Some(&spec), 201);
+    let path = node.dir.path().join("config/daemon/w-web/wasmd.yaml");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let service = &mut manifest["services"]["web"];
+    let current = service.clone();
+    for field in ["workers", "queue_capacity", "fuel"] {
+        assert!(service.get(field).is_none(), "{field}");
+    }
+    assert_eq!(service["timeout_ms"], "5000");
+    service["workers"] = Value::Null;
+    service["queue_capacity"] = json!("4");
+    service["fuel"] = json!("900");
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert_eq!(
+        node.api(Method::POST, "/workloads/web/start", None, 200)["status"],
+        "running"
+    );
+    let upgraded: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(upgraded["services"]["web"], current);
+    node.api(Method::DELETE, "/workloads/web", None, 200);
 }
 
 #[test]

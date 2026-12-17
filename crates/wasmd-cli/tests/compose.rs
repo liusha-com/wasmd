@@ -44,8 +44,7 @@ services:
     on_failure: isolate
     cpus: 1.5
     mem_limit: '${WASMD_TEST_MEMORY:-512m}'
-    workers: 2
-    queue_capacity: '${WASMD_TEST_QUEUE:-16}'
+    timeout_ms: 1000
     environment: ['URL=http://payments:8081']
     env_file: service.env
     allow_tcp: ['localhost:${WASMD_DEMO_PORT}', '[::1]:9000']
@@ -84,11 +83,17 @@ networks:
     assert_eq!(services["front"]["on_failure"], "isolate");
     assert_eq!(services["front"]["cpus"], "1.5");
     assert_eq!(services["front"]["mem_limit"], "512m");
-    for field in ["cpus", "mem_limit", "workers", "queue_capacity"] {
+    assert_eq!(services["front"]["timeout_ms"], "1000");
+    for field in [
+        "cpus",
+        "mem_limit",
+        "timeout_ms",
+        "workers",
+        "queue_capacity",
+        "fuel",
+    ] {
         assert!(services["api"].get(field).is_none(), "{field}");
     }
-    assert_eq!(services["front"]["workers"], "2");
-    assert_eq!(services["front"]["queue_capacity"], "16");
     assert_eq!(
         services["front"]["allow_tcp"],
         serde_json::json!(["localhost:8200", "[::1]:9000"])
@@ -149,12 +154,18 @@ fn invalid_dependencies_or_networks_fail_before_launch() {
         ("a: {source: a.wasm, tls_ca: root.pem}", "allow_tls"),
         ("a: {source: a.wasm, lifecycle: keep}", "--lifecycle"),
         ("a: {source: a.wasm, on_failure: restart}", "on_failure"),
-        ("a: {source: a.wasm, workers: 0}", "--workers"),
+        ("a: {source: a.wasm, workers: 2}", "unknown field `workers`"),
+        ("a: {source: a.wasm, fuel: 900}", "unknown field `fuel`"),
+        ("a: {source: a.wasm, timeout_ms: 0}", "timeout_ms"),
+        ("a: {source: a.wasm, timeout_ms: 1.5}", "timeout_ms"),
         ("a: {source: a.wasm, cpus: 0}", "cpus"),
         ("a: {source: a.wasm, cpus: 1.1234}", "cpus"),
         ("a: {source: a.wasm, mem_limit: -1}", "mem_limit"),
         ("a: {source: a.wasm, mem_limit: 512meg}", "mem_limit"),
-        ("a: {source: a.wasm, queue_capacity: 0}", "--queue-capacity"),
+        (
+            "a: {source: a.wasm, queue_capacity: 16}",
+            "unknown field `queue_capacity`",
+        ),
         (
             "a: {source: a.wasm, allow_tls: ['db:27017'], tls_ca: ''}",
             "tls_ca",

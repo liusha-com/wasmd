@@ -1,5 +1,31 @@
 use super::*;
 use flate2::{Compression, write::GzEncoder};
+use std::net::TcpListener;
+
+fn reply(listener: &TcpListener, path: &str, status: u16, body: &[u8]) {
+    use std::io::BufRead as _;
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut lines = std::io::BufReader::new(&stream).lines();
+    assert_eq!(
+        lines.next().unwrap().unwrap(),
+        format!("GET {path} HTTP/1.1")
+    );
+    for line in lines {
+        if line.unwrap().is_empty() {
+            break;
+        }
+    }
+    write!(
+        stream,
+        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    stream.write_all(body).unwrap();
+}
 
 fn archive(entries: &[(&str, tar::EntryType)]) -> Vec<u8> {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
@@ -122,8 +148,8 @@ fn prepares_both_linux_archives_from_the_release_checksum_manifest() {
     let manifest = format!(
         "{hash}  wasmd-x86_64-unknown-linux-musl.tar.gz\n{hash}  wasmd-aarch64-unknown-linux-musl.tar.gz\n"
     );
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", server.server_addr());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
         for arch in ["x86_64", "aarch64"] {
             for (name, body) in [
@@ -133,14 +159,7 @@ fn prepares_both_linux_archives_from_the_release_checksum_manifest() {
                     archive.as_slice(),
                 ),
             ] {
-                let request = server
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(request.url(), format!("/v0.2.0/{name}"));
-                request
-                    .respond(tiny_http::Response::from_data(body))
-                    .unwrap();
+                reply(&server, &format!("/v0.2.0/{name}"), 200, body);
             }
         }
     });
@@ -171,20 +190,17 @@ fn prepares_both_linux_archives_from_the_release_checksum_manifest() {
 
 #[test]
 fn corrupted_download_does_not_create_a_candidate() {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", server.server_addr());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
-        for body in [
-            format!("{}  wasmd-test.tar.gz", "0".repeat(64)),
-            "corrupt".into(),
+        for (path, body) in [
+            (
+                "/v0.2.0/SHA256SUMS",
+                format!("{}  wasmd-test.tar.gz", "0".repeat(64)),
+            ),
+            ("/v0.2.0/wasmd-test.tar.gz", "corrupt".into()),
         ] {
-            let request = server
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap()
-                .unwrap();
-            request
-                .respond(tiny_http::Response::from_string(body))
-                .unwrap();
+            reply(&server, path, 200, body.as_bytes());
         }
     });
     let dir = tempfile::tempdir().unwrap();
@@ -224,17 +240,14 @@ fn download_reports_partial_and_final_bytes_with_or_without_a_length() {
 
 #[test]
 fn download_errors_hide_signed_urls_and_enforce_the_size_limit() {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/archive?signature=secret", server.server_addr());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/archive?signature=secret",
+        server.local_addr().unwrap()
+    );
     let worker = std::thread::spawn(move || {
         for status in [403, 200] {
-            let request = server
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap()
-                .unwrap();
-            request
-                .respond(tiny_http::Response::from_string("too long").with_status_code(status))
-                .unwrap();
+            reply(&server, "/archive?signature=secret", status, b"too long");
         }
     });
     let client = Client::builder().no_proxy().build().unwrap();

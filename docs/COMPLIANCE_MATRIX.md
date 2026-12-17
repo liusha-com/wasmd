@@ -63,7 +63,7 @@ instruction has native lowering. Cross-platform CI awaits remote results; see [M
 | WASI 0.2 interface surface | `spec/wasi-02-inventory.json` | Exact match between Rust constants and JSON contract | Passed |
 | WASI HTTP proxy | incoming-handler 0.2.0/0.2.3/0.2.4/0.2.9/0.2.12 | Registry, positive resource injection, negative missing-response fixture | Passed |
 | Capability security | deny-by-default context | filesystem escape, outgoing authority confusion, socket denial | Passed |
-| HTTP security limits | CLI configuration and context limits | request/response headers/body, fuel, deadline, cancellation | Passed |
+| HTTP security limits | CLI configuration and context limits | request/response headers/body, deadline, cancellation | Passed |
 | Release supply chain | Cargo.lock, cargo-deny, SPDX 2.3 | gated platform archives, SHA-256, two-build reproducibility | Passed |
 
 The inventory defines M16 release compatibility. Adding or removing versions, interface families, default capabilities,
@@ -86,7 +86,7 @@ or service-limit categories requires updating the inventory, Rust constants, tes
 | Cross-task async transfer | M17.8 | CLI/filesystem streams and upstream async profile | Passed: async 259 passed, zero failed, 55 normative disputes, zero deferred/skipped |
 | Stackless callback subtasks | M17.8 checkpoint | STARTING/STARTED/RETURNED, deferred lifting, backpressure admission, cancellation before start, task contexts and bounded cleanup | Limited subset implemented; not full scheduling conformance |
 | Waitable lifecycle guards | M17.8 checkpoint | active-waiter/nonempty-set drop rejection, flat/nested endpoint transfer guards | Implemented; complete endpoint ownership remains pending |
-| Explicit Core continuations | M17.8 checkpoint | 10,000 nested calls across suspension, retained exception handlers, Store identity, fuel and cancellation cleanup | Core stack save/restore implemented; non-resumable host closures cannot preserve their Rust stacks |
+| Explicit Core continuations | M17.8 checkpoint | 10,000 nested calls across suspension, retained exception handlers, Store identity and cancellation cleanup | Core stack save/restore implemented; non-resumable host closures cannot preserve their Rust stacks |
 | Sync lower → async lift | M17.8 checkpoint | callback/stackful/synchronous lift bodies, result-before-EXIT, sibling progress, trap/interruption cleanup | Continuations integrated; full guest-thread scheduling awaits acceptance |
 | Stream progress lifecycle | M17.8 checkpoint | zero-length handshake, coalesced progress, synchronous suspension, buffer reclamation, busy/done guards | Synchronous copying implemented under limited scheduling |
 | Component-local handles | M17.8 checkpoint | shared resource/endpoint/set/subtask guest indices, LIFO reuse, nominal resource substitution and lazy payload moves | Implemented; complete exceptional-path cleanup still needs auditing |

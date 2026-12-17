@@ -7,7 +7,7 @@ M23 completed Core diagnostics. M24 adds optional runtime events without exposin
 | Phase | Deliverables and exit criteria | Status |
 | --- | --- | --- |
 | M24.1 | Dependency-free observers, Engine compile/instantiate completion; budgets, concurrency, reentry, panic, privacy, dual backends | Complete |
-| M24.2 | Store/Core calls, host calls, traps, fuel; sync/async/Pending/cancellation/nesting; no per-instruction callbacks | Complete |
+| M24.2 | Store/Core calls, host calls, traps; sync/async/Pending/cancellation/nesting; no per-instruction callbacks | Complete |
 | M24.3 | GC steps/collection and pool admission/reuse/release state; notifications outside locks, fixed labels, lifecycle regressions | Complete |
 | M24.4 | Separate metrics adapter: fixed histograms, counters, bounded snapshots; optional tracing/OTel in adapters only | Complete |
 | M24.5 | Explicit embedding/CLI integration, off/on costs, negative/stress tests, specification regressions, final audit | Complete |
@@ -41,9 +41,9 @@ Current label combinations: 2 × 2 × 2 = **8**. Time is a measurement, never a 
 | Portable `deserialize*` | Underlying recompilation emits Compile after cache checks; rejected cache checks emit nothing |
 | Native deserialize, direct `Module::new` / `Component::new` | Uncovered; no all-path hook claim |
 | `preinstantiate` / `InstancePre::instantiate` / low-level Instance / snapshot restore | Uncovered; future extensions need explicit contracts |
-| Store calls, host, trap/fuel, GC, pools, CLI | Not integrated until later phases |
+| Store calls, host, trap, GC, pools, CLI | Not integrated until later phases |
 
-Ordinary Rust runtime unwind does not fabricate completion and is not swallowed by observers. Normal Err returns such as Wasm traps map only to Failure, preserving errors, fuel, and results.
+Ordinary Rust runtime unwind does not fabricate completion and is not swallowed by observers. Normal Err returns such as Wasm traps map only to Failure, preserving errors and results.
 
 ### Budgets and delivery
 
@@ -83,9 +83,9 @@ Windows x86_64 / Rust 1.85.1, serial `--locked -j 1`, without dependency additio
 | M23 Rust DWARF fixture | Recompiled and explicitly enabled for regressions |
 | Observer example | `completed operations: 2`; attempted=2 / suppressed=0 / panicked=false |
 
-Targeted tests cover default-off/explicit disable, Core text/binary errors, Component compile/link errors, start traps, preserved errors/fuel/results, cache boundaries, 0/1/7 budgets/clones, normal/destructor panics, runtime unwind, same-thread reentry, active cross-thread callbacks, 8×100 concurrent budgets, and lifetimes.
+Targeted tests cover default-off/explicit disable, Core text/binary errors, Component compile/link errors, start traps, preserved errors and results, cache boundaries, 0/1/7 budgets/clones, normal/destructor panics, runtime unwind, same-thread reentry, active cross-thread callbacks, 8×100 concurrent budgets, and lifetimes.
 
-The first gate found a new fuel test using Option instead of `set_fuel(u64)`. Correcting the test allowed a complete passing rerun. System PowerShell policy stayed unchanged; Bypass applied only to the acceptance process.
+System PowerShell policy stayed unchanged; Bypass applied only to the acceptance process.
 
 Full Core/Threads runners, platform CI, and benchmarks were not rerun; M23 history is not new M24 evidence. These belong to M24.5. No GitHub commits/pushes. **M24.1 complete.**
 
@@ -104,18 +104,17 @@ Core Call samples policy at **first valid resume**; HostCall at each dispatch st
 | `Call` | One CoreContinuation from first valid resume to Ready/synchronous-wait abort; internal Wasm/tail calls not separately counted |
 | `HostCall` | One Core host dispatch attempt across ordinary, Caller, Store-aware, resumable, Future, Caller-Future forms; factory/polls/result checks combined |
 | `Trap` | Structured Trap escaping one continuation, not one per faulty instruction/frame |
-| `Fuel` | One terminal remaining-fuel snapshot if Store metering remains enabled; no changed metering points or instruction callbacks |
 
-`Func::call`, `Instance::invoke`, start, and AsyncExecutor call/invoke share one boundary without wrapper duplicates. Component work through Core continuations is included, but **not full component call/resource scheduling hooks**; pure component hosts are not Core calls. Preinstantiation/pool/snapshot starts emit Call when entering Core, but no new Instantiate events for those lower-level paths. Direct set_fuel/clear_fuel/native_checkpoint/check_interrupt calls emit nothing; const/API/metering semantics remain, with Fuel/Trap summarized only at Core boundaries.
+Core calls, starts and asynchronous execution share the same continuation boundary. Component executions that enter Core are included. Direct interrupt checks emit no events.
 
-HostCall is a dispatch attempt that may fail during fuel/interruption, async-required, or factory checks before callbacks execute. Repeated internal host dispatches each produce an event. HostWithStore reentry creates independent continuations: internally handled failures leave inner Call/Trap Failure but outer HostCall/Call may succeed. Propagation emits one Trap per escaping continuation, not unique root failures. Wasm-caught exceptions emit no Trap for that continuation; host-thrown exceptions may still produce HostCall Failure.
+HostCall is a dispatch attempt that may fail during interruption, async-required, or factory checks before callbacks execute. Repeated internal host dispatches each produce an event. HostWithStore reentry creates independent continuations: internally handled failures leave inner Call/Trap Failure but outer HostCall/Call may succeed. Propagation emits one Trap per escaping continuation, not unique root failures. Wasm-caught exceptions emit no Trap for that continuation; host-thrown exceptions may still produce HostCall Failure.
 
-Normal completion order: HostCall if any, Call, Trap on terminal error, Fuel if metered. Events are independent/lossy, not atomic batches; budgets, suppression, or panic can truncate sequences. Reentrant events may interleave, so no global contiguous ordering is guaranteed.
+Normal completion order: HostCall if any, Call, Trap on terminal error. Events are independent/lossy, not atomic batches; budgets, suppression, or panic can truncate sequences. Reentrant events may interleave, so no global contiguous ordering is guaranteed.
 
 ### Pending, cancellation, and error entries
 
-- Repeated Pending emits no duplicate Call/HostCall/Fuel; elapsed time includes suspension/scheduling.
-- Cancelled/epoch/fuel/call-depth restoration failures terminate existing observations without replaying host factories.
+- Repeated Pending emits no duplicate Call/HostCall; elapsed time includes suspension/scheduling.
+- Cancelled/epoch/call-depth restoration failures terminate existing observations without replaying host factories.
 - Synchronous atomic-wait aborts share Ready finalization; atomic waits are not host calls.
 - Resuming completed continuations emits nothing. Precreation errors such as arguments, missing exports, or expired weak instances start no continuation. Rejected executor admission/unexecuted queued work is not a Core call.
 - Resuming with another Store is misuse: preserve prior finalization/cleanup, abandon observation, and fabricate no execution Trap for either Store. Dropping unstarted/suspended continuations also emits no callbacks or invented Cancelled.
@@ -123,13 +122,13 @@ Normal completion order: HostCall if any, Call, Trap on terminal error, Fuel if 
 
 ### Fixed labels and measurements
 
-RuntimeEvent adds `trap: Option<ObservedTrap>` and `fuel_remaining: Option<u64>`. Ten fixed trap categories: Fault, ResourceLimit, FuelExhausted, Cancelled, EpochDeadline, ProcessExit, ProcessSignal, Exception, Host, AsyncRequired. Process exit/signal remain distinct control categories, without numeric status/signal values. No error prose, exception tags/payloads, names, or arguments are read/formatted.
+Each runtime event has an optional trap category. The nine categories are Fault, ResourceLimit, Cancelled, EpochDeadline, ProcessExit, ProcessSignal, Exception, Host and AsyncRequired. Events omit process status values, guest messages, exception payloads, names and arguments.
 
-Conservative label bound: 6 operations × 2 artifacts × 2 outcomes × 11 optional trap values = **264**, with fewer valid combinations. elapsed_ns/fuel_remaining are measurements, never labels. Compile/Instantiate new fields are None; Call/HostCall/Trap error categories occur only on failures.
+Compile, Instantiate, Call, HostCall and Trap use fixed categories. Durations are measurements. Only failures can include a trap category.
 
-Call/HostCall duration spans sampled start to boundary completion, excluding its own observer callback. It is inclusive wall time, possibly nested callbacks, not CPU time. Trap/Fuel durations are zero and cannot be added to Call duration. Fuel outcome is Failure only for OutOfFuel; other terminal errors produce Success fuel snapshots. Hosts may return traps deliberately; categories are not root-cause proof.
+Call and HostCall durations include suspended time and nested work. Trap events have zero duration. Hosts can also return traps directly.
 
-Fuel is a **terminal remaining-value gauge**, not consumption: hosts/suspension may refill, clear, or enable it. Initial-minus-final is not reliable consumption; nested values cannot sum. Disabled observations do not read clocks, nor do exhausted/quarantined ones, though terminal suppressed atomics remain. Continuations gain two optional observation fields with nonzero structural cost; M24.5 measures performance.
+Disabled observers and observers that have exhausted their event budget skip timing.
 
 ### Callback safety boundaries
 
@@ -144,7 +143,7 @@ cargo run -p wasmd --example execution_observer --locked -j 1
 bash scripts/check-m24-2.sh
 ```
 
-Expected: `result: [I32(42)]`, `call=1 host=1 trap=0 fuel=1`.
+Expected: `result: [I32(42)]`, `call=1 host=1 trap=0`.
 
 ### M24.2 local acceptance (2026-09-06)
 
@@ -209,9 +208,9 @@ GC notifications follow candidate-graph/ledger unlock; PoolAdmission follows ini
 
 PoolStore Drop's existing cleanup calls full GC, so it first removes observer policy, retaining local handle ownership while disabling cleanup callbacks. Explicit collect still notifies; ordinary Store/lease/memory/Reservation/GC-charge Drop gains no on_event. Applications remain responsible for observer destruction/effects/Arc cycles; trusted callbacks are not sandboxes.
 
-Disabled observation builds no resource snapshots, acquires no extra ledger/pool snapshot locks, and reads no **observation timer**; existing GC pause timing remains. Exhausted enabled mode skips clocks but still captures fixed snapshots and updates suppressed, so it is not free. RuntimeEvent gains a fixed resource union and PoolMetrics a cumulative count; M24.5 measures sizes/off/on costs. GC candidate/budget/collection, pool capacity/reuse, fuel, and cancellation priority remain unchanged.
+Disabled observation builds no resource snapshots, acquires no extra ledger/pool snapshot locks, and reads no **observation timer**; existing GC pause timing remains. Exhausted enabled mode skips clocks but still captures fixed snapshots and updates suppressed, so it is not free. RuntimeEvent gains a fixed resource union and PoolMetrics a cumulative count; M24.5 measures sizes/off/on costs. GC candidate/budget/collection, pool capacity/reuse, and cancellation priority remain unchanged.
 
-Label domains are fixed enums/booleans: 11 operations, 3 artifacts, 2 outcomes, 11 optional traps, 3 resource kinds, 8 optional GC step statuses, 2 each pressure/deferred, 6 optional pool statuses. Only applicable event labels are used; no counts/bytes/time. M24.2's 264 bound described its earlier event scope, not all M24.3 events.
+The fixed domains have 10 operations, 3 artifacts, 2 outcomes, 10 possible trap labels including absence, 3 resource kinds, 8 optional GC step statuses, 2 values each for pressure and deferred work, and 6 optional pool statuses. Counts, sizes and durations are measurements.
 
 ### Example and acceptance
 
@@ -251,10 +250,10 @@ No remote CI, benchmarks, commits, or pushes. Size/enabled costs remain M24.5. *
 
 Adds wasmd-observability without reverse runtime/facade dependencies or changed defaults. Public entries: Metrics::new(max_events), observer(), snapshot(); snapshots support fixed rows, traversal, and schema-defined numeric access. Full usage: [metrics adapter](M24_METRICS_ADAPTER.md).
 
-- 66 operation/artifact/outcome groups, 10 latency buckets, saturating event/duration counts, 10 escaping-trap categories. Instantaneous Trap/Fuel/PoolState emit no fake latency; inclusive duration is not CPU time.
-- Fixed Snapshot; latest fuel/GC/pool reports are assigned, not accumulated repeatedly. Shared pools/domains retain last resource values; applications bound scopes without unlimited identity labels.
+- 60 operation/artifact/outcome groups, 10 latency buckets, saturating event/duration counts and 9 escaping-trap categories. Trap and PoolState events have no latency samples.
+- Fixed Snapshot; latest GC/pool reports are assigned, not accumulated repeatedly. Shared pools/domains retain last resource values; applications bound scopes without unlimited identity labels.
 - Callbacks do not wait for locks, allocate event/label containers, export, or access networks. Contention/poison loses events with dropped/rejected/suppressed/panicked health data. Not exact auditing.
-- tracing explicitly exports snapshots, not fabricated execution spans. OTel is a fixed u64 Gauge bridge with at most 683 cumulative-bucket points, not native Histograms/Counter deltas. Applications export outside guest callbacks and manage providers/SDKs/order/scheduling/transport.
+- tracing explicitly exports snapshots, not fabricated execution spans. OTel is a fixed u64 Gauge bridge with at most 675 cumulative-bucket points, not native Histograms/Counter deltas. Applications export outside guest callbacks and manage providers/SDKs/order/scheduling/transport.
 - Reuses tracing 0.1.44 and adds OTel API 0.32.0 without SDK, both defaults disabled; Rust remains 1.85.1. Blockwise checks preserve every prior lock package/dependency, adding only local adapter/OTel API. Three automatically reselected Windows transitive dependencies were restored and tests rerun with the final lock.
 
 ### M24.4 local acceptance (2026-09-06, Windows x86_64)
@@ -291,4 +290,4 @@ Adds `run --metrics PATH [--metrics-events N]`, including component runs. Defaul
 
 Windows x86_64 / Rust 1.85.1: workspace **622 passed / 2 existing ignored**, minimal **346 passed**; **91 embedding + 15 adapter + 7 CLI + 2 lock probes** per round × 20 passed. Strict Clippy, formatting, docs, DWARF, examples passed. Both backends: Core **65,294** and Threads **551** directives each, zero failed/disputed/deferred/skipped. Release **180 measurement cells** and 10 checker negatives passed, with raw samples/provenance/gates archived. Observation has measurable cost; zero overhead is not claimed.
 
-See [final acceptance/coverage](M24_FINAL_ACCEPTANCE.md) and [cost evidence](M24_OBSERVABILITY_COST_EVIDENCE.md). No commits, pushes, or remote CI. **M24.5 and M24 complete; next M25 stable C API and multilanguage binding foundations.**
+See [final acceptance/coverage](M24_FINAL_ACCEPTANCE.md) and [cost evidence](M24_OBSERVABILITY_COST_EVIDENCE.md). No commits, pushes, or remote CI. **M24.5 and M24 are complete.**

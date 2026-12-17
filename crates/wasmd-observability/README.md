@@ -4,9 +4,9 @@ Opt-in, bounded, lossy metrics for wasmd runtime observers. The default feature 
 has no third-party adapter dependencies. Runtime callbacks update fixed-size
 counters/histograms; applications explicitly export detached snapshots.
 
-- 66 operation/artifact/outcome rows; 10 fixed latency buckets.
+- 60 operation/artifact/outcome rows; 10 fixed latency buckets.
 - Finite shared callback budget, non-waiting writer, visible loss/saturation stats.
-- Latest GC/pool/fuel observations, never sums of repeated cumulative snapshots.
+- Latest GC/pool observations, never sums of repeated cumulative snapshots.
 - Optional `tracing` snapshot logging and `opentelemetry` API-only gauge bridge.
 - No SDK setup, transport, background worker, guest values or dynamic labels.
 
@@ -21,7 +21,7 @@ snapshot.visit(|point| { /* fixed labels and a numeric gauge */ });
 
 Counters describe delivered observations, not exact execution totals. Inspect
 `delivery`, `dropped`, `rejected`, and `saturated` together. Keep one Metrics per
-accounting scope if latest pool/GC/fuel gauges matter. Clones share the scope and
+accounting scope if latest pool/GC gauges matter. Clones share the scope and
 lifetime budget. Optional export code runs synchronously on the caller, not in the
 runtime callback. It can block or panic according to the application's provider.
 

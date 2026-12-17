@@ -178,9 +178,11 @@ Errors use `{"error":{"code":"...","message":"..."}}`.
 - HTTP `/data` is temporary storage for one attempt. Stop retains it. Delete
   removes its owned volume after checking active leases. If another process
   still uses that volume, release the lease and retry deletion after HTTP 409.
-- `cpus`, `mem_limit` and `lifecycle` are strings. `workers`, `queue_capacity`,
-  `fuel` and `timeout_ms` are positive integers. See the
+- Set process resource limits with `cpus` and `mem_limit`, both strings.
+  Wasmd applies neither limit by default. See the
   [service limits](compose.md#service-limits) for platform requirements.
+- `lifecycle` is a string. Set `timeout_ms` to a positive integer to limit
+  execution time in milliseconds. Wasmd sets no execution timeout by default.
 
 Use a private `WASMD_CONFIG` and an administrator-controlled module
 directory. The configuration holds the generated manifest, including

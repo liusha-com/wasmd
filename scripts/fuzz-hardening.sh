@@ -5,7 +5,7 @@ target=${1:?target required}
 seconds=${2:?seconds required}
 seed=${3:?seed required}
 out=${4:?fresh absolute evidence directory required}
-case "$target" in binary_decode|validator|wat|wast|runtime|structured_runtime|component_map|component_annotations|c_api) ;; *) exit 2 ;; esac
+case "$target" in binary_decode|validator|wat|wast|runtime|structured_runtime|component_map|component_annotations) ;; *) exit 2 ;; esac
 [[ $seconds =~ ^[0-9]+$ && $seed =~ ^[0-9]+$ && $out == /* ]] || exit 2
 (( seconds >= 1 && seconds <= 86400 && seed >= 1 && seed <= 2147483647 )) || exit 2
 mkdir "$out"

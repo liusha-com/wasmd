@@ -76,7 +76,7 @@ struct WasmFrame {
 ///
 /// Function locals, operand values, branches, exception handlers and nested calls
 /// survive `Pending`. The caller supplies the same Store on every resume; the
-/// continuation never copies its fuel, GC state or cancellation budget. Dropping
+/// continuation never copies its GC state or cancellation handle. Dropping
 /// it releases retained host operations and guest frames without executing them.
 /// This is not a `Future`: the component scheduler decides when to resume it.
 pub struct CoreContinuation {
@@ -127,20 +127,20 @@ impl CoreContinuation {
         self.entry = None;
         self.active_trace = None;
         store.publish_backtrace(self.trap_trace.clone());
-        self.finish_observation(store, Some(&trap));
+        self.finish_observation(Some(&trap));
         trap
     }
 
     fn finish_host_observation(&mut self, error: Option<&Trap>) {
         if let Some(observation) = self.host_observation.take() {
-            observation.finish(ObservedOperation::HostCall, error, None);
+            observation.finish(ObservedOperation::HostCall, error);
         }
     }
 
-    fn finish_observation(&mut self, store: &Store, error: Option<&Trap>) {
+    fn finish_observation(&mut self, error: Option<&Trap>) {
         self.finish_host_observation(error);
         if let Some(observation) = self.observation.take() {
-            observation.finish(ObservedOperation::Call, error, store.fuel());
+            observation.finish(ObservedOperation::Call, error);
         }
     }
 
@@ -267,7 +267,7 @@ impl CoreContinuation {
             self.frames.clear();
             self.entry = None;
             if let Poll::Ready(result) = &result {
-                self.finish_observation(store, result.as_ref().err());
+                self.finish_observation(result.as_ref().err());
             }
         }
         result
@@ -341,29 +341,21 @@ impl CoreContinuation {
                         let bytecode = bytecode.clone();
                         let native = native.clone();
                         let native_instructions = native_instructions.clone();
-                        store.consume_fuel()?;
+                        store.checkpoint()?;
                         let instance = instance
                             .upgrade()
                             .ok_or_else(|| Trap::Host("function instance was dropped".into()))?;
-                        // Conservative upper bound on operand height. Fall back when fuel or
-                        // stack limits could trap partway through, preserving trap priority.
-                        let metered = native.as_ref().is_some_and(|native| native.metered);
-                        let native_allowed = (metered || store.native_execution_allowed())
+                        // Only checkpointed backends can yield inside a native call.
+                        // Fall back to preserve the interpreter's stack-limit traps.
+                        let checkpointed =
+                            native.as_ref().is_some_and(|native| native.checkpointed);
+                        let native_allowed = (checkpointed || store.native_execution_allowed())
                             && bytecode.code.len() <= 32
                             && bytecode.code.len() <= store.config().max_value_stack
-                            && arguments.len() <= store.config().max_value_stack
-                            && (metered
-                                || store.fuel().is_none_or(|fuel| {
-                                    fuel >= u64::try_from(bytecode.code.len()).unwrap_or(u64::MAX)
-                                }));
+                            && arguments.len() <= store.config().max_value_stack;
                         if let Some(native) = native.filter(|_| native_allowed) {
                             if let Some(frame) = &mut self.active_trace {
                                 frame.kind = BacktraceFrameKind::Native;
-                            }
-                            let instruction_fuel =
-                                u64::try_from(bytecode.code.len()).map_err(|_| Trap::OutOfFuel)?;
-                            if !metered {
-                                store.consume_fuel_batch(instruction_fuel)?;
                             }
                             let results =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -438,7 +430,7 @@ impl CoreContinuation {
                     }
                     FunctionKind::HostResumable(factory) => {
                         self.host_observation = ExecutionObservation::start(store.observer());
-                        store.consume_fuel()?;
+                        store.checkpoint()?;
                         let operation =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 factory(arguments)
@@ -451,8 +443,8 @@ impl CoreContinuation {
                         Ok(Step::Continue)
                     }
                     _ => {
-                        // Ordinary synchronous hosts retain their established caller, panic,
-                        // fuel and async-Future semantics. They cannot suspend this stack.
+                        // Ordinary synchronous hosts retain their established caller, panic
+                        // and async-Future semantics. They cannot suspend this stack.
                         self.host_observation = ExecutionObservation::start(store.observer());
                         let result = invoke_entered(&function, store, &arguments, caller);
                         self.finish_host_observation(result.as_ref().err());
@@ -495,7 +487,7 @@ impl CoreContinuation {
                 }
             }
             // Keep the activation local until execution leaves this frame.
-            // WasmFrame::step still checks interrupts and fuel for each instruction.
+            // WasmFrame::step checks for interrupts before each instruction.
             Activation::Wasm(mut frame) => loop {
                 match frame.step(store) {
                     Ok(WasmStep::Continue) => {}
@@ -645,7 +637,7 @@ impl WasmFrame {
         }
         let pc = control.pc;
         self.last_pc = Some(u32::try_from(pc).map_err(|_| type_trap())?);
-        store.consume_fuel()?;
+        store.checkpoint()?;
         let bytecode = &self.bytecode;
         let cell = bytecode.code[pc];
         if cell.opcode() == Opcode::Control {

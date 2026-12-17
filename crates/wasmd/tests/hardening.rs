@@ -64,12 +64,12 @@ fn allocation_denial_and_start_traps_restore_pool_capacity() {
 }
 
 #[test]
-fn fuel_and_memory_growth_failures_preserve_a_usable_instance() {
+fn cancellation_and_memory_growth_failures_preserve_a_usable_instance() {
     let engine = Engine::default();
     let module = engine
         .compile_text(
             r#"(module (memory 1 2)
-      (func (export "spin") (loop br 0))
+      (func (export "must_not_run") unreachable)
       (func (export "grow") (result i32) i32.const 1 memory.grow)
       (func (export "ok") (result i32) i32.const 42))"#,
         )
@@ -82,12 +82,12 @@ fn fuel_and_memory_growth_failures_preserve_a_usable_instance() {
         .instantiate(&module, &Linker::new(), &mut store)
         .unwrap();
     for _ in 0..64 {
-        store.set_fuel(32);
+        store.cancellation_handle().cancel();
         assert_eq!(
-            instance.invoke(&mut store, "spin", &[]),
-            Err(Trap::OutOfFuel)
+            instance.invoke(&mut store, "must_not_run", &[]),
+            Err(Trap::Cancelled)
         );
-        store.set_fuel(32);
+        store.reset_cancellation();
         assert_eq!(
             instance.invoke(&mut store, "grow", &[]).unwrap(),
             vec![Value::I32(u32::MAX)]

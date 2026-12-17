@@ -1,5 +1,7 @@
 # M25.2 Local Acceptance: Controlled C Embedding
 
+> [Archived M25 report](M25_C_API_AND_BINDINGS.md). Paths and commands apply to the historical test build.
+
 > Status: complete. Date: 2026-09-07. Next: M25.3; parent M25 is not complete.
 > Environment: Windows x86_64-pc-windows-msvc, Rust 1.85.1, MSVC C11/C++17.
 > No commits, pushes, or remote CI runs.
@@ -17,7 +19,6 @@ than 64 registrations reject before host Func construction. Callback failures/in
 unwind/longjmp is forbidden. Guest fuel/sandboxing does not constrain host work. Memory is copy-only, with no
 borrowed pointers, no partial writes on range failure, policy-limited growth, and zeroed new regions.
 
-Detailed interfaces/boundaries: [M25.2 controlled embedding contract](M25_2_CONTROLLED_EMBEDDING.md).
 Changes are confined to the C API crate, examples, tests, fuzz replay, gates, and documentation. Runtime cores
 are unchanged; no third-party dependencies or default guest WASI/network/file permissions were added.
 

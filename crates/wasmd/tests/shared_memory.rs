@@ -172,7 +172,6 @@ fn run_agents(e: &Engine) {
             let barrier = barrier.clone();
             let mut store = e.new_store();
             std::thread::spawn(move || {
-                store.set_fuel(100);
                 let instance = plan.instantiate(&mut store).unwrap();
                 barrier.wait();
                 instance
@@ -182,7 +181,6 @@ fn run_agents(e: &Engine) {
                     instance.invoke(&mut store, "local", &[]).unwrap(),
                     vec![Value::I32(1)]
                 );
-                assert!(store.fuel().unwrap() < 100);
             })
         })
         .collect();
@@ -197,7 +195,7 @@ fn run_agents(e: &Engine) {
 }
 
 #[test]
-fn independent_host_threads_share_memory_but_not_module_globals_or_fuel() {
+fn independent_host_threads_share_memory_but_not_module_globals() {
     run_agents(&engine());
 }
 

@@ -185,19 +185,19 @@ Outgoing HTTP is deny-by-default. Embedders grant all HTTP(S) destinations expli
 header syntax is validated before transport; request/response headers and bodies are bounded,
 and the request option or context deadline is enforced by the blocking transport.
 
-`wasmd serve` detects components and invokes the exported
+`wasmd run` detects components and invokes the exported
 `wasi:http/incoming-handler@0.2.0`, `@0.2.3`, `@0.2.4`, `@0.2.9` or `@0.2.12` resource function. The host injects owned
 incoming-request and response-outparam resources, then converts the component's standard
 outgoing-response resource back to HTTP without a private envelope or exchange directory.
-Each request receives a fresh Store, component instance, fuel budget and epoch deadline.
+Each request receives a fresh Store and component instance. Set `--timeout-ms`
+to enable an execution deadline.
 The CLI grants no outgoing network by default; repeat `--allow-http AUTHORITY` to grant exact
 destinations. `--max-header-bytes` and `--max-body-bytes` bound both directions.
 
 ```powershell
-wasmd serve app.component.wasm `
-  --listen 127.0.0.1:8080 `
-  --data D:\service-data `
-  --fuel 100000000 `
+wasmd run app.component.wasm `
+  -p 127.0.0.1:8080:8080 `
+  -v D:\service-data:/data `
   --timeout-ms 30000 `
   --allow-http api.example.com:443
 ```

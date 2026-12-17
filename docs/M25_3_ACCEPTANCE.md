@@ -1,5 +1,7 @@
 # M25.3 Acceptance: ABI Guards and Native SDK Candidates
 
+> [Archived M25 report](M25_C_API_AND_BINDINGS.md). Paths and commands apply to the historical test build.
+
 > Date: 2026-09-07. Implementation and Windows/Linux x86_64 local acceptance complete; **macOS testing pending**.
 > No commits, pushes, remote CI, or SDK publication. M25.3 has not met all Windows/Linux/macOS exit criteria.
 > Later decision: the user confirmed Actions credits were exhausted and allowed local M25.4 work while retaining pending macOS acceptance.
@@ -8,7 +10,7 @@
 
 Independent `wasmd-c-api-tools` generates headers from Rust ASTs and public contract templates, checks the independently committed ABI 1.1 baseline, and detects parameter/callback/status/layout/version drift. Generation cannot reset the baseline. ABI remains 1.1 with 18 entry points; C API execution/default permissions are unchanged. New `syn`/`sha2` tooling dependencies reuse existing pinned versions and stay outside the runtime library graph.
 
-Added Rust layout tests, C11/C++17 static assertions, and Windows/Unix dynamic/static consumer gates inspecting actual dependencies and shared exports. SDK tooling refuses existing directories, creates per-file SHA-256 manifests, and rejects corruption, missing/duplicate entries, unsafe paths, and extra files. See [M25.3 generation/distribution contract](M25_3_ABI_AND_DISTRIBUTION.md) for usage and boundaries.
+Added Rust layout tests, C11/C++17 static assertions, and Windows/Unix dynamic/static consumer gates inspecting actual dependencies and shared exports. SDK tooling refuses existing directories, creates per-file SHA-256 manifests, and rejects corruption, missing/duplicate entries, unsafe paths, and extra files.
 
 ## Complete Windows gates
 

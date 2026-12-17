@@ -29,7 +29,6 @@ serde_json.workspace = true
 sha2.workspace = true
 url.workspace = true
 yaml_serde = "0.10.7"
-tiny_http.workspace = true
 wasmd.workspace = true
 wasmd-observability.workspace = true
 wasmd-spec-test.workspace = true

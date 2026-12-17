@@ -95,7 +95,6 @@ fn help_separates_the_command_index_common_run_options_and_full_reference() {
         "--inherit-env",
         "--cpus",
         "--memory",
-        "--fuel",
         "--timeout-ms",
         "--max-memory-pages",
         "--allow-http",
@@ -104,9 +103,18 @@ fn help_separates_the_command_index_common_run_options_and_full_reference() {
         assert!(mentions(&common, option), "common help omitted {option}");
         assert!(mentions(&full, option), "full help omitted {option}");
     }
+    for option in ["--workers", "--queue-capacity", "--fuel"] {
+        for help in [&top, &common, &full] {
+            assert!(!mentions(help, option), "unexpected {option}");
+        }
+    }
+    assert!(
+        common
+            .lines()
+            .any(|line| line.contains("--timeout-ms") && line.contains("default: none")),
+        "{common}"
+    );
     for option in [
-        "--workers",
-        "--queue-capacity",
         "--pool-max-instances",
         "--pool-max-bytes",
         "--pool-idle-memory-bytes",
@@ -227,6 +235,54 @@ fn help_flags_after_the_separator_reach_the_guest() {
 }
 
 #[test]
+fn removed_run_limits_are_rejected_for_commands_and_http_services() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("hello.wasm"),
+        include_bytes!("../../../examples/hello.wasm"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("service.wasm"),
+        include_bytes!("../../../examples/server.wasm"),
+    )
+    .unwrap();
+    for (flag, value) in [
+        ("--workers", "2"),
+        ("--queue-capacity", "32"),
+        ("--fuel", "100"),
+    ] {
+        for args in [
+            &["run", "hello.wasm", flag, value, "--json"][..],
+            &[
+                "run",
+                flag,
+                value,
+                "service.wasm",
+                "-p",
+                "127.0.0.1:0:8080",
+                "--json",
+            ],
+            &[
+                "run",
+                "service.wasm",
+                "-p",
+                "127.0.0.1:0:8080",
+                flag,
+                value,
+                "--json",
+            ],
+        ] {
+            let output = cli(root.path(), args);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(error["code"], "WASMD_CLI_USAGE");
+            assert!(error["message"].as_str().unwrap().contains(flag), "{error}");
+        }
+    }
+}
+
+#[test]
 fn http_only_options_reject_a_plain_command_without_starting_a_service() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
@@ -235,7 +291,7 @@ fn http_only_options_reject_a_plain_command_without_starting_a_service() {
         include_bytes!("../../../examples/hello.wasm"),
     )
     .unwrap();
-    for (option, value) in [("--workers", "2"), ("--allow-http", "example.org:443")] {
+    for (option, value) in [("--lifecycle", "pool"), ("--allow-http", "example.org:443")] {
         let output = cli(dir, &["run", "hello.wasm", option, value, "--json"]);
         assert_eq!(output.status.code(), Some(2), "{option}");
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();

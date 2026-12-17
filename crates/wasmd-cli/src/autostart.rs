@@ -63,12 +63,25 @@ enum Entry {
         id: String,
         module: String,
         directory: PathBuf,
+        #[serde(deserialize_with = "saved_arguments")]
         arguments: Vec<OsString>,
     },
     Compose {
         manifest: PathBuf,
         services: BTreeSet<String>,
     },
+}
+
+// Only private boot records can contain retired switches. Reuse CLI argument
+// boundaries so matching option values and guest arguments survive unchanged.
+fn saved_arguments<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<OsString>, D::Error> {
+    let saved = Vec::<OsString>::deserialize(de)?;
+    let input = std::iter::once(OsString::from("run")).chain(saved);
+    let (mut args, _) = crate::cli_arguments(input, |option| {
+        !matches!(option, "--workers" | "--queue-capacity" | "--fuel")
+    });
+    args.remove(0);
+    Ok(args)
 }
 
 impl Entry {
@@ -444,4 +457,37 @@ pub(crate) fn command(args: &[OsString], json: bool) -> Result<String, CliError>
         return Ok(State::default().status(false, json));
     }
     Ok(registry.state.status(true, json))
+}
+
+#[test]
+fn restored_arguments_preserve_values_and_guest_options() {
+    fn args(text: &str) -> Vec<OsString> {
+        text.split_whitespace().map(OsString::from).collect()
+    }
+    for (saved, expected) in [
+        (
+            "-d --workers 2 --wasi-arg --workers app.wasm --queue-capacity 4 -- --workers 3",
+            "-d --wasi-arg --workers app.wasm -- --workers 3",
+        ),
+        (
+            "-d app.wasm --cpus 1 guest --queue-capacity 4",
+            "-d app.wasm --cpus 1 guest --queue-capacity 4",
+        ),
+        (
+            "-d app.wasm --fuel 9 --timeout-ms 500 --wasi-arg --fuel -- --fuel 10",
+            "-d app.wasm --timeout-ms 500 --wasi-arg --fuel -- --fuel 10",
+        ),
+    ] {
+        let entry = Entry::Run {
+            id: "test".into(),
+            module: "app.wasm".into(),
+            directory: PathBuf::from("."),
+            arguments: args(saved),
+        };
+        let json = serde_json::to_vec(&entry).unwrap();
+        let Entry::Run { arguments, .. } = serde_json::from_slice::<Entry>(&json).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(arguments, args(expected));
+    }
 }

@@ -78,7 +78,6 @@ fn request(
         plain = engine.new_store();
         &mut plain
     };
-    store.set_fuel(1000);
     let before = Instant::now();
     let instance = engine.instantiate(module, &Linker::new(), store).unwrap();
     let instantiate = micros(before.elapsed());

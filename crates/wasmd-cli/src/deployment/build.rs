@@ -15,17 +15,32 @@ use std::{
 use tempfile::NamedTempFile;
 
 const HELP: &str = "\
-Usage: wasmd build [-f FILE] [SERVICE...] [--json]
+Usage: wasmd build [-f FILE] [--target TARGET] [SERVICE...] [--json]
 
-Build Rust services from wasmd.yaml for wasm32-wasip2 in release mode.
+Build Rust services from wasmd.yaml in release mode.
+--target overrides build.target for the selected services.
+Targets: wasm32-wasip3 (default), wasm32-wasip2.
 Without a manifest, build a single Cargo target into dist/.
 Only build trusted projects. Cargo can execute native build scripts.";
+
+const DEFAULT_TARGET: &str = "wasm32-wasip3";
+
+fn validate_target(target: &str) -> Result<(), CliError> {
+    match target {
+        DEFAULT_TARGET | "wasm32-wasip2" => Ok(()),
+        _ => Err(CliError::usage(format!(
+            "unsupported build target {target:?}, expected wasm32-wasip3 or wasm32-wasip2"
+        ))),
+    }
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(super) struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bin: Option<String>,
     lib: bool,
@@ -38,6 +53,10 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    fn target(&self) -> &str {
+        self.target.as_deref().unwrap_or(DEFAULT_TARGET)
+    }
+
     pub(super) fn prepare(
         &mut self,
         source: &str,
@@ -46,11 +65,13 @@ impl Settings {
         for value in self
             .context
             .iter_mut()
+            .chain(&mut self.target)
             .chain(&mut self.bin)
             .chain(&mut self.features)
         {
             *value = expand(value)?;
         }
+        validate_target(self.target())?;
         if self.lib && self.bin.is_some() {
             return Err(CliError::usage(
                 "build.lib and build.bin are mutually exclusive",
@@ -106,7 +127,7 @@ impl Settings {
             "build",
             "--release",
             "--target",
-            "wasm32-wasip2",
+            self.target(),
             "--message-format=json-render-diagnostics",
         ]);
         if self
@@ -136,7 +157,11 @@ impl Settings {
             CliError::input(format!("cannot run cargo in {}: {err}", context.display()))
         })?;
         if !output.status.success() {
-            let mut message = format!("cargo build failed ({})", output.status);
+            let mut message = format!(
+                "cargo build failed for {} ({})",
+                self.target(),
+                output.status
+            );
             let diagnostics = String::from_utf8_lossy(&output.stderr);
             if !diagnostics.trim().is_empty() {
                 message.push('\n');
@@ -201,6 +226,7 @@ fn stage(
     output: &Path,
     input: &Path,
     service: String,
+    target: &str,
     expected: Option<&str>,
 ) -> Result<Staged, CliError> {
     let parent = output.parent().expect("Wasm output has a parent");
@@ -226,7 +252,7 @@ fn stage(
     file.read_exact(&mut header).map_err(io_error)?;
     if !wasmd::is_component_binary(&header) {
         return Err(CliError::input(format!(
-            "service {service}: expected a wasm32-wasip2 component. Check Cargo's linker configuration"
+            "service {service}: expected a {target} component. Check Cargo's linker configuration"
         )));
     }
     let mut temp = NamedTempFile::new_in(parent).map_err(io_error)?;
@@ -352,9 +378,10 @@ pub(super) fn compile(
     let mut progress = Progress::new(plans.len(), json);
     let mut staged = Vec::with_capacity(plans.len());
     for (name, settings, output, pin) in plans {
+        let target = settings.target();
         let input = progress
             .step(
-                format_args!("Building {name} for wasm32-wasip2 (release)"),
+                format_args!("Building {name} for {target} (release)"),
                 || settings.cargo(base, json),
             )
             .map_err(|mut error| {
@@ -363,7 +390,7 @@ pub(super) fn compile(
             })?;
         staged.push(progress.step(
             format_args!("Validating and staging {}", output.display()),
-            || stage(base, &output, &input, name, pin.as_deref()),
+            || stage(base, &output, &input, name, target, pin.as_deref()),
         )?);
     }
     progress.publish(staged)
@@ -371,6 +398,7 @@ pub(super) fn compile(
 
 pub(crate) fn command(arguments: &[OsString], json: bool) -> Result<String, CliError> {
     let mut flags = Vec::new();
+    let mut target = None;
     let mut selected = Vec::new();
     let mut args = arguments.iter();
     while let Some(arg) = args.next() {
@@ -379,6 +407,14 @@ pub(crate) fn command(arguments: &[OsString], json: bool) -> Result<String, CliE
             Some("-f" | "--file") => {
                 flags.push(arg.clone());
                 flags.push(args.next().ok_or_else(|| CliError::usage(HELP))?.clone());
+            }
+            Some("--target") if target.is_none() => {
+                let value = args
+                    .next()
+                    .and_then(|arg| arg.to_str())
+                    .ok_or_else(|| CliError::usage(HELP))?;
+                validate_target(value)?;
+                target = Some(value.to_owned());
             }
             Some(name) if manifest::valid_name(name) => selected.push(name.to_owned()),
             _ => return Err(CliError::usage(HELP)),
@@ -391,9 +427,14 @@ pub(crate) fn command(arguments: &[OsString], json: bool) -> Result<String, CliE
     {
         let base = fs::canonicalize(".").map_err(io_error)?;
         let mut progress = Progress::new(1, json);
-        let input = progress.step("Building Cargo project for wasm32-wasip2 (release)", || {
-            Settings::default().cargo(&base, json)
-        })?;
+        let settings = Settings {
+            target,
+            ..Settings::default()
+        };
+        let input = progress.step(
+            format_args!("Building Cargo project for {} (release)", settings.target()),
+            || settings.cargo(&base, json),
+        )?;
         let name = input
             .file_stem()
             .expect("Cargo artifact")
@@ -404,12 +445,18 @@ pub(crate) fn command(arguments: &[OsString], json: bool) -> Result<String, CliE
             .join(input.file_name().expect("Cargo artifact"));
         let staged = progress.step(
             format_args!("Validating and staging {}", output.display()),
-            || stage(&base, &output, &input, name, None),
+            || stage(&base, &output, &input, name, settings.target(), None),
         )?;
         progress.publish(vec![staged])?
     } else {
         let path = options.manifest()?;
-        let output = compile(&path, manifest::builds(&path, false)?, &selected, json)?;
+        let mut services = manifest::builds(&path, false)?;
+        if let Some(target) = target {
+            for settings in services.values_mut().filter_map(|s| s.build.as_mut()) {
+                settings.target = Some(target.clone());
+            }
+        }
+        let output = compile(&path, services, &selected, json)?;
         if output.is_empty() {
             return Err(CliError::usage(
                 "manifest contains no services with a build section",

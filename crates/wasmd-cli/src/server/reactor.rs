@@ -129,14 +129,14 @@ impl Worker {
     ) -> Result<GuestResponseData, CliError> {
         // Take ownership before entry. Only a fully completed request can
         // return a session to this worker, including on an early error.
-        let (mut session, timer) = if let Some(mut session) = self.live.take() {
+        let deadline = options.deadline(std::time::Instant::now());
+        let (mut session, timer) = if let Some(session) = self.live.take() {
             self.reused += 1;
-            session.store.set_fuel(options.fuel);
-            let timer = RequestTimer::start(&session.store, options.timeout_ms)?;
+            let timer = RequestTimer::until(&session.store, deadline)?;
             (session, timer)
         } else {
             self.starts += 1;
-            Session::start(engine, module, options, None)?
+            Session::start(engine, module, options, deadline)?
         };
         let result = session.call(Request {
             head,
@@ -189,12 +189,7 @@ impl Session {
         deadline: Option<std::time::Instant>,
     ) -> Result<(Self, RequestTimer), CliError> {
         let mut store = options.new_store(engine);
-        store.set_fuel(options.fuel);
-        let timer = if let Some(deadline) = deadline {
-            RequestTimer::until(&store, deadline)?
-        } else {
-            RequestTimer::start(&store, options.timeout_ms)?
-        };
+        let timer = RequestTimer::until(&store, deadline)?;
         let exchange = Exchange::default();
         let (context, instance) = match module {
             Artifact::Core(module) => {
@@ -216,6 +211,9 @@ impl Session {
                 let wasi = options.component_context(sdk::uses_network(component))?;
                 let mut imports = ComponentLinker::new();
                 wasmd_wasi_02::add_to_linker(&mut imports, &wasi);
+                if sdk::imports_wasi_03(component) {
+                    wasmd_wasi_03::add_to_linker(&mut imports, &wasi);
+                }
                 sdk::link_http(&mut imports, &core);
                 sdk::link_network(&mut imports, &core);
                 let instance = store
