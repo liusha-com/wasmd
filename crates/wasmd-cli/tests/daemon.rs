@@ -433,6 +433,14 @@ fn exited_command_and_failed_start_are_terminal() {
         "exited"
     );
     let logs = node.api(Method::GET, "/workloads/job/logs", None, 200);
+    let output = node
+        .cli(&["logs", "node-job/job", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let line: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(line["name"], "job");
+    assert_eq!(line["message"], "Hello, world from Rust on Wasmd!");
     assert_eq!(
         logs["logs"]
             .as_str()

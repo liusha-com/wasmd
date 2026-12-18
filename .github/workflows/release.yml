@@ -18,8 +18,43 @@ env:
 
 jobs:
   verify:
-    name: Release contract gates
+    name: Release contract gates (workspace)
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo test --workspace --all-features --locked
+
+  quality:
+    name: Release contract gates (quality)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check Bash syntax
+        run: find scripts -name '*.sh' -print0 | xargs -0 -n1 bash -n
+      # At the virtual workspace root this checks all members. --all would also
+      # traverse the generated MongoDB dependency and its unpublished test modules.
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Verify SDK component metadata
+        run: cargo run -p wasmd-meta --locked -- --check
+      - name: Verify Linux installer failure and update paths
+        run: bash scripts/test-installer.sh
+      - name: Test release verification
+        run: bash scripts/test-release-verifier.sh
+      - name: Verify dependency policy
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --locked --all-features
+
+  runtime:
+    name: Release contract gates (runtime)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Check out pinned Component Model specification
@@ -28,69 +63,88 @@ jobs:
           repository: WebAssembly/component-model
           ref: d98a0c4553fba25d707810777a589bf17a068db6
           path: upstream-component-model
-      - name: Check Bash syntax
-        run: find scripts -name '*.sh' -print0 | xargs -0 -n1 bash -n
-      # At the virtual workspace root this checks all members. --all would also
-      # traverse the generated MongoDB dependency and its unpublished test modules.
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: cargo test --workspace --all-features --locked
-      - name: Verify Linux installer failure and update paths
-        run: bash scripts/test-installer.sh
-      - name: Test release verification
-        run: bash scripts/test-release-verifier.sh
       - name: Verify shared HTTP transport and keep-alive concurrency
-        run: bash scripts/check-http-transport.sh
+        # The transport script runs Cargo offline, including CLI dev-dependencies.
+        run: |
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          bash scripts/check-http-transport.sh
       - name: Verify locked Component Model profile
         run: cargo run --locked -p wasmd-cli -- test-component upstream-component-model --revision d98a0c4553fba25d707810777a589bf17a068db6 --report target/component-model-conformance.md --json
-      - name: Verify dependency policy
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # Share the default-feature host CLI, separate from the signed musl archives.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          arguments: --locked --all-features
+          name: contract-cli
+          path: target/debug/wasmd
+          if-no-files-found: error
+          overwrite: true
+
+  wasi:
+    name: Release contract gates (Preview ${{ matrix.preview }}, ${{ matrix.suite }})
+    needs: runtime
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preview: [2, 3]
+        suite: [sdk, mongodb]
+        include:
+          - preview: 2
+            toolchain: "1.88.0"
+          - preview: 3
+            toolchain: "1.100.1"
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      WASI_TARGET: wasm32-wasip${{ matrix.preview }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/guests
+      CARGO_TARGET_WASM32_WASIP2_RUNNER: ${{ github.workspace }}/target/debug/wasmd run --timeout-ms 60000
+      CARGO_TARGET_WASM32_WASIP3_RUNNER: ${{ github.workspace }}/target/debug/wasmd run --timeout-ms 60000
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: contract-cli
+          path: target/debug
+      - name: Prepare the host CLI and guest toolchain
+        run: |
+          chmod +x target/debug/wasmd
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$WASI_TARGET" --no-self-update
       - name: Exercise a Rust WASI Preview 2 component
+        if: matrix.suite == 'sdk' && matrix.preview == 2
         run: |
-          rustup target add wasm32-wasip2
-          rustc --target wasm32-wasip2 -O -C strip=symbols examples/hello.rs -o target/hello.wasm
-          cargo run --locked -p wasmd-cli -- run target/hello.wasm | grep -Fx 'Hello, world from Rust on Wasmd!'
+          rustc --target "$WASI_TARGET" -O -C strip=symbols examples/hello.rs -o target/hello.wasm
+          target/debug/wasmd run target/hello.wasm | grep -Fx 'Hello, world from Rust on Wasmd!'
       - name: Exercise Rust WASI Preview 3 commands and HTTP services
+        if: matrix.suite == 'sdk' && matrix.preview == 3
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --target wasm32-wasip3 --no-self-update
-          export RUSTUP_TOOLCHAIN=1.100.1
-          rustc --target wasm32-wasip3 -O -C strip=symbols examples/wasip3-command.rs -o target/wasip3-command.wasm
+          rustc --target "$WASI_TARGET" -O -C strip=symbols examples/wasip3-command.rs -o target/wasip3-command.wasm
           target/debug/wasmd build -f examples/wasip3-http/wasmd.yaml
           python3 scripts/test-wasip3.py target/debug/wasmd target/wasip3-command.wasm examples/wasip3-http/dist/wasip3_http.wasm
-          cargo check -p wasmd-sdk --locked --target wasm32-wasip3 --no-default-features --features net
-      - name: Exercise the standalone MongoDB client on WASI Preview 2 and 3
+          cargo check -p wasmd-sdk --locked --target "$WASI_TARGET" --no-default-features --features net
+      - name: Verify persistent HTTP workers and concurrent requests
+        if: matrix.suite == 'sdk'
         run: |
-          cargo test --locked --workspace --manifest-path examples/mongodb/Cargo.toml
-          cargo build --locked --release --manifest-path examples/mongodb/Cargo.toml --target wasm32-wasip2
-          cargo +1.100.1 build --locked --release --manifest-path examples/mongodb/Cargo.toml --target wasm32-wasip3
-          for target in wasm32-wasip2 wasm32-wasip3; do
-            python3 examples/mongodb/test-guest.py target/debug/wasmd "examples/mongodb/target/$target/release/wasmd-mongodb-example.wasm"
-          done
-      - name: Verify Preview 3 persistent HTTP workers and MongoDB client pools
-        env:
-          RUSTUP_TOOLCHAIN: 1.100.1
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/preview3
-          CARGO_TARGET_WASM32_WASIP3_RUNNER: ${{ github.workspace }}/target/debug/wasmd run --timeout-ms 60000
+          cargo build -p wasmd-http --locked --release --target "$WASI_TARGET" --example async_counter
+          python3 scripts/test-async-counter.py target/debug/wasmd "$CARGO_TARGET_DIR/$WASI_TARGET/release/examples/async_counter.wasm"
+      - name: Verify the SDK client pool
+        if: matrix.suite == 'sdk'
+        run: cargo test -p wasmd-sdk --locked --target "$WASI_TARGET" --release --all-features --test client_pool -- -- --test-threads=1
+      - name: Test the Preview 3 driver
+        if: matrix.suite == 'sdk' && matrix.preview == 3
+        run: cargo test -p wasmd-mongodb-driver --locked --target "$WASI_TARGET" --release --lib -- -- --test-threads=1
+      - name: Test the standalone MongoDB client on the host
+        if: matrix.suite == 'mongodb' && matrix.preview == 2
+        run: cargo test --locked --workspace --manifest-path examples/mongodb/Cargo.toml
+      - name: Exercise the standalone MongoDB client
+        if: matrix.suite == 'mongodb'
         run: |
-          cargo build -p wasmd-http --locked --release --target wasm32-wasip3 --example async_counter
-          python3 scripts/test-async-counter.py target/debug/wasmd "$CARGO_TARGET_DIR/wasm32-wasip3/release/examples/async_counter.wasm"
-          cargo test -p wasmd-sdk --locked --target wasm32-wasip3 --release --all-features --test client_pool -- -- --test-threads=1
-          cargo test -p wasmd-mongodb-driver --locked --target wasm32-wasip3 --release --lib -- -- --test-threads=1
-          python3 examples/mongodb-official/test-shutdown.py target/debug/wasmd --target wasm32-wasip3
-          target/debug/wasmd build -f examples/mongodb-http/wasmd.yaml
-      - name: Verify SDK component metadata and concurrent HTTP requests
-        run: |
-          cargo run -p wasmd-meta --locked -- --check
-          cargo build -p wasmd-http --locked --release --target wasm32-wasip2 --example async_counter
-          python3 scripts/test-async-counter.py target/debug/wasmd target/wasm32-wasip2/release/examples/async_counter.wasm
+          cargo build --locked --release --manifest-path examples/mongodb/Cargo.toml --target "$WASI_TARGET"
+          python3 examples/mongodb/test-guest.py target/debug/wasmd "$CARGO_TARGET_DIR/$WASI_TARGET/release/wasmd-mongodb-example.wasm"
       - name: Check MongoDB shutdown in a single-threaded WASI guest
-        run: python3 examples/mongodb-official/test-shutdown.py target/debug/wasmd --target wasm32-wasip2
-      - name: Verify the Preview 2 SDK client pool
-        env:
-          CARGO_TARGET_WASM32_WASIP2_RUNNER: ${{ github.workspace }}/target/debug/wasmd run --timeout-ms 60000
-        run: cargo test -p wasmd-sdk --locked --target wasm32-wasip2 --release --all-features --test client_pool -- -- --test-threads=1
+        if: matrix.suite == 'mongodb'
+        run: python3 examples/mongodb-official/test-shutdown.py target/debug/wasmd --target "$WASI_TARGET"
+      - name: Build the Preview 3 MongoDB HTTP service
+        if: matrix.suite == 'mongodb' && matrix.preview == 3
+        run: target/debug/wasmd build -f examples/mongodb-http/wasmd.yaml
 
   artifacts:
     permissions:
@@ -175,7 +229,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [verify, artifacts]
+    needs: [verify, quality, runtime, wasi, artifacts]
     permissions:
       contents: write
       attestations: read

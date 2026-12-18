@@ -1,6 +1,10 @@
 //! Global instance discovery and control. Compose supervises each guest, so only
 //! standalone commands and HTTP servers need their own lifetime records.
 pub(crate) mod control;
+pub(crate) mod logs;
+pub(crate) mod output;
+
+pub(crate) use output::Lease;
 
 use crate::{CliError, config_dir, deployment};
 use serde::{Deserialize, Serialize};
@@ -20,7 +24,7 @@ Usage: wasmd ps [-a|--all] [-q|--quiet] [--json]
        wasmd compose [-f FILE] ps [-a|--all] [-q|--quiet] [--json]
 
 List standalone runs and Compose services across projects. The global table
-shows project/service names usable with stop and rm. Compose lists only the
+shows project/service names usable with logs, stop and rm. Compose lists only the
 selected manifest's services.
   -a, --all     Include exited, failed and stopped instances
   -q, --quiet   Only display instance IDs";
@@ -38,6 +42,9 @@ pub(crate) struct Instance {
     pub(crate) exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
+    // Compose appends several generations to the same service log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) log_start: Option<u64>,
 }
 
 impl Instance {
@@ -53,6 +60,7 @@ impl Instance {
             ports: None,
             exit_code: None,
             reason: None,
+            log_start: None,
         }
     }
 }
@@ -75,7 +83,7 @@ pub(crate) fn track(
     path: &Path,
     ports: Option<String>,
     shutdown: Shutdown,
-) -> Option<(fs::File, String)> {
+) -> Option<(Lease, String)> {
     if deployment::is_child() {
         return None;
     }
@@ -93,7 +101,7 @@ pub(crate) fn register(
     path: &Path,
     ports: Option<String>,
     shutdown: Shutdown,
-) -> Result<(fs::File, String), CliError> {
+) -> Result<(Lease, String), CliError> {
     #[derive(Serialize)]
     struct Record<'a> {
         #[serde(flatten)]
@@ -123,6 +131,7 @@ pub(crate) fn register(
         ports,
         exit_code: None,
         reason: None,
+        log_start: None,
     };
     let file = tempfile::NamedTempFile::new_in(&root).map_err(error)?;
     let record = Record {
@@ -134,7 +143,8 @@ pub(crate) fn register(
     let lease = file
         .persist_noclobber(root.join(format!("{}.json", instance.id)))
         .map_err(|e| error(e.error))?;
-    Ok((lease, instance.id))
+    let log = root.join(format!("{}.log", instance.id));
+    Ok((Lease::new(lease, &log), instance.id))
 }
 
 pub(crate) fn standalone(path: &Path) -> io::Result<Instance> {
@@ -402,6 +412,11 @@ fn manage_standalone(path: &Path, id: &str, action: Action) -> Result<(), String
         }
     }
     if !matches!(action, Action::Stop(_)) {
+        match fs::remove_file(path.with_extension("log")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot remove instance log {id}: {e}")),
+        }
         fs::remove_file(path).map_err(|e| format!("cannot remove instance {id}: {e}"))?;
     }
     Ok(())

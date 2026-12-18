@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.1
+
+### Instance logs
+
+- Use `wasmd logs` to read output from all instances listed by `wasmd ps -a`,
+  including standalone runs, Compose services and daemon workloads. Select
+  instances by ID, prefix, name or `project/service`. Use `--tail N` per
+  instance, `--follow` for live output and `--json` for one object per line.
+- New standalone runs save stdout, stderr and HTTP diagnostics. `wasmd stop`
+  keeps these logs and `wasmd rm` deletes them. For Compose, `wasmd logs`
+  shows the selected instance's output and `wasmd compose logs` retains
+  service history across restarts.
+
+### Release workflow
+
+- Run workspace tests, quality checks and runtime checks in parallel.
+  Share one host CLI build across four SDK and MongoDB jobs for WASI
+  Preview 2 and 3. Publication still requires all checks and both signed
+  Linux archives.
+
 ## 0.5.0
 
 ### Upgrade notes

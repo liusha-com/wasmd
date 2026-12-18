@@ -13,12 +13,12 @@ crate-type = ["cdylib"]
 wasmd-sdk = { path = "../wasmd/crates/wasmd-sdk", features = ["mongodb"] }
 ```
 
-Wasmd 0.5.0 supports both Preview 2 and Preview 3. Once the release tag is
+Wasmd 0.5.1 supports both Preview 2 and Preview 3. Once the release tag is
 available, pin the SDK in your application's `Cargo.toml`.
 
 ```toml
 [dependencies]
-wasmd-sdk = { git = "https://github.com/liusha-com/wasmd.git", tag = "v0.5.0", features = ["mongodb"] }
+wasmd-sdk = { git = "https://github.com/liusha-com/wasmd.git", tag = "v0.5.1", features = ["mongodb"] }
 ```
 
 | Feature | Module | Target | Contents |

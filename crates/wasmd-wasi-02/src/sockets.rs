@@ -284,6 +284,7 @@ pub(super) fn add_to_linker(linker: &mut ComponentLinker, context: &Wasi02Ctx, v
                 bytes: Vec::new(),
                 permit: 0,
                 target: Some(OutputTarget::Tcp(connection)),
+                tee: None,
             }));
             Ok(Some(ok(Some(Value::Tuple(vec![
                 host.new_owned_result_tuple_element(0, input)?,
@@ -492,6 +493,8 @@ mod tests {
         let context = Arc::new(
             Wasi02Ctx::builder()
                 .allow_tcp_to(format!("localhost:{}", address.port()))
+                .capture_stdout()
+                .tee_output(|_| panic!("TCP writes must stay out of captured stdio"))
                 .build()
                 .unwrap(),
         );

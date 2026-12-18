@@ -1,15 +1,10 @@
 //! Compose-style project entry points over the same supervisor as up and down.
 use super::{Mode, Options, manifest, processes};
-use crate::CliError;
-use std::{
-    collections::{BTreeSet, VecDeque},
-    ffi::OsString,
-    fs::File,
-    io::{self, BufRead, BufReader, Write},
-    path::Path,
-    thread,
-    time::Duration,
+use crate::{
+    CliError,
+    instances::logs::{self, Stream},
 };
+use std::{collections::BTreeSet, ffi::OsString};
 
 const HELP: &str = "\
 Usage: wasmd compose [-f FILE] [COMMAND] [OPTIONS]
@@ -80,14 +75,7 @@ fn logs(options: &mut Vec<OsString>, rest: &[OsString], json: bool) -> Result<St
                         .clone(),
                 );
             }
-            Some("--tail") => {
-                tail = Some(
-                    args.next()
-                        .and_then(|n| n.to_str())
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .ok_or_else(|| CliError::usage("--tail requires a nonnegative integer"))?,
-                );
-            }
+            Some("--tail") => tail = Some(logs::tail_count(args.next().and_then(|n| n.to_str()))?),
             Some(name) if manifest::valid_name(name) => names.push(name.to_owned()),
             _ => {
                 return Err(CliError::usage(
@@ -110,87 +98,13 @@ fn logs(options: &mut Vec<OsString>, rest: &[OsString], json: bool) -> Result<St
         names.extend(services.iter().cloned());
     }
     let mut streams = Vec::new();
-    for name in names {
-        if !manifest::valid_name(&name) || !services.contains(&name) {
+    for name in &names {
+        if !manifest::valid_name(name) || !services.contains(name) {
             return Err(CliError::usage(format!(
                 "unknown deployment service {name}"
             )));
         }
-        let file = processes::service_log(&dir, &name);
-        streams.push((name, file, None));
+        streams.push(Stream::service(name, processes::service_log(&dir, name)));
     }
-    let mut output = io::stdout().lock();
-    loop {
-        let running = follow && processes::is_running(&path).map_err(CliError::input)?;
-        for (name, file, reader) in &mut streams {
-            let first = reader.is_none();
-            if first {
-                *reader = open_log(file)?;
-            }
-            if let Some(log) = reader {
-                read_lines(
-                    log,
-                    name,
-                    if first { tail } else { None },
-                    json,
-                    &mut output,
-                )
-                .map_err(|err| CliError::input(err.to_string()))?;
-            }
-        }
-        output
-            .flush()
-            .map_err(|err| CliError::input(err.to_string()))?;
-        if !running || streams.is_empty() {
-            return Ok(String::new());
-        }
-        thread::sleep(Duration::from_millis(120));
-    }
-}
-
-fn open_log(path: &Path) -> Result<Option<BufReader<File>>, CliError> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(BufReader::new(file))),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(CliError::input(format!("{}: {err}", path.display()))),
-    }
-}
-
-fn read_lines(
-    reader: &mut BufReader<File>,
-    name: &str,
-    tail: Option<usize>,
-    json: bool,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    let mut last = VecDeque::new();
-    let mut emit = |line: &[u8]| {
-        let line = String::from_utf8_lossy(line);
-        let message = line.trim_end_matches(['\r', '\n']);
-        if json {
-            writeln!(
-                out,
-                "{}",
-                serde_json::json!({"service":name,"message":message})
-            )
-        } else {
-            writeln!(out, "{name} | {message}")
-        }
-    };
-    let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? > 0 {
-        if let Some(n) = tail {
-            last.push_back(std::mem::take(&mut line));
-            if last.len() > n {
-                last.pop_front();
-            }
-        } else {
-            emit(&line)?;
-            line.clear();
-        }
-    }
-    for line in last {
-        emit(&line)?;
-    }
-    Ok(())
+    logs::show(streams, Some(&path), follow, tail, json)
 }

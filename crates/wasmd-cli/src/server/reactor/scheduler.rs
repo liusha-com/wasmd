@@ -6,6 +6,7 @@ use super::{
     Linker, POLL, Request, RequestTimer, ServeOptions, Session, Trap, Value, WasiCtx, Worker,
     guest_error, invalid_exchange,
 };
+use crate::instances::output;
 use crate::server::{async_http::Job, request_error_with_context};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use std::{
@@ -153,7 +154,7 @@ impl Scheduler<'_> {
                 request_error_with_context(&error, Some(execution))
             });
         if self.options.lifecycle_metrics {
-            eprintln!(
+            output::event(format_args!(
                 "{}",
                 serde_json::json!({
                     "event":"wasmd.serve.lifecycle","policy":"persistent","abi":"async",
@@ -162,7 +163,7 @@ impl Scheduler<'_> {
                     "queue_us":start.duration_since(queued).as_micros(),
                     "reactor":self.worker.borrow().metrics(),
                 })
-            );
+            ));
         }
         let _ = reply.send(response);
     }

@@ -252,11 +252,23 @@ struct WasiState {
     deterministic_rng: Option<u64>,
 }
 
+type OutputCallback = dyn Fn(&[u8]) + Send + Sync;
+
+#[derive(Clone)]
+struct OutputTee(Arc<OutputCallback>);
+
+impl std::fmt::Debug for OutputTee {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("OutputTee")
+    }
+}
+
 /// Immutable capabilities plus synchronized per-instance WASI state.
 #[derive(Debug)]
 pub struct WasiCtx {
     network: host::network::Network,
     inherit_output: bool,
+    output_tee: Option<OutputTee>,
     arguments: Vec<Vec<u8>>,
     environment: Vec<Vec<u8>>,
     deterministic_clock_nanos: Option<u64>,
@@ -332,6 +344,7 @@ pub struct WasiCtxBuilder {
     tls: Vec<String>,
     tls_ca: Option<PathBuf>,
     inherit_output: bool,
+    output_tee: Option<OutputTee>,
     arguments: Vec<Vec<u8>>,
     environment: Vec<Vec<u8>>,
     preopens: Vec<PreopenConfig>,
@@ -378,6 +391,7 @@ impl WasiCtxBuilder {
             tls: Vec::new(),
             tls_ca: None,
             inherit_output: false,
+            output_tee: None,
             arguments: Vec::new(),
             environment: Vec::new(),
             preopens: Vec::new(),
@@ -392,6 +406,13 @@ impl WasiCtxBuilder {
     #[must_use]
     pub const fn inherit_output(mut self) -> Self {
         self.inherit_output = true;
+        self
+    }
+
+    /// Mirrors captured stdout and stderr bytes to the callback as the guest writes them.
+    #[must_use]
+    pub fn tee_output(mut self, callback: impl Fn(&[u8]) + Send + Sync + 'static) -> Self {
+        self.output_tee = Some(OutputTee(Arc::new(callback)));
         self
     }
 
@@ -632,6 +653,7 @@ impl WasiCtxBuilder {
         Ok(WasiCtx {
             network,
             inherit_output: self.inherit_output,
+            output_tee: self.output_tee,
             arguments: self.arguments,
             environment: self.environment,
             deterministic_clock_nanos: self.deterministic_clock_nanos,
@@ -824,6 +846,38 @@ mod tests {
                 i32.const 64 i32.load8_u))"#,
             length = path.len()
         )
+    }
+
+    #[test]
+    fn tee_mirrors_only_the_iovecs_captured_before_a_write_fault() {
+        let mirrored = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&mirrored);
+        let context = Arc::new(
+            WasiCtx::builder()
+                .tee_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes))
+                .build()
+                .unwrap(),
+        );
+        let source = r#"(module
+            (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+            (memory 1)
+            (data (i32.const 64) "\00\ff")
+            (func (export "write") (param $fd i32) (param $count i32) (result i32)
+                (i32.store (i32.const 0) (i32.const 64))
+                (i32.store (i32.const 4) (i32.const 2))
+                (i32.store (i32.const 8) (i32.const 65536))
+                (i32.store (i32.const 12) (i32.const 1))
+                local.get $fd i32.const 0 local.get $count i32.const 16 call $write))"#;
+        let (instance, mut store) = instantiate(source, &context);
+        for (fd, count, errno) in [(1, 1, 0), (2, 2, 21)] {
+            assert_eq!(
+                instance.invoke(&mut store, "write", &[Value::I32(fd), Value::I32(count)]),
+                Ok(vec![Value::I32(errno)])
+            );
+        }
+        assert_eq!(context.stdout(), [0, 255]);
+        assert_eq!(context.stderr(), [0, 255]);
+        assert_eq!(*mirrored.lock().unwrap(), [0, 255, 0, 255]);
     }
 
     #[cfg(unix)]
@@ -1426,9 +1480,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("wasmd-wasi-fd-ops-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("data.txt"), b"abcdef").unwrap();
+        let mirrored = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&mirrored);
         let context = Arc::new(
             WasiCtx::builder()
                 .preopened_dir(&root, "/sandbox")
+                .tee_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes))
                 .build()
                 .unwrap(),
         );
@@ -1614,6 +1671,7 @@ mod tests {
             Ok(vec![Value::I32(8), Value::I32(0)])
         );
         assert_eq!(context.stdout(), b"Z");
+        assert_eq!(mirrored.lock().unwrap().as_slice(), b"Z");
         drop(instance);
         drop(store);
         drop(context);

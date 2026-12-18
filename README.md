@@ -21,7 +21,7 @@ The [installer](scripts/install.sh) selects the latest stable release, checks
 `SHA256SUMS` and installs `/usr/local/bin/wasmd`. It uses `sudo` if needed.
 For a user-local installation, replace `| bash` with `| WASMD_INSTALL="$HOME/.local" bash`.
 
-This guide covers **0.5.0**. If the latest release is older, or you use
+This guide covers **0.5.1**. If the latest release is older, or you use
 Windows or macOS, [build from source](#build-from-source).
 
 To update, run `wasmd upgrade` with write access to the installation directory.
@@ -33,10 +33,10 @@ switch to the static build.
 <details>
 <summary>Pin a version or verify a release</summary>
 
-To pin v0.5.0 after publication, pass its tag to the installer.
+To pin v0.5.1 after publication, pass its tag to the installer.
 
 ```sh
-curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.5.0/install.sh | bash -s -- v0.5.0
+curl -fsSL https://github.com/liusha-com/wasmd/releases/download/v0.5.1/install.sh | bash -s -- v0.5.1
 ```
 
 For manual downloads, pick the archive for your machine.
@@ -223,6 +223,20 @@ projects using the same `WASMD_CONFIG`. Its table shows Compose services as
 `wasmd.yaml` and shows their short names. Both show the instance ID, module, PID, status
 and ports. Use `-a` to include stopped and exited instances, `-q` for IDs only,
 or `--json` for an `instances` array.
+
+Read logs from any directory, including output from stopped instances still
+listed by `wasmd ps -a`. Each line identifies its instance and service.
+
+```sh
+wasmd logs                         # All recorded instances
+wasmd logs --tail 20               # Last 20 lines per instance
+wasmd logs -f shop/api shop/worker # Follow two services until they exit
+wasmd logs --tail 0 -f --json      # Stream only new lines as JSON
+```
+
+Use the same IDs and names as `wasmd stop`. Ctrl+C stops the viewer.
+Standalone logs are kept until `wasmd rm`. After `wasmd compose down`, use
+`wasmd compose logs` for retained service history.
 
 Use `wasmd stop TARGET...` to stop selected instances. Their records stay
 visible in `wasmd ps -a`. Use `wasmd rm TARGET...` to remove stopped instances,

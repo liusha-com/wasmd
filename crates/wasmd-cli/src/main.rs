@@ -218,10 +218,11 @@ fn cli_arguments(
                     text.as_ref(),
                     "--all" | "-a" | "--force" | "-f" | "--dry-run"
                 );
-            let instance_flag = output
-                .first()
-                .is_some_and(|arg| arg == "ps" || arg == "rm" || arg == "stop")
-                && !matches!(text.as_ref(), "-t" | "--timeout");
+            let instance_flag = output.first().is_some_and(|arg| {
+                (arg == "logs" && text != "--tail")
+                    || ((arg == "ps" || arg == "rm" || arg == "stop")
+                        && !matches!(text.as_ref(), "-t" | "--timeout"))
+            });
             let takes_value = !compose_flag
                 && !instance_flag
                 && !volume_flag
@@ -278,6 +279,7 @@ fn execute(arguments: Vec<OsString>, json_output: bool) -> Result<String, CliErr
         "test-component" => test_component_command(&arguments),
         "test-wasi" => test_wasi_command(&arguments),
         "ps" => instances::command(&arguments, json_output),
+        "logs" => instances::logs::command(&arguments, json_output),
         "stop" | "rm" => instances::manage(&command, &arguments, json_output),
         "build" => deployment::build(&arguments, json_output),
         "compose" => deployment::compose(&arguments, json_output),
@@ -1188,6 +1190,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
         volume_leases.extend(volumes::create(&preopens[..volume_count], false)?);
     }
     let metrics_session = metrics_options.start()?;
+    let mut instance_lease = None;
     let result = (|| {
         let engine = Engine::new(
             &Config::new()
@@ -1244,6 +1247,8 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                     .monotonic_clock();
                 if deployment::is_child() {
                     builder = deployment::network::apply_routes(builder.inherit_output())?;
+                } else {
+                    builder = builder.tee_output(instances::output::record);
                 }
                 for argument in &wasi_arguments {
                     builder = builder.argument(argument);
@@ -1266,7 +1271,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
             } else {
                 None
             };
-            let _instance = instances::track(&path, None, None);
+            instance_lease = instances::track(&path, None, None);
             return run_component(
                 &engine,
                 &component,
@@ -1308,6 +1313,8 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
                 .arg(path.to_string_lossy().as_bytes());
             if deployment::is_child() {
                 builder = builder.inherit_output();
+            } else {
+                builder = builder.tee_output(instances::output::record);
             }
             for argument in wasi_arguments {
                 builder = builder.arg(argument);
@@ -1335,7 +1342,7 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
         } else {
             None
         };
-        let _instance = instances::track(&path, None, None);
+        instance_lease = instances::track(&path, None, None);
         let timeout = timeout_ms.map(|ms| CommandDeadline::start(&engine, &mut store, ms));
         let instantiate = |store: &mut wasmd::Store| engine.instantiate(&module, &linker, store);
         let instance = if asynchronous {
@@ -1412,6 +1419,18 @@ fn run_command(options: launch::Options) -> Result<String, CliError> {
         })
         .to_string())
     })();
+    if instance_lease.is_some()
+        && let Err(error) = &result
+        && error.kind != "process_exit"
+    {
+        // The guest's stderr was already mirrored as it was written.
+        let detail = error
+            .message
+            .split("; guest stderr:\n")
+            .next()
+            .unwrap_or_default();
+        instances::output::record(format!("wasmd: {detail}\n").as_bytes());
+    }
     if let Some(session) = metrics_session {
         // Explicit terminal export, including returned errors/process exit; never in Drop.
         if session.finish().is_err() {
@@ -2081,6 +2100,7 @@ fn usage() -> String {
         "  wasmd run [OPTIONS] <module> [OPTIONS] [-- PROGRAM_ARGS...]\n",
         "  wasmd module publish NAME:VERSION FILE | list [NAME] | inspect NAME:VERSION [--json]\n",
         "  wasmd ps [-a|--all] [-q|--quiet] [--json] (all projects and standalone runs)\n",
+        "  wasmd logs [-f|--follow] [--tail N] [--json] [TARGET...] (all instances by default)\n",
         "  wasmd stop [-t|--timeout SECONDS] TARGET [TARGET...]\n",
         "  wasmd rm [-f|--force] TARGET [TARGET...]\n",
         "  wasmd daemon [-d|--detach] --module-dir DIR [--socket PATH | --listen IP:PORT] [--token-file FILE]\n",

@@ -651,6 +651,7 @@ fn read_iovecs(
 
 fn fd_write(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
     let fd = i32_arg(arguments, 0);
+    let mut mirrored = Vec::new();
     let result = (|| {
         let memory = memory(caller)?;
         let iovecs = read_iovecs(&memory, i32_arg(arguments, 1), i32_arg(arguments, 2), 1024)?;
@@ -701,8 +702,17 @@ fn fd_write(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
                         .write_all(&bytes)
                         .map_err(io_errno)?;
                 }
-                Some(false) => state.stdout.extend_from_slice(&bytes),
-                Some(true) => state.stderr.extend_from_slice(&bytes),
+                Some(stderr) => {
+                    let capture = if stderr {
+                        &mut state.stderr
+                    } else {
+                        &mut state.stdout
+                    };
+                    capture.extend_from_slice(&bytes);
+                    if context.output_tee.is_some() && !bytes.is_empty() {
+                        mirrored.push(bytes);
+                    }
+                }
                 None => {}
             }
         }
@@ -715,6 +725,13 @@ fn fd_write(context: &WasiCtx, caller: &Caller, arguments: &[Value]) -> u16 {
     })();
     let errno = result.as_ref().err().copied().unwrap_or(SUCCESS);
     audit(context, "fd_write", None, errno);
+    // An iovec may have been captured before a later iovec faulted. Notify
+    // outside the context lock so callbacks can inspect the capture.
+    if let Some(tee) = &context.output_tee {
+        for bytes in mirrored {
+            (tee.0)(&bytes);
+        }
+    }
     result.map_or_else(|errno| errno, |()| SUCCESS)
 }
 

@@ -115,6 +115,7 @@ fn add_descriptor_streams(linker: &mut ComponentLinker, context: &Arc<Wasi02Ctx>
                     Arc::new(Mutex::new(OutputStream {
                         bytes: Vec::new(),
                         permit: 0,
+                        tee: None,
                         target: Some(OutputTarget::File(FileOutputTarget {
                             file: Arc::clone(file),
                             position: offset,

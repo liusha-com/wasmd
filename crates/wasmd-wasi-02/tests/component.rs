@@ -353,9 +353,12 @@ fn stdout_obeys_write_permits_and_capture_limits() {
             .unwrap(),
         )
         .unwrap();
+    let mirrored = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = Arc::clone(&mirrored);
     let context = Arc::new(
         Wasi02Ctx::builder()
             .capture_stdout()
+            .tee_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes))
             .write_permit(4)
             .max_stream_bytes(8)
             .build()
@@ -423,6 +426,7 @@ fn stdout_obeys_write_permits_and_capture_limits() {
             .is_err(),
         "write without a fresh check-write permit must trap"
     );
+    assert_eq!(mirrored.lock().unwrap().as_slice(), b"wasm");
 }
 
 #[test]

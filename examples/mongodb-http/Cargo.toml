@@ -16,7 +16,7 @@ async-http = []
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-wasmd-sdk = { path = "../../crates/wasmd-sdk", version = "=0.5.0", features = ["http", "mongodb"] }
+wasmd-sdk = { path = "../../crates/wasmd-sdk", version = "=0.5.1", features = ["http", "mongodb"] }
 
 [target.'cfg(all(target_os = "wasi", not(target_env = "p1")))'.dependencies]
 futures-util = "0.3"

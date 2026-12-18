@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "gimli",
  "sha2",
@@ -1585,21 +1585,21 @@ dependencies = [
 
 [[package]]
 name = "wasmd-binary"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wasmd-types",
 ]
 
 [[package]]
 name = "wasmd-canonical-abi"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wasmd-wit",
 ]
 
 [[package]]
 name = "wasmd-component-binary"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wasmd-binary",
  "wasmd-component-types",
@@ -1607,11 +1607,11 @@ dependencies = [
 
 [[package]]
 name = "wasmd-component-types"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "wasmd-component-validation"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wasmd-component-types",
  "wasmparser",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-runtime"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wasmd-types",
  "wasmd-validation",
@@ -1639,7 +1639,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-text"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wasmd-binary",
  "wasmd-types",
@@ -1649,18 +1649,18 @@ dependencies = [
 
 [[package]]
 name = "wasmd-types"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "wasmd-validation"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "wasmd-types",
 ]
 
 [[package]]
 name = "wasmd-wasi"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "wasmd-wit"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "wit-parser",

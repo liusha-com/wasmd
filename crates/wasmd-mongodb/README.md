@@ -16,12 +16,12 @@ separate MongoDB source download are unnecessary for application builds.
 
 The bundled driver pins BSON 2.13.0 for a compatible WASI randomness
 backend. Use its `mongodb::bson` re-export to keep document types aligned.
-The driver package version remains `2.8.2`. Once the Wasmd 0.5.0 tag is
+The driver package version remains `2.8.2`. Once the Wasmd 0.5.1 tag is
 available, use the same Git dependency for both Preview 2 and Preview 3.
 
 ```toml
 [dependencies]
-mongodb = { package = "wasmd-mongodb-driver", git = "https://github.com/liusha-com/wasmd.git", tag = "v0.5.0" }
+mongodb = { package = "wasmd-mongodb-driver", git = "https://github.com/liusha-com/wasmd.git", tag = "v0.5.1" }
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 ```
 

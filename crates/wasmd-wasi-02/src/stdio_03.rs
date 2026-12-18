@@ -1,6 +1,7 @@
 //! WASI 0.3 stdio uses canonical streams and completion futures, not preview2 resources.
 use super::{
-    Arc, CanonicalValue, ComponentLinker, Wasi02Ctx, host_error, lock, ok, write_output_bytes,
+    Arc, CanonicalValue, ComponentLinker, Wasi02Ctx, host_error, lock, mirror_captured, ok,
+    write_output_bytes,
 };
 
 fn io_error() -> CanonicalValue {
@@ -80,7 +81,10 @@ pub(super) fn add_to_linker(linker: &mut ComponentLinker, context: &Arc<Wasi02Ct
                                 _ => Err(io_error()),
                             })
                             .collect::<Result<Vec<_>, _>>()?;
-                        write_output_bytes(&mut lock(output), &bytes, limit).map_err(|_| io_error())
+                        let mut output = lock(output);
+                        write_output_bytes(&mut output, &bytes, limit).map_err(|_| io_error())?;
+                        mirror_captured(output, &bytes);
+                        Ok(())
                     },
                 )
                 .map(Some)
@@ -133,7 +137,11 @@ mod tests {
             let component = engine
                 .compile_component(wasmd_text::encode(&source).unwrap())
                 .unwrap();
-            let builder = Wasi02Ctx::builder().max_stream_bytes(7);
+            let mirrored = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+            let sink = Arc::clone(&mirrored);
+            let builder = Wasi02Ctx::builder()
+                .max_stream_bytes(7)
+                .tee_output(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
             let context = Arc::new(
                 if denied {
                     builder
@@ -162,6 +170,10 @@ mod tests {
                 } else {
                     Some(b"Hello, ".to_vec())
                 }
+            );
+            assert_eq!(
+                *mirrored.lock().unwrap(),
+                context.stdout_bytes().unwrap_or_default()
             );
         }
     }

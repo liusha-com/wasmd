@@ -42,6 +42,7 @@ wasmd module list [NAME] [--json]
 wasmd module inspect NAME:VERSION [--json]
 wasmd run [OPTIONS] MODULE [OPTIONS] [-- PROGRAM_ARGS...]
 wasmd ps [-a|--all] [-q|--quiet] [--json]
+wasmd logs [-f|--follow] [--tail N] [TARGET...] [--json]
 wasmd stop [-t|--timeout SECONDS] TARGET... [--json]
 wasmd rm [-f|--force] TARGET... [--json]
 wasmd daemon [-d|--detach] --module-dir DIR [--socket PATH | --listen IP:PORT] [--token-file FILE]
@@ -145,6 +146,24 @@ The scoped table and both JSON formats keep the short service name.
 with `command` set to `ps` and an `instances` array. Each entry contains
 `id`, `name`, `module`, `pid`, `status` and `ports`, or just the ID string
 when `--quiet` is set.
+
+`wasmd logs` selects all instances in `wasmd ps -a` by default, including
+standalone runs, Compose services and launched daemon workloads. Supply
+one or more IDs, unique prefixes, unique names or `project/service` names
+to narrow the selection. Overlapping targets print once. Each line shows
+the instance ID and name. With `--json` each line is a separate object with
+`id`, `name`, `project` (null for standalone runs) and `message`.
+Output is ordered within each instance. `--tail N` applies to each instance.
+`--follow` watches the selected IDs until they exit or the viewer is
+interrupted. Use `--tail 0 --follow` to skip existing lines.
+
+New standalone runs retain combined guest stdout and stderr, plus HTTP
+startup and diagnostic messages, in `$WASMD_CONFIG/instances/<id>.log`.
+Treat guest output as sensitive. `stop` preserves it and `rm` deletes it.
+Earlier standalone runs have no saved output. Compose keeps service history
+across launches. New deployments record a starting offset for each instance
+so `wasmd logs` can show just that run. Use `wasmd compose logs` for the full
+history, including output retained after `compose down`.
 
 `wasmd stop` and `wasmd rm` each accept one or more targets and support
 `--json`. A target can be a full instance ID, a unique ID prefix, a unique

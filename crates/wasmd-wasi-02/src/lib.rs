@@ -106,11 +106,23 @@ struct InputStream {
     tcp: Option<Arc<sockets::Connection>>,
 }
 
+type OutputCallback = dyn Fn(&[u8]) + Send + Sync;
+
+#[derive(Clone)]
+struct OutputTee(Arc<OutputCallback>);
+
+impl fmt::Debug for OutputTee {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("OutputTee")
+    }
+}
+
 #[derive(Debug)]
 struct OutputStream {
     bytes: Vec<u8>,
     permit: u64,
     target: Option<OutputTarget>,
+    tee: Option<OutputTee>,
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +308,7 @@ pub struct Wasi02CtxBuilder {
     capture_stdout: bool,
     capture_stderr: bool,
     inherit_output: bool,
+    output_tee: Option<OutputTee>,
     wall_clock: bool,
     monotonic_clock: bool,
     deterministic_clock_nanos: Option<u64>,
@@ -321,6 +334,7 @@ impl Default for Wasi02CtxBuilder {
             capture_stdout: false,
             capture_stderr: false,
             inherit_output: false,
+            output_tee: None,
             wall_clock: false,
             monotonic_clock: false,
             deterministic_clock_nanos: None,
@@ -381,6 +395,13 @@ impl Wasi02CtxBuilder {
     #[must_use]
     pub const fn inherit_output(mut self) -> Self {
         self.inherit_output = true;
+        self
+    }
+
+    /// Mirrors captured stdout and stderr bytes to the callback as the guest writes them.
+    #[must_use]
+    pub fn tee_output(mut self, callback: impl Fn(&[u8]) + Send + Sync + 'static) -> Self {
+        self.output_tee = Some(OutputTee(Arc::new(callback)));
         self
     }
 
@@ -586,6 +607,7 @@ impl Wasi02CtxBuilder {
                 bytes: Vec::new(),
                 permit: 0,
                 target: self.inherit_output.then_some(destination),
+                tee: self.output_tee.clone().filter(|_| !self.inherit_output),
             }))
         };
         Ok(Wasi02Ctx {
@@ -1296,6 +1318,7 @@ fn output_write(
         }
     }
     output.permit = 0;
+    mirror_captured(output, &bytes);
     Ok(Some(ok(None)))
 }
 
@@ -1330,6 +1353,7 @@ fn output_zeroes(
         return Ok(Some(closed()));
     }
     output.permit = 0;
+    mirror_captured(output, &zeroes);
     Ok(Some(ok(None)))
 }
 
@@ -1385,7 +1409,20 @@ fn output_splice(
         return Ok(Some(closed()));
     }
     output.permit = 0;
+    if output.tee.is_some() && count_usize != 0 {
+        let bytes = input.bytes[start..start + count_usize].to_vec();
+        drop(input);
+        mirror_captured(output, &bytes);
+    }
     Ok(Some(ok(Some(CanonicalValue::U64(count)))))
+}
+
+fn mirror_captured(output: std::sync::MutexGuard<'_, OutputStream>, bytes: &[u8]) {
+    let tee = output.tee.clone();
+    drop(output);
+    if let Some(tee) = tee.filter(|_| !bytes.is_empty()) {
+        (tee.0)(bytes);
+    }
 }
 
 fn write_stream(

@@ -227,7 +227,7 @@ fn expand(value: &str, vars: &Variables) -> Result<String, CliError> {
     Ok(output)
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     name.as_bytes()
         .first()
         .is_some_and(u8::is_ascii_alphanumeric)

@@ -61,11 +61,15 @@ sharing the same `WASMD_CONFIG`. This includes standalone `wasmd run` commands
 and direct `.wasm` or `.wat` invocations. `wasmd ps -a` also lists exited
 standalone instances and Compose services until their project is taken down.
 The global table shows Compose names as `project/service`. You can pass
-these directly to `wasmd stop` and `wasmd rm`. If two projects share the
-same name, use a unique ID. `wasmd compose ps` shows short service names
-only for the selected manifest, identified by its canonical path. Use
-`-q` for IDs only or `--json` for
-an object containing an `instances` array. Each entry has `id`, `name`,
+these directly to `wasmd logs`, `wasmd stop` and `wasmd rm`. For example,
+`wasmd logs -f --tail 20 echo-demo/gateway` follows the current gateway
+instance from any directory. Omit the target to include every instance in
+`wasmd ps -a`. Use `wasmd compose logs` for service history across restarts.
+If two projects share the same name, use a unique ID.
+
+`wasmd compose ps` shows short service names only for the selected manifest,
+identified by its canonical path. Use `-q` for IDs only or `--json` for an
+object containing an `instances` array. Each entry has `id`, `name`,
 `module`, `pid`, `status` and `ports`. Failed services also have `exit_code`
 and `reason`. For example, a trapped command reports exit code `6` and
 `WASMD_CLI_TRAP`. A guest that explicitly exits with the same code reports

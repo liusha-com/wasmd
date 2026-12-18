@@ -28,7 +28,7 @@ use wasmd_wasi_02::{
 };
 use wasmd_wasi_03::{add_to_linker as add_wasi_03_to_linker, handle_incoming_03};
 
-use crate::{CliError, EXIT_INPUT, EXIT_TRAP};
+use crate::{CliError, EXIT_INPUT, EXIT_TRAP, instances::output};
 
 struct ServeOptions {
     network: crate::launch::NetworkOptions,
@@ -113,9 +113,11 @@ impl ServeOptions {
         if let Some(exchange) = exchange {
             builder = builder.preopened_dir(exchange, "/exchange");
         }
-        if crate::deployment::is_child() {
-            builder = builder.inherit_output();
-        }
+        builder = if crate::deployment::is_child() {
+            builder.inherit_output()
+        } else {
+            builder.tee_output(output::record)
+        };
         for argument in &self.arguments {
             builder = builder.arg(argument.as_bytes());
         }
@@ -158,9 +160,11 @@ impl ServeOptions {
         }
         builder = self.network.component(builder, sdk_network)?;
         builder = crate::deployment::network::apply_routes(builder)?;
-        if crate::deployment::is_child() {
-            builder = builder.inherit_output();
-        }
+        builder = if crate::deployment::is_child() {
+            builder.inherit_output()
+        } else {
+            builder.tee_output(output::record)
+        };
         Ok(Arc::new(builder.build().map_err(|error| {
             CliError::input(format!("cannot build WASI context: {error}"))
         })?))
@@ -450,13 +454,15 @@ fn announce(
     public: std::net::SocketAddr,
     internal: std::net::SocketAddr,
     shutdown: crate::instances::Shutdown,
-) -> Result<Option<fs::File>, CliError> {
+) -> Result<Option<crate::instances::Lease>, CliError> {
     crate::deployment::network::register(internal, public)?;
     let ports = Some(format!("{public}->{}/tcp", options.guest_port));
     let instance = if detached {
-        let (lease, id) = crate::instances::register(&options.module, ports, shutdown.clone())?;
-        crate::launch::detached_ready(&id)?;
-        Some((lease, id))
+        Some(crate::instances::register(
+            &options.module,
+            ports,
+            shutdown.clone(),
+        )?)
     } else {
         crate::instances::track(&options.module, ports, shutdown.clone())
     };
@@ -464,7 +470,7 @@ fn announce(
     let label = instance
         .as_ref()
         .map_or_else(String::new, |(_, id)| format!(" (instance {id})"));
-    eprintln!(
+    output::event(format_args!(
         "Wasmd serving {} on http://{} with WASI data {}{label}",
         options.module.display(),
         public,
@@ -475,7 +481,11 @@ fn announce(
             .expect("data mount")
             .1
             .display()
-    );
+    ));
+    // Make the startup line available to logs as soon as the launcher returns.
+    if detached && let Some((_, id)) = &instance {
+        crate::launch::detached_ready(id)?;
+    }
     Ok(instance.map(|(lease, _)| lease))
 }
 
@@ -504,7 +514,7 @@ fn respond_request(
             .as_ref()
             .map(InstanceAllocator::snapshot_metrics)
             .unwrap_or_default();
-        eprintln!(
+        output::event(format_args!(
             "{}",
             json!({"event":"wasmd.serve.lifecycle", "policy":format!("{:?}", options.lifecycle).to_ascii_lowercase(),
                 "status":status, "elapsed_us":started.elapsed().as_micros(), "reactor":worker.metrics(),
@@ -512,7 +522,7 @@ fn respond_request(
                     "peak_reserved_bytes":pool.peak_reserved_bytes,"admitted":pool.admitted,"rejected":pool.rejected,
                     "failed":pool.failed,"idle_memory_bytes":pool.idle_memory_bytes,"reuse_hits":pool.reuse_hits,"reuse_misses":pool.reuse_misses},
                 "snapshots":{"hits":snapshots.hits,"captures":snapshots.captures,"fallbacks":snapshots.fallbacks,"entries":snapshots.entries,"bytes":snapshots.bytes}})
-        );
+        ));
     }
     response
 }
@@ -549,7 +559,7 @@ fn request_error_with_context(
     if let Some(execution) = execution {
         event["execution"] = execution;
     }
-    eprintln!("{event}");
+    output::event(format_args!("{event}"));
     GuestResponseData {
         status,
         headers: vec![("content-type".to_owned(), b"application/json".to_vec())],

@@ -1287,6 +1287,7 @@ fn add_outgoing(linker: &mut ComponentLinker, interface: &str) {
                     bytes: Vec::new(),
                     permit: 0,
                     target: Some(OutputTarget::HttpBody(Arc::clone(&body.bytes))),
+                    tee: None,
                 }),
             ))?))))
         },

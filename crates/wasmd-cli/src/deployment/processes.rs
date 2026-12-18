@@ -839,7 +839,7 @@ fn instance_ids(dir: &Path) -> Result<Vec<String>, String> {
     Ok(read_states(dir)?.into_values().map(|row| row.id).collect())
 }
 
-fn read_states(dir: &Path) -> Result<Statuses, String> {
+pub(crate) fn read_states(dir: &Path) -> Result<Statuses, String> {
     // Close the snapshot before parsing it so concurrent ps calls hold the
     // destination open for as little time as possible on Windows.
     let bytes = match fs::read(dir.join("services.json")) {
@@ -973,7 +973,13 @@ impl ServiceGroup {
             let name = spec.instance.name.clone();
             if !spec.completed_in(&self.states) {
                 self.pending.push(name.clone());
-                self.states.insert(name.clone(), spec.instance.clone());
+                // Preserve the combined history for compose logs, but start
+                // global logs at this instance's first byte, even on reapply.
+                let mut item = spec.instance.clone();
+                item.log_start = fs::metadata(service_log(&self.dir, &name))
+                    .ok()
+                    .map(|metadata| metadata.len());
+                self.states.insert(name.clone(), item);
             }
             self.specs.insert(name, spec);
         }

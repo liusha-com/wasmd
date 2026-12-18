@@ -16,7 +16,7 @@ Wasmd treats WebAssembly bytes, WAT/WAST text, cache files, guest memory and WAS
 
 Wasmd denies outbound network access by default for Preview 1 modules and
 Preview 2 and 3 components. Guest network permissions and the HTTP listener
-on the host are independent. In 0.5.0, `wasmd run` can detect a WASI HTTP or
+on the host are independent. In 0.5.1, `wasmd run` can detect a WASI HTTP or
 Wasmd SDK handler and listen on all IPv4 interfaces.
 Use an explicit loopback address for a local service. Keep the Wasmd state
 directory and control tokens outside guest mounts. See the
