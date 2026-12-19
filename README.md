@@ -1,3 +1,5 @@
+[![Yesaas rating](https://yesaas.com/badge/github/liusha-com/wasmd.svg?style=readme)](https://yesaas.com/github/liusha-com/wasmd/?utm_medium=yesaas_widget&utm_source=Badge)
+
 # Wasmd — Work in Progress (WIP)
 
 Wasmd is a WebAssembly runtime written in Rust. Run a single Wasm module,
