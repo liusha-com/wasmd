@@ -399,3 +399,7 @@ upstream revision and how to run all 260 WAST files on both execution backends.
 | Check compatibility | [Engine and cache](docs/M13_ENGINE_COMPATIBILITY.md) · [WIT sources](crates/wasmd-wasi-02/wit/README.md) · [Specification policy](docs/SPEC_UPGRADE_POLICY.md) |
 
 Licensed under [Apache-2.0](LICENSE).
+
+## Comments
+
+[![Review highlights for liusha-com/wasmd on Yesaas](https://yesaas.com/highlights/github/liusha-com/wasmd.svg?layout=horizontal)](https://yesaas.com/github/liusha-com/wasmd/#experiences)
